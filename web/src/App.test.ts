@@ -39,6 +39,32 @@ it.each(['loading', 'partial', 'empty', 'failed'])(
   },
 )
 
+it('slices the storyline to mapped chapters in partial state', async () => {
+  window.history.replaceState({}, '', '/?state=partial')
+  render(App)
+  expect(await screen.findByRole('option', { name: /A token changes hands/ })).toBeTruthy()
+  expect(screen.queryByRole('option', { name: /The crossing turns/ })).toBeNull()
+  expect(screen.queryByRole('option', { name: /Rue/ })).toBeNull()
+})
+
+it('opens the passage drawer at the beat chapter from the storyline', async () => {
+  const user = userEvent.setup()
+  render(App)
+  const drawer = document.querySelector<HTMLDialogElement>('dialog.drawer')!
+  drawer.showModal = () => {
+    drawer.open = true
+  }
+  for (const paragraph of drawer.querySelectorAll('p')) paragraph.scrollIntoView = vi.fn()
+  const beat = await screen.findByRole('option', { name: /A token changes hands/ })
+  beat.focus()
+  await user.keyboard('{Enter}')
+  await vi.waitFor(() => expect(drawer.open).toBe(true))
+  expect(drawer.querySelector('h2')?.textContent).toBe(books[0].chapters[0].title)
+  // The fixture beat's quote is a verbatim book sentence, so the
+  // drawer actually highlights a paragraph.
+  expect(drawer.querySelectorAll('p.highlight').length).toBeGreaterThan(0)
+})
+
 it('routes keyboard shortcuts outside the composer and clears state on work change', async () => {
   const user = userEvent.setup()
   render(App)
