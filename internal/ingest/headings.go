@@ -16,26 +16,43 @@ type headingLine struct {
 	key     string
 }
 
+func sameTitle(line, title string) bool {
+	return title != "" && strings.EqualFold(strings.TrimSuffix(line, "."), strings.TrimSuffix(title, "."))
+}
+
+// Gutenberg title pages may repeat the book title on both sides of
+// CONTENTS. Accept one byline only immediately after the known title.
+func (d *Document) contentsStart(bookTitle string) int {
+	titleSeen, bylineSeen := false, false
+	for l := range lines(d.source, d.Body) {
+		text := strings.TrimSpace(l.text)
+		switch {
+		case text == "":
+		case !titleSeen && sameTitle(text, bookTitle):
+			titleSeen = true
+		case titleSeen && !bylineSeen && strings.HasPrefix(strings.ToLower(text), "by "):
+			bylineSeen = true
+		case strings.EqualFold(text, "CONTENTS") || strings.EqualFold(text, "TABLE OF CONTENTS"):
+			return l.next
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
 func (d *Document) headings(bookTitle string) []headingLine {
 	var result []headingLine
-	first, contents := true, false
-	prefixTitle := bookTitle
+	listStart := d.contentsStart(bookTitle)
+	contents := listStart >= 0
 	listEnd := 0
 	for l := range lines(d.source, d.Body) {
 		title := strings.TrimSpace(l.text)
-		if title == "" {
+		if title == "" || l.start < listStart {
 			continue
 		}
-		if first {
-			if strings.EqualFold(title, prefixTitle) {
-				prefixTitle = ""
-				continue
-			}
-			first = false
-			if strings.EqualFold(title, "CONTENTS") || strings.EqualFold(title, "TABLE OF CONTENTS") {
-				contents = true
-				continue
-			}
+		if contents && len(result) == 0 && sameTitle(title, bookTitle) {
+			continue
 		}
 		m := heading.FindStringSubmatch(title)
 		if m == nil {
@@ -70,7 +87,7 @@ func (d *Document) headings(bookTitle string) []headingLine {
 			if l.start == gap.Start || strings.TrimSpace(l.text) == "" {
 				continue
 			}
-			if strings.EqualFold(strings.TrimSpace(l.text), bookTitle) {
+			if sameTitle(strings.TrimSpace(l.text), bookTitle) {
 				bookTitle = ""
 				continue
 			}

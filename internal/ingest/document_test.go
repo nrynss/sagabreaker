@@ -233,3 +233,64 @@ func TestMultiSegmentRune(t *testing.T) {
 		}
 	}
 }
+
+func TestGutenbergTitlePage(t *testing.T) {
+	const front = `*** START OF THE PROJECT GUTENBERG EBOOK A STUDY IN SCARLET ***
+
+A STUDY IN SCARLET
+
+By A. Conan Doyle
+
+CONTENTS
+
+ A STUDY IN SCARLET.
+
+ PART I.
+ CHAPTER I. MR. SHERLOCK HOLMES.
+ PART II. THE COUNTRY OF THE SAINTS
+ CHAPTER I. ON THE GREAT ALKALI PLAIN.
+
+A STUDY IN SCARLET.
+
+`
+	const chapters = "PART I.\nCHAPTER I.\nMR. SHERLOCK HOLMES.\nHere\nPART II.\nCHAPTER I.\nThere\n"
+	const end = "*** END OF THE PROJECT GUTENBERG EBOOK A STUDY IN SCARLET ***"
+	for _, prologue := range []string{"", "Prologue\nMina ran away.\n"} {
+		body := prologue + chapters
+		d, err := ingest.Paste(front + body + end)
+		check(t, err)
+		got, err := d.Excerpt(d.Body)
+		check(t, err)
+		if got != body || len(d.Volumes) != 2 || len(d.Chapters) != 2 {
+			t.Fatalf("body %q, volumes %v chapters %v", got, d.Volumes, d.Chapters)
+		}
+	}
+}
+
+func TestStreamSafeExpansion(t *testing.T) {
+	for _, n := range []int{33, 65} {
+		raw := "A" + strings.Repeat("\u0301", n)
+		text, err := ingest.Normalize(raw)
+		check(t, err)
+		got, err := text.Original(ingest.Range{End: len(text.Value)})
+		check(t, err)
+		if got.Start != 0 || got.End != len(raw) {
+			t.Fatal(got)
+		}
+		for i := 1; i < len(text.Value); i++ {
+			for _, part := range []ingest.Range{{End: i}, {Start: i, End: len(text.Value)}} {
+				if _, err := text.Original(part); !errors.Is(err, ingest.ErrRange) {
+					t.Fatalf("accepted partial expansion %v", part)
+				}
+			}
+		}
+	}
+	// An explicit joiner in the source is still a real boundary.
+	text, err := ingest.Normalize("A\u034fB")
+	check(t, err)
+	got, err := text.Original(ingest.Range{Start: 1, End: 3})
+	check(t, err)
+	if got.Start != 1 || got.End != 3 {
+		t.Fatal(got)
+	}
+}

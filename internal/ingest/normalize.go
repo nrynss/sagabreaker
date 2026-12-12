@@ -73,6 +73,12 @@ func normalize(raw string, base int) Text {
 		if out.Len() == 0 {
 			cuts[0] = base + start
 		}
+		// Stream-safe NFC inserts a joiner between runs of combining
+		// marks. The position before that joiner is not a source boundary:
+		// normalizing the suffix alone would omit the inserted character.
+		if strings.HasPrefix(segment, norm.GraphemeJoiner) && !strings.HasPrefix(raw[start:], norm.GraphemeJoiner) {
+			cuts[len(cuts)-1] = -1
+		}
 		switch segment {
 		case "‘", "’", "‚", "‛":
 			segment = "'"
