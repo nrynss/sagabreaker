@@ -1,0 +1,57 @@
+[
+  {
+    "id": "the-bell-book",
+    "title": "The Bell Book",
+    "author": "Sagabreaker",
+    "edition": "Original fixture v1",
+    "provenance": "Written for Sagabreaker",
+    "rights": "Original project fixture",
+    "permitted_use": "Sagabreaker tests and demonstrations",
+    "path": "testdata/stories/the-bell-book.txt",
+    "sha256": "03ebf7dbd17ec51602cf4c29d84e236838947c7ac6ddede57e13a7364327e983",
+    "verified": true,
+    "chapter_starts": [
+      0,
+      484,
+      932,
+      1436
+    ]
+  },
+  {
+    "id": "a-study-in-scarlet",
+    "title": "A Study in Scarlet",
+    "author": "Arthur Conan Doyle",
+    "edition": "Project Gutenberg #244, updated 2026-09-06",
+    "provenance": "Roger Squires and David Widger",
+    "source_url": "https://www.gutenberg.org/ebooks/244",
+    "download_url": "https://www.gutenberg.org/cache/epub/244/pg244.txt",
+    "source_sha256": "8bbec71f9fa9c2acc9afe9be70560ca5f65c1bc95ef5af8252e9097f8d012497",
+    "rights": "Public domain in the USA",
+    "permitted_use": "US reuse and redistribution of the unbranded public-domain text. Check local laws elsewhere.",
+    "source_license": "Project Gutenberg License",
+    "license_url": "https://www.gutenberg.org/policy/license.html",
+    "part_starts": [
+      0,
+      123297
+    ],
+    "path": "testdata/stories/a-study-in-scarlet.txt",
+    "sha256": "1adba66b25dd3e564944154234bbbfe5aa3ca9c11fe35ff6f2236fe547e12320",
+    "verified": true,
+    "chapter_starts": [
+      121,
+      15941,
+      36101,
+      58083,
+      72092,
+      86099,
+      104635,
+      123339,
+      144197,
+      158729,
+      169218,
+      188177,
+      207957,
+      231712
+    ]
+  }
+]
