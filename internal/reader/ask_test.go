@@ -307,26 +307,82 @@ func TestQuestionInvalidatedInFlight(t *testing.T) {
 }
 
 func TestMalformedQuestionOutputFailsClosed(t *testing.T) {
-	db := library(t, t.TempDir())
-	ctx := t.Context()
-	r, _, q := setupAsk(t, db, func(*http.Request) (*http.Response, error) { return response("Unsupported draft") })
-	in := bell(t, db, r)
-	record, _, err := q.Create(ctx, owner, "malformed", in)
-	check(t, err)
-	if err := q.Run(ctx, owner, record.ID, nil); !errors.Is(err, savant.ErrOutput) {
-		t.Fatal(err)
+	for _, output := range []string{"Unsupported draft", `{}`, `{"claims":null}`, `{"claims":[null]}`, `{"claims":[{}]}`} {
+		t.Run(output, func(t *testing.T) {
+
+			db := library(t, t.TempDir())
+			ctx := t.Context()
+			r, _, q := setupAsk(t, db, func(*http.Request) (*http.Response, error) { return response(output) })
+			in := bell(t, db, r)
+			record, _, err := q.Create(ctx, owner, "malformed", in)
+			check(t, err)
+			if err := q.Run(ctx, owner, record.ID, nil); !errors.Is(err, savant.ErrOutput) {
+				t.Fatal(err)
+			}
+			snap, err := q.Get(ctx, owner, record.ID)
+			check(t, err)
+			if snap.State != "failed" || snap.Answer != "" || snap.Revision != 3 {
+				t.Fatal(snap)
+			}
+			charge, err := db.Charge(ctx, record.ID)
+			check(t, err)
+			if charge.Actual == nil {
+				t.Fatal("missing confirmed charge")
+			}
+			if err := q.Run(ctx, owner, record.ID, nil); !errors.Is(err, store.ErrQuestionConflict) {
+				t.Fatal(err)
+			}
+			session, err := db.Session(ctx, owner, in.SessionID)
+			check(t, err)
+			if len(session.Messages) != 1 || session.Messages[0].Body != "prior question" {
+				t.Fatal("failed response changed history", session.Messages)
+			}
+		})
 	}
+}
+
+func TestEmptyClaimsAreExplicitlyUnsupported(t *testing.T) {
+	ctx := t.Context()
+	db := library(t, t.TempDir())
+	r, _, q := setupAsk(t, db, func(*http.Request) (*http.Response, error) { return response(`{"claims":[]}`) })
+	in := bell(t, db, r)
+	record, _, err := q.Create(ctx, owner, "empty", in)
+	check(t, err)
+	check(t, q.Run(ctx, owner, record.ID, nil))
 	snap, err := q.Get(ctx, owner, record.ID)
 	check(t, err)
-	if snap.State != "failed" || snap.Answer != "" || snap.Revision != 3 {
+	if snap.State != "complete" || snap.Answer != reader.Insufficient {
 		t.Fatal(snap)
 	}
-	charge, err := db.Charge(ctx, record.ID)
+}
+
+func TestClaimsIncludePreamblesAndLaterWholeWords(t *testing.T) {
+	ctx := t.Context()
+	db := library(t, t.TempDir())
+	r, _, q := setupAsk(t, db, func(*http.Request) (*http.Response, error) {
+		return response(`{"claims":[{"answer":"he","source":{"quote":"When he arrived."}},{"answer":"Repeated","source":{"quote":"Repeated."}},{"answer":"Mina","source":{"quote":"Mina was here."}}]}`)
+	})
+	const source = "Prologue\nWhen he arrived. Repeated.\nChapter I\nRepeated.\nVolume II\nMina was here.\nChapter II\nHere.\nChapter III\nWhen he arrived."
+	w, err := db.CreateWork(ctx, owner, "Book", []byte(source))
 	check(t, err)
-	if charge.Actual == nil {
-		t.Fatal("missing confirmed charge")
+	_, err = db.IndexWork(ctx, owner, w.ID)
+	check(t, err)
+	session, err := db.CreateSession(ctx, owner, w.ID)
+	check(t, err)
+	scope, err := r.SetLimit(ctx, owner, session, 1, 2)
+	check(t, err)
+	record, _, err := q.Create(ctx, owner, "preamble", store.QuestionInput{WorkID: w.ID, SessionID: session, ScopeRevision: scope.Revision, Question: "Who arrived?"})
+	check(t, err)
+	check(t, q.Run(ctx, owner, record.ID, nil))
+	snap, err := q.Get(ctx, owner, record.ID)
+	check(t, err)
+	if snap.Answer != "he\n\nMina" || len(snap.Citations) != 3 || snap.Citations[1].Status != evidence.Ambiguous {
+		t.Fatal(snap)
 	}
-	if err := q.Run(ctx, owner, record.ID, nil); !errors.Is(err, store.ErrQuestionConflict) {
-		t.Fatal(err)
+	for i, quote := range map[int]string{0: "When he arrived.", 2: "Mina was here."} {
+		p := snap.Citations[i].Passage
+		if p == nil || p.Chapter != i/2+1 || p.Original.Start != strings.Index(source, quote) || p.Highlight != quote {
+			t.Fatal(p)
+		}
 	}
 }

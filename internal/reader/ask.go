@@ -146,8 +146,13 @@ func (q *Questions) Run(ctx context.Context, owner, ref string, notify func(stor
 	var reply struct {
 		Claims []claim `json:"claims"`
 	}
-	if len(result.Text) > 32768 || jsonv2.Unmarshal([]byte(result.Text), &reply, jsonv2.RejectUnknownMembers(true)) != nil || len(reply.Claims) > 3 {
+	if len(result.Text) > 32768 || jsonv2.Unmarshal([]byte(result.Text), &reply, jsonv2.RejectUnknownMembers(true)) != nil || reply.Claims == nil || len(reply.Claims) > 3 {
 		return savant.ErrOutput
+	}
+	for _, c := range reply.Claims {
+		if strings.TrimSpace(c.Answer) == "" || strings.TrimSpace(c.Source.Quote) == "" {
+			return savant.ErrOutput
+		}
 	}
 	publish := func(d store.QuestionDelta) error { return advance(v.Context(), d) }
 	var suggestions []string
@@ -206,6 +211,12 @@ func verifyClaims(v *View, claims []claim) ([]string, []evidence.Result, error) 
 	if err != nil {
 		return nil, nil, err
 	}
+	// Verify exactly the ranges the reader can navigate. This includes
+	// preambles, whose text may also duplicate a later passage.
+	doc.Chapters, err = v.ReadingChapters()
+	if err != nil {
+		return nil, nil, err
+	}
 	var answers []string
 	results := make([]evidence.Result, len(claims))
 	for i, c := range claims {
@@ -233,18 +244,30 @@ func answerSpan(p *evidence.Passage, s string) (string, bool) {
 	if s == "" || len(s) > 2048 {
 		return "", false
 	}
-	left, _, found := strings.Cut(p.Highlight, s)
-	if !found {
-		return "", false
-	}
-	start, end := len(left), len(left)+len(s)
-	before, _ := utf8.DecodeLastRuneInString(p.Before + left)
-	after, _ := utf8.DecodeRuneInString(p.Highlight[end:] + p.After)
 	first, _ := utf8.DecodeRuneInString(s)
 	last, _ := utf8.DecodeLastRuneInString(s)
 	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) }
-	if word(before) && word(first) || word(last) && word(after) {
-		return "", false
+	for offset := 0; offset < len(p.Highlight); {
+		pos := strings.Index(p.Highlight[offset:], s)
+		if pos < 0 {
+			break
+		}
+		start := offset + pos
+		end := start + len(s)
+		left, right := p.Highlight[:start], p.Highlight[end:]
+		if left == "" {
+			left = p.Before
+		}
+		if right == "" {
+			right = p.After
+		}
+		before, _ := utf8.DecodeLastRuneInString(left)
+		after, _ := utf8.DecodeRuneInString(right)
+		if word(before) && word(first) || word(last) && word(after) {
+			offset = start + 1 // Keep overlapping matches eligible.
+			continue
+		}
+		return p.Highlight[start:end], true
 	}
-	return p.Highlight[start:end], true
+	return "", false
 }
