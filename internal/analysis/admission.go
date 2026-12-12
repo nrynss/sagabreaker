@@ -1,0 +1,119 @@
+// Package analysis coordinates provider work for a single service process.
+package analysis
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/nrynss/keel/cost"
+	"github.com/nrynss/keel/throttle"
+	"github.com/nrynss/sagabreaker/internal/savant"
+	"github.com/nrynss/sagabreaker/internal/store"
+)
+
+type Task int
+
+const (
+	Extraction Task = iota
+	Question
+	Recap
+	SelectedChapter
+)
+
+type AdmissionConfig struct {
+	Provider         savant.Config
+	Slots, PerMinute int
+	Rates            store.Rates
+	Limits           store.Limits
+}
+
+type Admission struct {
+	gate   *throttle.PriorityGate
+	pace   throttle.Config
+	db     *store.Store
+	client *savant.Client
+	rates  store.Rates
+	limits store.Limits
+}
+
+// NewAdmission is constructed once and shared by reader and background
+// workers. Every submission goes through the same gate and pacer, including
+// any retries explicitly scheduled with a fresh billing reference.
+func NewAdmission(db *store.Store, c AdmissionConfig) (*Admission, error) {
+	if c.Rates == (store.Rates{}) {
+		return nil, store.ErrUnpriced
+	}
+	if db == nil || c.PerMinute <= 0 || c.Limits.Public < 0 || c.Limits.Admin < 0 || c.Limits.Work < 0 || c.Limits.Reader < 0 {
+		return nil, store.ErrInvalid
+	}
+	if c.Limits.Public == 0 {
+		c.Limits.Public = cost.Dollar
+	}
+	reserved := 0
+	if c.Slots > 1 {
+		reserved = 1
+	}
+	gate, err := throttle.NewPriorityGate(c.Slots, reserved, 0)
+	if err != nil {
+		return nil, err
+	}
+	c.Provider.Retries = 0
+	client, err := savant.New(c.Provider)
+	if err != nil {
+		return nil, err
+	}
+	return &Admission{db: db, client: client, gate: gate, rates: c.Rates, limits: c.Limits, pace: throttle.Config{Name: "subq-savant", PerMinute: c.PerMinute, Attempts: 1}}, nil
+}
+
+func (a *Admission) admit(ctx context.Context, task Task, call throttle.Call) error {
+	var class throttle.Class
+	switch task {
+	case Question, Recap, SelectedChapter:
+		class = throttle.Interactive
+	case Extraction:
+		class = throttle.Background
+	default:
+		return store.ErrInvalid
+	}
+	return a.gate.Retry(ctx, a.pace, nil, call, class)
+}
+
+// Do reserves only after queueing and pacing, so a backlog cannot consume
+// budget ahead of readers. Use a server-generated billing reference even for
+// interactive calls. Never replay a pending reference after an interruption.
+func (a *Admission) Do(ctx context.Context, b store.Billing, task Task, req savant.Request, emit func(string) error) (savant.Result, error) {
+	if (req.Schema == nil) != (emit != nil) {
+		return savant.Result{}, savant.ErrInvalid
+	}
+	bound, err := savant.Estimate(req)
+	if err != nil {
+		return savant.Result{}, err
+	}
+	var result savant.Result
+	err = a.admit(ctx, task, func() error {
+		if err := a.db.ReserveCharge(ctx, b, a.limits, a.rates, bound); err != nil {
+			return err
+		}
+		var callErr error
+		result, callErr = a.client.Do(ctx, req, emit)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if result.Usage == nil && result.Attempts != 0 && result.HTTPStatus != http.StatusTooManyRequests {
+			// Transport errors and missing usage can still represent paid work.
+			if callErr == nil {
+				callErr = savant.ErrMalformed
+			}
+			if err := a.db.RecordPending(cleanup, b.Ref, result.RequestID, result.ResponseID, result.HTTPStatus); err != nil {
+				return errors.Join(callErr, err)
+			}
+			return callErr
+		}
+		if err := a.db.ResolveCharge(cleanup, b.Ref, result.Usage); err != nil {
+			return errors.Join(callErr, err)
+		}
+		return callErr
+	})
+	return result, err
+}
