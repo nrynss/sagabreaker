@@ -44,6 +44,17 @@ type QuestionDelta struct {
 // CreateQuestion binds the key to the entire request, including the scope.
 // The same key can never start a second generation after a limit change.
 func (s *Store) CreateQuestion(ctx context.Context, owner, key string, in QuestionInput) (Question, bool, error) {
+	return s.questionByKey(ctx, owner, key, in, true)
+}
+
+// LookupQuestion applies the same ownership, revision and payload checks as
+// creation without inserting a row when no worker is available.
+func (s *Store) LookupQuestion(ctx context.Context, owner, key string, in QuestionInput) (Question, error) {
+	q, _, err := s.questionByKey(ctx, owner, key, in, false)
+	return q, err
+}
+
+func (s *Store) questionByKey(ctx context.Context, owner, key string, in QuestionInput, create bool) (Question, bool, error) {
 	if strings.TrimSpace(key) == "" || len(key) > 256 || !utf8.ValidString(key) || strings.TrimSpace(in.Question) == "" || len(in.Question) > 4096 || !utf8.ValidString(in.Question) || in.Chapter < 0 {
 		return Question{}, false, ErrInvalid
 	}
@@ -78,6 +89,9 @@ func (s *Store) CreateQuestion(ctx context.Context, owner, key string, in Questi
 	}
 	if !errors.Is(err, ErrNotFound) {
 		return Question{}, false, err
+	}
+	if !create {
+		return Question{}, false, nil
 	}
 	ref, err := id.New()
 	if err != nil {
@@ -171,6 +185,29 @@ func (s *Store) AdvanceQuestion(ctx context.Context, owner, ref string, d Questi
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE questions SET snapshot=?,revision=?,raw_reply=coalesce(?,raw_reply) WHERE id=?`, string(snapshot), d.Revision, raw, ref); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// FailInterruptedQuestions runs before the single service owning this data
+// directory accepts requests. A restart cannot prove whether an unfinished
+// call was billed. Keep all reservations and keys, and never resubmit.
+func (s *Store) FailInterruptedQuestions(ctx context.Context) error {
+	tx, err := s.db.BeginWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO question_deltas(question_id,revision,delta)
+ SELECT id, revision+1, json_object('revision',revision+1,'kind','failed')
+ FROM questions WHERE json_extract(snapshot,'$.state') IN ('queued','running')`); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE questions SET revision=revision+1,
+ snapshot=json_set(json_remove(snapshot,'$.citations','$.suggestions'),
+ '$.revision',revision+1,'$.state','failed','$.answer','')
+ WHERE json_extract(snapshot,'$.state') IN ('queued','running')`); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -33,7 +33,12 @@ func (s *Settings) questions(getenv func(string) string) error {
 	if s.apiKey == "" || s.passcode == "" {
 		return errors.New("live questions require SUBQ_API_KEY and SAGABREAKER_PASSCODE")
 	}
-	parts := strings.Split(getenv("SAGABREAKER_RATES_NANOS"), ",")
+	pricing := getenv("SAGABREAKER_RATES_NANOS")
+	if pricing == "free" {
+		s.rates, err = store.NewFreeRates(savant.Model)
+		return err
+	}
+	parts := strings.Split(pricing, ",")
 	if len(parts) != 3 {
 		return store.ErrUnpriced
 	}

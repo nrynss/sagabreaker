@@ -21,6 +21,10 @@ Live submissions can incur charges and send the visible text to SubQ. The server
 - `SAGABREAKER_LIVE_QUESTIONS=true`
 - `SUBQ_API_KEY` supplied privately to the server
 - `SAGABREAKER_PASSCODE` supplied privately to the server and provided by the caller in `X-Passcode` on question creation
-- `SAGABREAKER_RATES_NANOS` containing three comma-separated integer USD nanodollar rates per token for regular input, cached input and output, in that order. Confirm rates for the configured Savant model before enabling. Missing, negative or all-zero live rates are rejected.
+- `SAGABREAKER_RATES_NANOS` containing three comma-separated integer USD nanodollar rates per token for regular input, cached input and output, in that order. Confirm rates for the configured Savant model before enabling. If the configured model is confirmed free for all token categories, set `SAGABREAKER_RATES_NANOS=free` explicitly. This still requires the live opt-in, API key and passcode. Missing, negative or all-zero numeric rates are rejected.
 
-Use one service per data directory. The server uses a single live slot, six paced starts per minute and the shared USD 1 daily public budget. No automatic retries run.
+Use one service per data directory. At startup, interrupted queued and running questions become failed with a new revision. Reconnect using the same snapshot and events endpoints. The server keeps idempotency keys and pending billing reservations intact. Check provider usage before reconciling a pending charge.
+
+A full worker queue refuses new questions with HTTP 503. Retrying a previously accepted key with the original payload returns the same ID. Reusing it with different input returns HTTP 409.
+
+The server uses a single live slot, six paced starts per minute and the shared USD 1 daily public budget. No automatic retries run.

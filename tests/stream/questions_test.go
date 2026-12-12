@@ -3,6 +3,7 @@ package stream_test
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -298,4 +299,65 @@ func TestScopeChangeClosesStream(t *testing.T) {
 	s.send(t, s.request("GET", url+"/events", ""), 404)
 	s.send(t, s.request("POST", url+"/stop", ""), 404)
 	s.send(t, s.request("POST", s.post, s.body), 409)
+}
+
+func TestInterruptedQuestionsAfterRestart(t *testing.T) {
+	root := t.TempDir()
+	p := &provider{started: make(chan struct{}), release: make(chan struct{})}
+	s := setup(t, root, p)
+	s.upload(t)
+	who := fmt.Sprintf("reader-%x", sha256.Sum256([]byte(s.cookie.Value)))
+	var in store.QuestionInput
+	if err := json.Unmarshal([]byte(s.body), &in); err != nil {
+		t.Fatal(err)
+	}
+	in.WorkID = strings.Split(s.post, "/")[2]
+	queued, _, err := s.db.CreateQuestion(s.ctx, who, "queued", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, _, err := s.db.CreateQuestion(s.ctx, who, "once", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []store.QuestionDelta{{Revision: 2, Kind: "running"}, {Revision: 3, Kind: "text", Text: "partial"}} {
+		if err := s.db.AdvanceQuestion(s.ctx, who, running.ID, d, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rates, err := store.NewRates(savant.Model, 1, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.ReserveCharge(s.ctx, store.Billing{Ref: running.ID, Reader: who, Work: in.WorkID}, store.Limits{Public: 1000}, rates, savant.Budget{InputUpperBound: 100, OutputLimit: 50}); err != nil {
+		t.Fatal(err)
+	}
+	s.api.Close()
+	if err := s.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	next := setup(t, root, p)
+	next.cookie, next.post, next.body = s.cookie, s.post, s.body
+	for id, rev := range map[string]int64{queued.ID: 2, running.ID: 4} {
+		path := "/questions/" + id
+		snap := next.get(t, path)
+		if snap.State != "failed" || snap.Revision != rev || snap.Answer != "" || len(snap.Citations) != 0 {
+			t.Fatal(snap)
+		}
+		req := next.request("GET", path+"/events", "")
+		req.Header.Set("Last-Event-ID", "1")
+		w := next.send(t, req, 200)
+		if next.ctx.Err() != nil || !strings.Contains(w.Body.String(), "event: failed\n") || strings.Contains(w.Body.String(), "partial") {
+			t.Fatal(w.Body)
+		}
+		next.send(t, next.request("POST", path+"/stop", ""), 204)
+	}
+	if next.create(t) != "/questions/"+running.ID || p.calls.Load() != 0 {
+		t.Fatal("restart replayed an interrupted question")
+	}
+	held, err := next.db.Charge(next.ctx, running.ID)
+	if err != nil || held.Actual != nil || held.Estimate != 200 {
+		t.Fatal(held, err)
+	}
 }

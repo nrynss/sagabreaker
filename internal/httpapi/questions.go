@@ -21,6 +21,7 @@ import (
 
 // QuestionAPI owns generation lifetimes independently of POST and SSE requests.
 type QuestionAPI struct {
+	db        *store.Store
 	reader    *reader.Reader
 	questions *reader.Questions
 	broker    *stream.Broker
@@ -40,9 +41,12 @@ func RegisterReader(mux *http.ServeMux, db *store.Store, admission *analysis.Adm
 		return nil, err
 	}
 	r := reader.New(db)
-	h := &QuestionAPI{reader: r, questions: reader.NewQuestions(r, admission), enabled: admission != nil, broker: stream.New(stream.Config{Buffer: 16, Replay: 1}), running: make(map[string]context.CancelFunc)}
+	h := &QuestionAPI{db: db, reader: r, questions: reader.NewQuestions(r, admission), enabled: admission != nil, broker: stream.New(stream.Config{Buffer: 16, Replay: 1}), running: make(map[string]context.CancelFunc)}
 	create, err := g.ProtectFunc(gate.Rule{Name: "questions", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, h.create)
 	if err != nil {
+		return nil, err
+	}
+	if err := db.FailInterruptedQuestions(context.Background()); err != nil {
 		return nil, err
 	}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
@@ -114,7 +118,14 @@ var errBusy = errors.New("question queue unavailable")
 func (h *QuestionAPI) submit(ctx context.Context, who, key string, in store.QuestionInput) (store.Question, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.ctx.Err() != nil || len(h.running) >= 24 {
+	if h.ctx.Err() != nil {
+		return store.Question{}, errBusy
+	}
+	if len(h.running) >= 24 {
+		existing, err := h.db.LookupQuestion(ctx, who, key, in)
+		if err != nil || existing.ID != "" {
+			return existing, err
+		}
 		return store.Question{}, errBusy
 	}
 	record, created, err := h.questions.Create(ctx, who, key, in)

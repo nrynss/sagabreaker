@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nrynss/sagabreaker/internal/savant"
 	"github.com/nrynss/sagabreaker/internal/store"
 )
 
@@ -29,11 +30,27 @@ func TestQuestionOptIn(t *testing.T) {
 	if w.Code != 503 {
 		t.Fatal(w.Code)
 	}
+	env["SAGABREAKER_RATES_NANOS"] = "free"
+	if settings, err := load(); err != nil || settings.rates != (store.Rates{}) {
+		t.Fatal("free enabled without opt-in")
+	}
 	env["SAGABREAKER_LIVE_QUESTIONS"] = "true"
 	if _, err := load(); err == nil {
 		t.Fatal("missing passcode")
 	}
 	env["SAGABREAKER_PASSCODE"] = "private"
+	expected, err := store.NewFreeRates(savant.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings, err := load(); err != nil || settings.rates != expected {
+		t.Fatal("explicit free rates not configured", err)
+	}
+	env["SUBQ_API_KEY"] = ""
+	if _, err := load(); err == nil {
+		t.Fatal("free enabled without API key")
+	}
+	env["SUBQ_API_KEY"] = "secret"
 	for _, rates := range []string{"", "1,2", "0,0,0", "invalid,0,1"} {
 		env["SAGABREAKER_RATES_NANOS"] = rates
 		if _, err := load(); err == nil {
