@@ -1,0 +1,5 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+x-request-id: req_local
+
+{"id":"resp_local","model":"subq-savant-1.4","status":"completed","usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":80},"output_tokens":24,"output_tokens_details":{"reasoning_tokens":18},"total_tokens":124},"output":[{"type":"reasoning","encrypted_content":"opaque"},{"type":"message","status":"completed","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"{\"name\":\"Wren\"}"}]}]}

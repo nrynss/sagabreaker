@@ -1,0 +1,25 @@
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+x-request-id: req_local
+
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_local","status":"in_progress"}}
+
+: keepalive
+
+event: response.reasoning_text.delta
+data: {"type":"response.reasoning_text.delta","sequence_number":1,"delta":"hidden"}
+
+event: response.future
+data: {"type":"response.future","sequence_number":2}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":3,"delta":"Teo is in "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":4,"delta":"Reykjavík."}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":5,"response":{"id":"resp_local","model":"subq-savant-1.4","status":"completed","usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":80},"output_tokens":24,"output_tokens_details":{"reasoning_tokens":18},"total_tokens":124},"output":[{"type":"reasoning","encrypted_content":"opaque"},{"type":"message","status":"completed","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Teo is in Reykjavík."}]}]}}
+
+: end
