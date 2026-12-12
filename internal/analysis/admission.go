@@ -98,15 +98,18 @@ func (a *Admission) Do(ctx context.Context, b store.Billing, task Task, req sava
 		}
 		var callErr error
 		result, callErr = a.client.Do(ctx, req, emit)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
 		if result.Usage == nil && result.Attempts != 0 && result.HTTPStatus != http.StatusTooManyRequests {
 			// Transport errors and missing usage can still represent paid work.
 			if callErr == nil {
-				return savant.ErrMalformed
+				callErr = savant.ErrMalformed
+			}
+			if err := a.db.RecordPending(cleanup, b.Ref, result.RequestID, result.ResponseID, result.HTTPStatus); err != nil {
+				return errors.Join(callErr, err)
 			}
 			return callErr
 		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
 		if err := a.db.ResolveCharge(cleanup, b.Ref, result.Usage); err != nil {
 			return errors.Join(callErr, err)
 		}

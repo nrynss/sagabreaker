@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"regexp"
 	"strings"
 
 	"github.com/nrynss/keel/cost"
@@ -20,10 +21,19 @@ type Rates struct {
 }
 
 func NewRates(model string, input, cached, output cost.Price) (Rates, error) {
-	if input < 0 || cached < 0 || output < 0 || model != savant.Model {
+	if input < 0 || cached < 0 || output < 0 || model != savant.Model || (input == 0 && cached == 0 && output == 0) {
 		return Rates{}, ErrUnpriced
 	}
 	return Rates{model, input, cached, output}, nil
+}
+
+// NewFreeRates requires a deliberate decision that the named model is
+// currently free. Missing or zero-valued configuration cannot opt in.
+func NewFreeRates(model string) (Rates, error) {
+	if model != savant.Model {
+		return Rates{}, ErrUnpriced
+	}
+	return Rates{model: model}, nil
 }
 
 // Limits are charged to the UTC day of reservation. Reader and Work
@@ -138,10 +148,12 @@ func reserve(limit, used, estimate cost.Price) error {
 }
 
 type Charge struct {
-	Rates    Rates
-	Estimate cost.Price
-	Actual   *cost.Price   // nil pending, including ambiguous outcomes
-	Usage    *savant.Usage // nil on release
+	RequestID, ResponseID string
+	HTTPStatus            int
+	Rates                 Rates
+	Estimate              cost.Price
+	Actual                *cost.Price   // nil pending, including ambiguous outcomes
+	Usage                 *savant.Usage // nil on release
 }
 
 // Charge is an internal reconciliation record. Never expose it by reference
@@ -151,14 +163,44 @@ func (s *Store) Charge(ctx context.Context, ref string) (Charge, error) {
 	var input *int64
 	var u savant.Usage
 	err := s.db.Reader().QueryRowContext(ctx, `SELECT model,input_rate,cached_rate,output_rate,
- estimate,actual,input,coalesce(cached,0),coalesce(output,0),coalesce(reasoning,0)
- FROM inference_charges WHERE ref=?`, ref).Scan(&c.Rates.model, &c.Rates.input, &c.Rates.cached, &c.Rates.output, &c.Estimate, &c.Actual, &input, &u.CachedInput, &u.Output, &u.Reasoning)
+ estimate,actual,input,coalesce(cached,0),coalesce(output,0),coalesce(reasoning,0),request_id,response_id,http_status
+ FROM inference_charges WHERE ref=?`, ref).Scan(&c.Rates.model, &c.Rates.input, &c.Rates.cached, &c.Rates.output, &c.Estimate, &c.Actual, &input, &u.CachedInput, &u.Output, &u.Reasoning,
+		&c.RequestID, &c.ResponseID, &c.HTTPStatus)
 	if input != nil {
 		u.Input = *input
 		u.Total = u.Input + u.Output
 		c.Usage = &u
 	}
 	return c, err
+}
+
+// Provider headers and stream fields are untrusted. Retain only bounded,
+// opaque identifiers, never free-form errors or partial answers.
+var receiptID = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,256}$`)
+
+// RecordPending stores the identifiers available for reconciliation without
+// settling or releasing the hold. Missing identifiers are left blank.
+func (s *Store) RecordPending(ctx context.Context, ref, requestID, responseID string, status int) error {
+	if !receiptID.MatchString(requestID) {
+		requestID = ""
+	}
+	if !receiptID.MatchString(responseID) {
+		responseID = ""
+	}
+	if status < 100 || status > 599 {
+		status = 0
+	}
+	res, err := s.db.Writer().ExecContext(ctx, `UPDATE inference_charges SET request_id=?,response_id=?,http_status=?
+ WHERE ref=? AND actual IS NULL`, requestID, responseID, status, ref)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrConflict
+	}
+	return nil
 }
 
 // ResolveCharge closes the reservation exactly once with the original card.

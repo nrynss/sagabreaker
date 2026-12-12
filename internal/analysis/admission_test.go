@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -287,5 +288,63 @@ func TestCancellationAfterDispatchKeepsConfirmedUsage(t *testing.T) {
 	charge, err := db.Charge(t.Context(), "partial")
 	if err != nil || charge.Actual == nil || *charge.Actual != 704 {
 		t.Fatalf("%+v %v", charge, err)
+	}
+}
+
+func TestFreePricingRequiresOptIn(t *testing.T) {
+	if _, err := store.NewRates(savant.Model, 0, 0, 0); !errors.Is(err, store.ErrUnpriced) {
+		t.Fatal("zero config admitted", err)
+	}
+	for _, model := range []string{"", "unknown"} {
+		if _, err := store.NewFreeRates(model); !errors.Is(err, store.ErrUnpriced) {
+			t.Fatal("unknown free model admitted", err)
+		}
+	}
+	c := config(t)
+	rates, err := store.NewFreeRates(savant.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Rates = rates
+	db := openStore(t, t.TempDir())
+	a := admission(t, db, c)
+	a.client = savant.NewFixture(os.DirFS("../../testdata/savant"))
+	got, err := a.Do(t.Context(), bill("explicit-free"), Question, request(), emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	charge, err := db.Charge(t.Context(), "explicit-free")
+	if err != nil || charge.Estimate != 0 || charge.Actual == nil || *charge.Actual != 0 || charge.Usage == nil || *charge.Usage != *got.Usage {
+		t.Fatalf("free usage not recorded: %+v %v", charge, err)
+	}
+}
+
+func TestTruncatedStreamReconciliation(t *testing.T) {
+	root := t.TempDir()
+	c := config(t)
+	calls := 0
+	raw, err := os.ReadFile("../../testdata/savant/cancel.http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Provider.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return http.ReadResponse(bufio.NewReader(strings.NewReader(string(raw))), r)
+	})
+	t.Run("truncated", func(t *testing.T) {
+		db := openStore(t, root)
+		a := admission(t, db, c)
+		if _, err := a.Do(t.Context(), bill("truncated"), Question, request(), emit); !errors.Is(err, savant.ErrIncomplete) {
+			t.Fatal(err)
+		}
+	})
+	db := openStore(t, root)
+	p, err := db.Charge(t.Context(), "truncated")
+	if err != nil || p.Actual != nil || p.Estimate <= 0 || p.Usage != nil || p.RequestID != "req_local" || p.ResponseID != "resp_local" || p.HTTPStatus != 200 {
+		t.Fatalf("unexpected receipt: %+v %v", p, err)
+	}
+	a := admission(t, db, c)
+	if _, err := a.Do(t.Context(), bill("truncated"), Question, request(), emit); !errors.Is(err, store.ErrConflict) || calls != 1 {
+		t.Fatalf("replayed %d %v", calls, err)
 	}
 }
