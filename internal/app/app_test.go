@@ -158,7 +158,11 @@ func TestStorageLifecycle(t *testing.T) {
 
 func TestBrokenDatabaseStopsStartup(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "sagabreaker.db"), []byte("damaged database"), 0600); err != nil {
+	private := filepath.Join(dir, "sagabreaker")
+	if err := os.Mkdir(private, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(private, "sagabreaker.db"), []byte("damaged database"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if svc, err := New(Settings{DataDir: dir}); err == nil {

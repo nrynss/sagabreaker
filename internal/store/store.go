@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"embed"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -32,11 +33,46 @@ type Store struct {
 	media *mediastore.Store
 }
 
-func Open(ctx context.Context, dir string) (*Store, error) {
-	if strings.TrimSpace(dir) == "" {
-		return nil, ErrInvalid
+// privateDir protects SQLite (including its sidecars) and media together,
+// regardless of the process umask. Never chmod a caller's configured root.
+func privateDir(root string) (string, error) {
+	if strings.TrimSpace(root) == "" {
+		return "", ErrInvalid
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return "", err
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode().Perm()&0022 != 0 {
+		return "", fmt.Errorf("data root %q must not be writable by group or others", root)
+	}
+
+	dir := filepath.Join(root, "sagabreaker")
+	// Never create a second library beside an existing flat installation.
+	if _, err := os.Lstat(filepath.Join(root, "sagabreaker.db")); err == nil {
+		return "", fmt.Errorf("legacy database in %q: stop the service and move sagabreaker.db, its sidecars and originals into %q (mode 0700)", root, dir)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", err
+	}
+	info, err = os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0700 {
+		return "", fmt.Errorf("expected a private directory (mode 0700, no symlink) at %q", dir)
+	}
+	return dir, nil
+}
+
+func Open(ctx context.Context, root string) (*Store, error) {
+	dir, err := privateDir(root)
+	if err != nil {
 		return nil, err
 	}
 	db, err := sqlite.Open(ctx, sqlite.Config{Path: filepath.Join(dir, "sagabreaker.db")})
