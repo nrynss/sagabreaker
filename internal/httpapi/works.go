@@ -42,6 +42,10 @@ type api struct {
 
 func Register(mux *http.ServeMux, db *store.Store) {
 	a := &api{db, reader.New(db)}
+	a.register(mux, nil, nil)
+}
+
+func (a *api) register(mux *http.ServeMux, questions *QuestionAPI, create http.Handler) {
 	routes := http.NewServeMux()
 	routes.HandleFunc("POST /works", a.create)
 	routes.HandleFunc("POST /works/{work}/open", a.open)
@@ -49,6 +53,12 @@ func Register(mux *http.ServeMux, db *store.Store) {
 	routes.HandleFunc("POST "+session+"/limit", a.limit)
 	routes.HandleFunc("GET "+session+"/source", a.source)
 	routes.HandleFunc("POST "+session+"/find", a.find)
+	if questions != nil {
+		routes.Handle("POST /works/{work}/questions", create)
+		routes.HandleFunc("GET /questions/{id}", questions.snapshot)
+		routes.HandleFunc("GET /questions/{id}/events", questions.events)
+		routes.HandleFunc("POST /questions/{id}/stop", questions.stop)
+	}
 	handler := http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
@@ -65,6 +75,9 @@ func Register(mux *http.ServeMux, db *store.Store) {
 	}))
 	mux.Handle("/works", handler)
 	mux.Handle("/works/", handler)
+	if questions != nil {
+		mux.Handle("/questions/", handler)
+	}
 }
 
 func fail(w http.ResponseWriter, err error) {

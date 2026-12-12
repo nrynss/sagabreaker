@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -18,9 +17,10 @@ import (
 )
 
 type Settings struct {
-	Addr, DataDir string
-	Fixture       bool
-	apiKey        string
+	Addr, DataDir    string
+	Fixture          bool
+	apiKey, passcode string
+	rates            store.Rates
 }
 
 func LoadSettings(getenv func(string) string) (Settings, error) {
@@ -38,16 +38,17 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 		}
 		s.Fixture = enabled
 	}
-	if !s.Fixture {
-		s.apiKey = strings.TrimSpace(getenv("SUBQ_API_KEY"))
+	if err := s.questions(getenv); err != nil {
+		return Settings{}, err
 	}
 	return s, nil
 }
 
 type Service struct {
-	storage  *store.Store
-	server   *http.Server
-	draining atomic.Bool
+	storage   *store.Store
+	questions *httpapi.QuestionAPI
+	server    *http.Server
+	draining  atomic.Bool
 }
 
 // New prepares storage and routes. Call Close even if serving never starts.
@@ -63,8 +64,15 @@ func New(s Settings) (*Service, error) {
 		provider = "configured"
 	}
 	mux := http.NewServeMux()
-	httpapi.Register(mux, storage)
-	svc := &Service{storage: storage, server: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}}
+	admission, err := s.admission(storage)
+	if err != nil {
+		return nil, errors.Join(err, storage.Close())
+	}
+	questions, err := httpapi.RegisterReader(mux, storage, admission, s.passcode)
+	if err != nil {
+		return nil, errors.Join(err, storage.Close())
+	}
+	svc := &Service{storage: storage, questions: questions, server: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}}
 	health := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Path == "/readyz" && svc.draining.Load() {
@@ -88,6 +96,7 @@ func (s *Service) Serve(ctx context.Context, ln net.Listener) error {
 		return err
 	case <-ctx.Done():
 		s.draining.Store(true)
+		s.questions.Close()
 		timeout, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := s.server.Shutdown(timeout); err != nil {

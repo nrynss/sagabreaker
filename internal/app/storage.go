@@ -11,4 +11,4 @@ func openStorage(s Settings) (*store.Store, error) {
 }
 
 // Close releases the database after Serve drains, or if listening fails.
-func (s *Service) Close() error { return s.storage.Close() }
+func (s *Service) Close() error { s.questions.Close(); return s.storage.Close() }
