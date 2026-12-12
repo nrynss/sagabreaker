@@ -12,8 +12,15 @@ Run `npm test` for component and fixture tests, then `npm run build` for the typ
 
 ## Open your own text
 
-Start `go run ./cmd/sagabreaker` in the repository root, then run `npm run dev` in this directory. Vite forwards `/works` to `http://127.0.0.1:8080` by default. Set `SAGABREAKER_PROXY` to use another local service. The standalone fixtures still work with the service stopped.
+Start `go run ./cmd/sagabreaker` in the repository root, then run `npm run dev` in this directory. Vite forwards `/works` and `/questions` to `http://127.0.0.1:8080` by default. Set `SAGABREAKER_PROXY` to use another local service. The standalone fixtures still work with the service stopped.
 
 Choose **Open book** to paste or upload UTF-8 plain text up to 5 MiB. A chapter limit is optional. Use **Book ID** to open an indexed public work or reopen your own upload with the same browser cookie. Copy the ID from the reader before switching books. Clearing cookies loses access to private uploads. The service stores the original privately. It never sends the text to a model during import or passage search.
 
-For imported books, search for an exact phrase, then select its chapter link. The server supplies the original highlighted text. Repeated phrases need more context. The client discards old requests when switching books.
+For imported books, choose **Find phrase**, search for an exact phrase, then select its chapter link. The server supplies the original highlighted text. Repeated phrases need more context. The client discards old requests when switching books.
+
+
+## Ask an imported book
+
+Start the server with `SAGABREAKER_FIXTURE=true go run ./cmd/sagabreaker` to try the question stream offline. Import `testdata/stories/the-bell-book.txt` through chapter 2. Choose **Ask** and enter “Where is Teo?” Activate the verified quote to open its original passage. Try “Who is Wren really?” with this limit and again after reopening the book through chapter 4. The fixture knows only a few example questions.
+
+**Reconnect** reads an existing answer. **Retry** after an uncertain submission repeats the original request key. **Stop** requests cancellation. **Retry as new question** submits a fresh request and can incur another charge if a live provider is enabled. Switching books detaches the view without canceling work. Live questions require [server configuration](../tests/stream/README.md) and send the permitted text, scoped conversation and question to the provider.

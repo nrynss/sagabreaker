@@ -20,7 +20,8 @@
   } from '@lucide/svelte'
   import Atlas from './lib/Atlas.svelte'
   import OpenBook from './lib/ingest/OpenBook.svelte'
-  import { find, readChapter, type Match, type Work, type Segments } from './lib/ingest/client'
+  import Questions from './lib/reader/Questions.svelte'
+  import { readChapter, type Match, type Work, type Segments } from './lib/ingest/client'
   import Ferry from './lib/Ferry.svelte'
   import {
     books,
@@ -40,8 +41,8 @@
   let palette = $state(theme.resolved)
   let help: HTMLDialogElement
   let passage: HTMLDialogElement
-  let input: HTMLInputElement
-  let history: HTMLDivElement
+  let input = $state<HTMLInputElement>()
+  let history = $state<HTMLDivElement>()
   let tablist = $state<HTMLDivElement>()
   let center: HTMLElement
   const mode = fixtureState(new URLSearchParams(location.search).get('state'))
@@ -52,8 +53,7 @@
   let parts = $state<Segments>()
   let range = $state<Match['range']>()
   let sourceError = $state('')
-  let search: AbortController | undefined
-  let searching = $state(false)
+  let questions = $state<Questions>()
   $effect(() => {
     const work = remote
     if (!work) return
@@ -98,8 +98,6 @@
     center.scrollTop = 0
   }
   function switchWork(index: number) {
-    search?.abort()
-    searching = false
     parts = undefined
     selection = { work: index, chapter: 0, character: -1, thread: -1 }
     messages = []
@@ -108,7 +106,10 @@
   }
   function tabKey(event: KeyboardEvent) {
     const next = (
-      { ArrowLeft: (tab + 2) % 3, ArrowRight: (tab + 1) % 3, Home: 0, End: 2 } as Record<string, number>
+      { ArrowLeft: (tab + 2) % 3, ArrowRight: (tab + 1) % 3, Home: 0, End: 2 } as Record<
+        string,
+        number
+      >
     )[event.key]
     if (next === undefined) return
     event.preventDefault()
@@ -119,31 +120,18 @@
   let prompts = $derived(Object.keys(examples[book.id] ?? {}))
   async function ask(value: string) {
     const question = value.trim()
-    if (!question || searching) return
-    if (remote) {
-      const controller = new AbortController()
-      search = controller
-      searching = true
-      try {
-        const match = await find(remote, question, controller.signal)
-        if (controller.signal.aborted) return
-        messages.push({ question, match })
-      } catch (e) {
-        if (controller.signal.aborted) return
-        messages.push({ question, error: e instanceof Error ? e.message : 'Search unavailable.' })
-      } finally {
-        if (!controller.signal.aborted) searching = false
-      }
-    } else messages.push({ question, match: findPassage(books[selection.work], chapter, question) })
+    if (!question || remote) return
+    messages.push({ question, match: findPassage(books[selection.work], chapter, question) })
     draft = ''
     await tick()
-    history.scrollTop = history.scrollHeight
-    input.focus()
+    if (history) history.scrollTop = history.scrollHeight
+    input?.focus()
   }
   async function read(index: number, match?: Match) {
     choose(index)
     if (match?.range) range = match.range
-    else if (match && 'text' in section) highlight = section.text.split('\n\n').indexOf(match.paragraph)
+    else if (match && 'text' in section)
+      highlight = section.text.split('\n\n').indexOf(match.paragraph)
     await tick()
     passage.showModal()
     passage.querySelector('.highlight')?.scrollIntoView({ block: 'center' })
@@ -168,7 +156,8 @@
   bind('/', 'Ask a question', async () => {
     tab = 2
     await tick()
-    input.focus()
+    if (remote) questions?.focus()
+    else input?.focus()
   })
   onMount(() => {
     const resize = () => {
@@ -179,7 +168,6 @@
     const dispatcher = new ShortcutDispatcher(shortcuts)
     dispatcher.start(window)
     return () => {
-      search?.abort()
       dispatcher.stop()
       detach()
       media.removeEventListener('change', resize)
@@ -287,7 +275,11 @@
   >
     <h2 class="label">Chapters</h2>
     {#each book.chapters as item, i}
-      <button class="item" aria-current={chapter === i ? 'step' : undefined} onclick={() => choose(i)}>
+      <button
+        class="item"
+        aria-current={chapter === i ? 'step' : undefined}
+        onclick={() => choose(i)}
+      >
         <span>{String(i + 1).padStart(2, '0')}</span>{item.title}
       </button>
     {/each}
@@ -340,7 +332,9 @@
       {/if}
       <article>
         <div class="row">
-          <span class="label">Chapter {String(chapter + 1).padStart(2, '0')}</span>{@render arrows()}
+          <span class="label">
+            Chapter {String(chapter + 1).padStart(2, '0')}
+          </span>{@render arrows()}
         </div>
         <div class="page">
           <div class="description">
@@ -399,61 +393,57 @@
     class="qa"
   >
     <h2><MessageCircle size={20} />Ask the book</h2>
-    <div class="history" bind:this={history} aria-live="polite">
-      {#if messages.length === 0}
-        <div class="welcome">
-          <Orbit size={35} strokeWidth={1.35} />
-          <h3>Explore the story</h3>
-          <p>
-            {remote
-              ? 'Search for an exact phrase in the visible text.'
-              : 'Find a passage about a character, place or moment in the book.'}
-          </p>
-          {#each prompts as prompt}
-            <button class="prompt" onclick={() => ask(prompt)}>
-              {prompt}<ArrowUpRight size={16} />
-            </button>
-          {/each}
-        </div>
-      {/if}
-      {#each messages as message}
-        <p class="question">{message.question}</p>
-        {#if message.match}
-          {@const match = message.match}
-          <blockquote>{match.paragraph}</blockquote>
-          <button class="cite" onclick={() => read(match.index, match)}>
-            Chapter {match.index + 1}<ArrowUpRight size={15} />
-          </button>
-        {:else}
-          <p>{message.error ?? 'No matching passage found. Try a name or phrase from the text.'}</p>
+    {#if remote}
+      {#key remote.session + ':' + remote.revision}
+        <Questions bind:this={questions} work={remote} {chapter} {read} />
+      {/key}
+    {:else}
+      <div class="history" bind:this={history} aria-live="polite">
+        {#if messages.length === 0}
+          <div class="welcome">
+            <Orbit size={35} strokeWidth={1.35} />
+            <h3>Explore the story</h3>
+            <p>Find a passage about a character, place or moment in the book.</p>
+            {#each prompts as prompt}
+              <button class="prompt" onclick={() => ask(prompt)}>
+                {prompt}<ArrowUpRight size={16} />
+              </button>
+            {/each}
+          </div>
         {/if}
-      {/each}
-    </div>
-    <form
-      onsubmit={(e) => {
-        e.preventDefault()
-        ask(draft)
-      }}
-    >
-      <input
-        aria-label="Ask a question"
-        placeholder={remote ? 'Find an exact phrase…' : 'Ask a question…'}
-        readonly={searching}
-        bind:this={input}
-        bind:value={draft}
-      />
-      <button aria-label="Send question" disabled={searching || !draft.trim()}>
-        <ArrowUp size={19} />
-      </button>
-    </form>
-    <small>
-      {searching
-        ? 'Searching…'
-        : remote
-          ? (remote.through ? 'Through chapter ' + remote.through : 'Whole book') +
-            ' · Local passage search'
-          : 'Whole book · Offline passage search'}
-    </small>
+        {#each messages as message}
+          <p class="question">{message.question}</p>
+          {#if message.match}
+            {@const match = message.match}
+            <blockquote>{match.paragraph}</blockquote>
+            <button class="cite" onclick={() => read(match.index, match)}>
+              Chapter {match.index + 1}<ArrowUpRight size={15} />
+            </button>
+          {:else}
+            <p>
+              {message.error ?? 'No matching passage found. Try a name or phrase from the text.'}
+            </p>
+          {/if}
+        {/each}
+      </div>
+      <form
+        onsubmit={(e) => {
+          e.preventDefault()
+          ask(draft)
+        }}
+      >
+        <input
+          aria-label="Ask a question"
+          placeholder="Ask a question…"
+          bind:this={input}
+          bind:value={draft}
+        />
+        <button aria-label="Send question" disabled={!draft.trim()}>
+          <ArrowUp size={19} />
+        </button>
+      </form>
+      <small>Whole book · Offline passage search</small>
+    {/if}
   </div>
 </div>
 <dialog bind:this={help} aria-label="Keyboard shortcuts">

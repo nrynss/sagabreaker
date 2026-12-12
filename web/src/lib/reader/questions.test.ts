@@ -1,0 +1,249 @@
+import * as chaaya from '@nrynss/chaaya/sse'
+import { cleanup, render, screen } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
+import { afterEach, expect, it, vi } from 'vitest'
+import { followQuestion, type Answer } from '../api/questions'
+import Questions from './Questions.svelte'
+
+const work = {
+  id: 'work',
+  session: 'session',
+  revision: 3,
+  through: 2,
+  title: 'Novel',
+  ready: true,
+  chapters: [1, 2].map((ordinal) => ({
+    title: 'Chapter ' + ordinal,
+    ordinal,
+    start: 0,
+    end: 100,
+    uncertain: false,
+  })),
+}
+const snapshot = {
+  id: 'q',
+  revision: 2,
+  state: 'running',
+  answer: '',
+  input: { work_id: work.id, session_id: work.session, scope_revision: work.revision },
+}
+const exact = {
+  status: 'exact',
+  passage: { chapter: 2, original: { Start: 5, End: 21 }, highlight: 'A verified quote' },
+}
+
+function delayedResponse() {
+  let resolve!: (response: Response) => void
+  const promise = new Promise<Response>((complete) => {
+    resolve = complete
+  })
+  return { promise, resolve }
+}
+
+function connection() {
+  let send!: (value: string) => void
+  let end!: () => void
+  const response = new Response(
+    new ReadableStream({
+      start(controller) {
+        send = (value) => controller.enqueue(new TextEncoder().encode(value))
+        end = () => controller.close()
+      },
+    }),
+    { headers: { 'Content-Type': 'text/event-stream' } },
+  )
+  return {
+    response,
+    end,
+    emit(kind: string, revision: number, data = {}, id = revision) {
+      send(
+        'event: ' +
+          kind +
+          '\nid: ' +
+          id +
+          '\ndata: ' +
+          JSON.stringify({ kind, revision, ...data }) +
+          '\n\n',
+      )
+    },
+  }
+}
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+it('installs one snapshot, ignores the reset, and applies only newer buffered revisions', async () => {
+  const live = connection()
+  const gate = delayedResponse()
+  const fetch = vi
+    .spyOn(window, 'fetch')
+    .mockResolvedValueOnce(live.response)
+    .mockReturnValueOnce(gate.promise)
+  const update = vi.fn()
+  const lost = vi.fn()
+  const detach = followQuestion(work, 'q', update, lost)
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  live.emit('reset', 0)
+  live.emit('text', 3, { text: 'A' })
+  live.emit('text', 4, { text: 'B' })
+  live.emit('text', 4, { text: 'B' }, 5)
+  live.emit('complete', 5, { suggestions: ['Next?'] }, 6)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(update).not.toHaveBeenCalled()
+  gate.resolve(Response.json({ ...snapshot, revision: 3, answer: 'A' }))
+  await vi.waitFor(() =>
+    expect(update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        answer: 'AB',
+        state: 'complete',
+        revision: 5,
+        suggestions: ['Next?'],
+      }),
+    ),
+  )
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/questions/q/events', '/questions/q'])
+  expect(lost).not.toHaveBeenCalled()
+  detach()
+})
+
+it('reconnects across a broker reset and ignores an obsolete snapshot or disposed scope', async () => {
+  const first = connection()
+  const second = connection()
+  const slow = delayedResponse()
+  const fetch = vi
+    .spyOn(window, 'fetch')
+    .mockResolvedValueOnce(first.response)
+    .mockReturnValueOnce(slow.promise)
+    .mockResolvedValueOnce(second.response)
+    .mockResolvedValueOnce(Response.json({ ...snapshot, revision: 3, answer: 'New' }))
+  const update = vi.fn()
+  const lost = vi.fn()
+  const detach = followQuestion(work, 'q', update, lost)
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  first.emit('reset', 0)
+  first.emit('text', 3, { text: 'old' }, 99)
+  first.end()
+  await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1), { timeout: 3000 })
+  expect(fetch.mock.calls[1][1]?.signal?.aborted).toBe(true)
+  slow.resolve(Response.json({ ...snapshot, answer: 'late' }))
+  second.emit('reset', 0)
+  second.emit('text', 4, { text: ' book' }, 1)
+  await vi.waitFor(() =>
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ answer: 'New book' })),
+  )
+  detach()
+  second.emit('text', 5, { text: 'invisible' }, 2)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(update).toHaveBeenCalledTimes(2)
+  expect(fetch).toHaveBeenCalledTimes(4)
+  expect(lost).not.toHaveBeenCalled()
+})
+
+it('keeps only the current answer through a long stream', async () => {
+  const live = connection()
+  vi.spyOn(window, 'fetch')
+    .mockResolvedValueOnce(live.response)
+    .mockResolvedValueOnce(Response.json(snapshot))
+  const streams = vi.spyOn(chaaya, 'createEventStream')
+  let current: Answer | undefined
+  const detach = followQuestion(
+    work,
+    'q',
+    (answer) => {
+      current = answer
+    },
+    () => {
+      throw new Error('lost')
+    },
+  )
+  await vi.waitFor(() => expect(current?.revision).toBe(2))
+  for (let i = 3; i < 2003; i++) live.emit('text', i, { text: 'x' })
+  live.emit('complete', 2003)
+  await vi.waitFor(() => expect(current?.state).toBe('complete'))
+  expect(current?.answer).toBe('x'.repeat(2000))
+  expect(streams.mock.results[0].value.events).toEqual([])
+  detach()
+})
+
+it('rejects a snapshot from another scope and drops delayed work after detach', async () => {
+  const live = connection()
+  const delayed = connection()
+  const slow = delayedResponse()
+  const fetch = vi
+    .spyOn(window, 'fetch')
+    .mockResolvedValueOnce(live.response)
+    .mockResolvedValueOnce(
+      Response.json({ ...snapshot, input: { ...snapshot.input, scope_revision: 1 } }),
+    )
+    .mockResolvedValueOnce(delayed.response)
+    .mockReturnValueOnce(slow.promise)
+  const update = vi.fn()
+  const lost = vi.fn()
+  followQuestion(work, 'q', update, lost)
+  await vi.waitFor(() => expect(lost).toHaveBeenCalledOnce())
+  const detach = followQuestion(work, 'q', update, lost)
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4))
+  detach()
+  slow.resolve(Response.json(snapshot))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(update).not.toHaveBeenCalled()
+  expect(lost).toHaveBeenCalledOnce()
+})
+
+it('retries an uncertain POST under the original key and links only verified quotes by keyboard', async () => {
+  const user = userEvent.setup()
+  const live = connection()
+  const read = vi.fn()
+  const fetch = vi
+    .spyOn(window, 'fetch')
+    .mockRejectedValueOnce(new TypeError('offline'))
+    .mockResolvedValueOnce(Response.json({ id: 'q' }))
+    .mockResolvedValueOnce(live.response)
+    .mockResolvedValueOnce(Response.json(snapshot))
+  const view = render(Questions, { work, chapter: 0, read })
+  await user.type(screen.getByRole('textbox'), 'Where is Teo?{Enter}')
+  await view.rerender({ chapter: 1 })
+  await user.click(await screen.findByRole('button', { name: 'Retry' }))
+  expect(fetch.mock.calls[0][1]?.body).toEqual(fetch.mock.calls[1][1]?.body)
+  const keys = fetch.mock.calls
+    .slice(0, 2)
+    .map(([, options]) => new Headers(options?.headers).get('Idempotency-Key'))
+  expect(keys[0]).toBeTruthy()
+  expect(keys[1]).toBe(keys[0])
+  live.emit('citations', 3, { citations: [{ status: 'pending' }] })
+  expect(await screen.findByText('Checking quote…')).toBeTruthy()
+  live.emit('text', 4, { text: 'Partial answer' })
+  expect(await screen.findByText('Partial answer')).toBeTruthy()
+  live.emit('citations', 5, { citations: [exact, { status: 'rejected', passage: exact.passage }] })
+  live.emit('complete', 6)
+  const button = await screen.findByRole('button', { name: /Verified · Chapter 2/ })
+  expect(screen.getByText('Quote unverified').tagName).toBe('P')
+  button.focus()
+  await user.keyboard('{Enter}')
+  expect(read).toHaveBeenCalledWith(1, expect.objectContaining({ range: exact.passage.original }))
+})
+
+it('stops the current generation and uses a fresh key for an explicit new attempt', async () => {
+  const user = userEvent.setup()
+  const live = connection()
+  const fetch = vi
+    .spyOn(window, 'fetch')
+    .mockResolvedValueOnce(Response.json({ id: 'q' }))
+    .mockResolvedValueOnce(live.response)
+    .mockResolvedValueOnce(Response.json(snapshot))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json({ id: 'q' }))
+    .mockResolvedValueOnce(connection().response)
+    .mockResolvedValueOnce(Response.json({ ...snapshot, state: 'complete', answer: 'New answer' }))
+  render(Questions, { work, chapter: 0, read: vi.fn() })
+  await user.type(screen.getByRole('textbox'), 'Where?{Enter}')
+  await user.click(await screen.findByRole('button', { name: 'Stop' }))
+  expect(fetch.mock.calls[3][0]).toBe('/questions/q/stop')
+  live.emit('failed', 3)
+  expect(await screen.findByText('Stopped.')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Retry as new question' }))
+  expect(await screen.findByText('New answer')).toBeTruthy()
+  expect(fetch.mock.calls[4][1]?.headers).not.toEqual(fetch.mock.calls[0][1]?.headers)
+})

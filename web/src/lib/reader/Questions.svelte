@@ -1,0 +1,346 @@
+<script lang="ts">
+  import { onDestroy, tick } from 'svelte'
+  import { ArrowUp, ArrowUpRight, BookOpen, MessageCircle, Search, Square } from '@lucide/svelte'
+  import { find, type Match, type Work } from '../ingest/client'
+  import {
+    createQuestion,
+    followQuestion,
+    QuestionError,
+    stopQuestion,
+    submission,
+    type Answer,
+  } from '../api/questions'
+
+  let {
+    work,
+    chapter,
+    read,
+  }: {
+    work: Work
+    chapter: number
+    read: (index: number, match: Match) => void
+  } = $props()
+
+  interface Turn {
+    question: string
+    request?: ReturnType<typeof submission>
+    id?: string
+    answer?: Answer
+    match?: Match
+    error?: string
+    stopped?: boolean
+  }
+
+  let turns = $state<Turn[]>([])
+  let draft = $state('')
+  let literal = $state(false)
+  let busy = $state(false)
+  let stopping = $state(false)
+  let needPasscode = $state(false)
+  let passcode = $state('')
+  let input: HTMLInputElement
+  let history: HTMLDivElement
+  let detach: (() => void) | undefined
+  const scope = new AbortController()
+  const signal = scope.signal
+  onDestroy(() => {
+    scope.abort()
+    detach?.()
+  })
+
+  export function focus() {
+    input.focus()
+  }
+
+  async function scroll(force = false) {
+    if (!force && history.scrollHeight - history.scrollTop - history.clientHeight > 60) return
+    await tick()
+    if (!signal.aborted) history.scrollTop = history.scrollHeight
+  }
+
+  function send(value: string) {
+    const question = value.trim()
+    if (!question || busy) return
+    draft = ''
+    turns.push({ question, request: literal ? undefined : submission(work, chapter, question) })
+    run(turns[turns.length - 1])
+  }
+
+  async function run(turn: Turn) {
+    if (busy) return
+    detach?.()
+    literal = !turn.request
+    busy = true
+    stopping = false
+    turn.error = undefined
+    turn.stopped = false
+    scroll(true)
+    focus()
+    try {
+      if (!turn.request) {
+        turn.match = await find(work, turn.question, signal)
+        if (!turn.match) turn.error = 'No exact match. Try a longer passage or check the spelling.'
+        busy = false
+        scroll()
+        return
+      }
+      // A lost creation response reuses the original key and body. After an
+      // ID arrives, connection recovery uses GET only.
+      turn.id ??= await createQuestion(turn.request, signal, passcode)
+      if (signal.aborted) return
+      needPasscode = false
+      detach = followQuestion(
+        work,
+        turn.id,
+        (answer) => {
+          turn.answer = answer
+          if (answer.state === 'complete' || answer.state === 'failed') {
+            busy = false
+            turn.stopped = stopping && answer.state === 'failed'
+            stopping = false
+          }
+          scroll()
+        },
+        () => {
+          turn.error = 'Connection lost. Reconnect to check this answer.'
+          turn.answer = undefined
+          busy = false
+          stopping = false
+          scroll()
+        },
+      )
+    } catch (error) {
+      if (signal.aborted) return
+      needPasscode = error instanceof QuestionError && error.status === 403
+      turn.error = needPasscode
+        ? 'Enter the reader passcode, then retry.'
+        : error instanceof QuestionError || (!turn.request && error instanceof Error)
+          ? error.message
+          : 'Could not confirm delivery. Retry to check the same question.'
+      busy = false
+      scroll()
+    }
+  }
+
+  async function stop(turn: Turn) {
+    if (!turn.id || stopping) return
+    stopping = true
+    turn.error = undefined
+    try {
+      await stopQuestion(turn.id, signal)
+    } catch {
+      if (signal.aborted || !busy || turns.at(-1) !== turn) return
+      turn.error = 'Could not confirm stop. Try again.'
+      stopping = false
+    }
+  }
+</script>
+
+<div class="modes" role="group" aria-label="Reading tools">
+  <button
+    disabled={busy}
+    aria-pressed={!literal}
+    onclick={() => {
+      literal = false
+      focus()
+    }}
+  >
+    <MessageCircle size={15} /> Ask
+  </button>
+  <button
+    disabled={busy}
+    aria-pressed={literal}
+    onclick={() => {
+      literal = true
+      focus()
+    }}
+  >
+    <Search size={15} /> Find phrase
+  </button>
+</div>
+<div class="history" bind:this={history}>
+  {#if turns.length === 0}
+    <div class="welcome">
+      <BookOpen size={34} strokeWidth={1.35} />
+      <h3>{literal ? 'Find a passage' : 'Explore the story'}</h3>
+      <p>
+        {literal
+          ? 'Enter an exact phrase from the visible text.'
+          : 'Ask about a character or moment. Open a verified quote to read it in context.'}
+      </p>
+    </div>
+  {/if}
+  {#each turns as turn, i}
+    {@const latest = i === turns.length - 1}
+    {@const answer = turn.answer}
+    <p class="question">{turn.question}</p>
+    {#if turn.match}
+      {@const match = turn.match}
+      <blockquote>{match.paragraph}</blockquote>
+      <button class="cite" onclick={() => read(match.index, match)}>
+        Chapter {match.index + 1}<ArrowUpRight size={15} />
+      </button>
+    {/if}
+    {#if answer}
+      {#if answer.answer}<p class="answer">{answer.answer}</p>{/if}
+      {#each answer.citations ?? [] as citation}
+        {#if citation.status === 'exact' && citation.passage}
+          {@const p = citation.passage}
+          <button
+            class="source-link"
+            onclick={() =>
+              read(p.chapter - 1, {
+                index: p.chapter - 1,
+                range: p.original,
+                paragraph: p.highlight,
+              })}
+          >
+            <span>Verified · Chapter {p.chapter}<ArrowUpRight size={15} /></span>
+            <q>{p.highlight}</q>
+          </button>
+        {:else}
+          <p class="note">
+            {citation.status === 'pending'
+              ? 'Checking quote…'
+              : citation.status === 'ambiguous'
+                ? 'Multiple matches · Unverified'
+                : 'Quote unverified'}
+          </p>
+        {/if}
+      {/each}
+      {#if answer.state === 'failed'}
+        <p role="status">{turn.stopped ? 'Stopped.' : 'The answer could not be completed.'}</p>
+        {#if latest}
+          <button
+            class="cite"
+            onclick={() => {
+              literal = false
+              send(turn.question)
+            }}
+          >
+            Retry as new question
+          </button>
+        {/if}
+      {:else if latest && answer.state === 'complete' && !literal}
+        {#each answer.suggestions ?? [] as suggestion}
+          <button class="prompt" onclick={() => send(suggestion)}>
+            {suggestion}<ArrowUpRight size={15} />
+          </button>
+        {/each}
+      {/if}
+    {/if}
+    {#if turn.error}
+      <p role="alert">{turn.error}</p>
+      {#if latest && turn.request && !busy}
+        {#if needPasscode}
+          <input
+            class="passcode"
+            type="password"
+            aria-label="Reader passcode"
+            autocomplete="off"
+            bind:value={passcode}
+          />
+        {/if}
+        <button class="cite" onclick={() => run(turn)}>{turn.id ? 'Reconnect' : 'Retry'}</button>
+      {/if}
+    {/if}
+  {/each}
+</div>
+<div role="status" class="note">
+  {#if busy}
+    {literal ? 'Searching…' : stopping ? 'Stopping…' : 'Checking the visible text…'}
+  {:else if turns.at(-1)?.answer?.state === 'complete'}
+    Answer complete
+  {/if}
+</div>
+<form
+  onsubmit={(event) => {
+    event.preventDefault()
+    send(draft)
+  }}
+>
+  <input
+    aria-label="Ask a question"
+    placeholder={literal ? 'Find an exact phrase…' : 'Ask a question…'}
+    bind:this={input}
+    bind:value={draft}
+    maxlength="4096"
+  />
+  {#if busy && turns.at(-1)?.id}
+    <button type="button" disabled={stopping} onclick={() => stop(turns[turns.length - 1])}>
+      <Square size={13} fill="currentColor" /> Stop
+    </button>
+  {:else}
+    <button
+      aria-label={literal ? 'Find passage' : 'Send question'}
+      disabled={busy || !draft.trim()}
+    >
+      <ArrowUp size={19} />
+    </button>
+  {/if}
+</form>
+<small>
+  {work.through ? 'Through chapter ' + work.through : 'Whole book'} · {literal
+    ? 'Local search'
+    : 'Source-based answers'}
+</small>
+
+<style>
+  .modes {
+    display: flex;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--sunken);
+  }
+  .modes button {
+    flex: 1;
+    padding: 8px;
+    border-radius: 8px;
+    font-size: 13px;
+    color: var(--dim);
+  }
+  .modes button[aria-pressed='true'] {
+    background: var(--ground);
+    color: var(--text);
+    box-shadow: 0 1px 4px #28180714;
+  }
+  .source-link {
+    flex-direction: column;
+    align-items: start;
+    text-align: left;
+    border-left: 2px solid var(--teal);
+    background: var(--ground);
+    padding: 10px 12px;
+    margin: 4px 0 16px;
+    border-radius: 0 8px 8px 0;
+    font: 14px/1.5 var(--serif);
+  }
+  .source-link:hover {
+    background: var(--sunken);
+  }
+  .source-link span {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font:
+      600 13px 'DM Sans Variable',
+      sans-serif;
+    color: var(--accent);
+  }
+  .answer {
+    font: 18px/1.5 var(--serif);
+    white-space: pre-wrap;
+    margin: 0 0 10px;
+  }
+  .note {
+    color: var(--dim);
+    font-size: 13px;
+  }
+  .note:empty {
+    display: none;
+  }
+  .passcode {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+</style>

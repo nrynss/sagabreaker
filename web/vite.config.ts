@@ -18,13 +18,17 @@ function loadBook(id: string) {
   return { id, title: entry.title, text: text.toString('utf8') }
 }
 
+const service = process.env.SAGABREAKER_PROXY ?? 'http://127.0.0.1:8080'
+
 export default defineConfig({
-  server: { proxy: { '/works': process.env.SAGABREAKER_PROXY ?? 'http://127.0.0.1:8080' } },
+  server: { proxy: { '/works': service, '/questions': service } },
   plugins: [
     svelte(),
     {
       name: 'theme',
-      transformIndexHtml: () => [{ tag: 'script', children: themeScript, injectTo: 'head-prepend' }],
+      transformIndexHtml: () => [
+        { tag: 'script', children: themeScript, injectTo: 'head-prepend' },
+      ],
     },
   ],
   define: { __BOOKS__: JSON.stringify(['the-bell-book', 'a-study-in-scarlet'].map(loadBook)) },
