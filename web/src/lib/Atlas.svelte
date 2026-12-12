@@ -2,6 +2,8 @@
   import { createAxis, unitsToPixels } from '@nrynss/chaaya/timeline'
   import { line, curveBumpX } from 'd3'
   import { threads } from './fixtures'
+  import Storyline from './atlas/storyline/Storyline.svelte'
+  import type { StorylineSourceTarget } from './atlas/storyline/api'
 
   let {
     chapter,
@@ -9,12 +11,14 @@
     partial,
     select,
     focusThread,
+    openSource,
   }: {
     chapter: number
     thread: number
     partial: boolean
     select: (index: number) => void
     focusThread: (index: number) => void
+    openSource?: (target: StorylineSourceTarget) => void
   } = $props()
   const axis = createAxis(150, -0.5)
   const x = (i: number) => unitsToPixels(i, axis)
@@ -71,6 +75,15 @@
     </button>
   {/each}
 </div>
+<Storyline
+  {partial}
+  currentChapter={chapter + 1}
+  onOpenSource={(target) => {
+    if (target.chapter < 1) return
+    if (openSource) openSource(target)
+    else select(target.chapter - 1)
+  }}
+/>
 
 <style>
   .chart {

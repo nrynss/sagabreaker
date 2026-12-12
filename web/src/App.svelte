@@ -19,6 +19,7 @@
     X,
   } from '@lucide/svelte'
   import Atlas from './lib/Atlas.svelte'
+  import { storylineMatchForTarget } from './lib/atlas/storyline/api'
   import OpenBook from './lib/ingest/OpenBook.svelte'
   import Questions from './lib/reader/Questions.svelte'
   import { readChapter, type Match, type Work, type Segments } from './lib/ingest/client'
@@ -128,10 +129,21 @@
     input?.focus()
   }
   async function read(index: number, match?: Match) {
+    // Never open a different chapter than the one asked for.
+    if (index < 0 || index >= book.chapters.length) return
     choose(index)
-    if (match?.range) range = match.range
-    else if (match && 'text' in section)
-      highlight = section.text.split('\n\n').indexOf(match.paragraph)
+    if (match) {
+      if ('text' in section) {
+        // Local books highlight inside the drawer by paragraph; a
+        // passage range alone cannot locate a paragraph there, so
+        // match the paragraph text (exact, then containing).
+        const paragraphs = section.text.split('\n\n')
+        highlight = paragraphs.indexOf(match.paragraph)
+        if (highlight < 0 && match.paragraph)
+          highlight = paragraphs.findIndex((p) => p.includes(match.paragraph))
+        if (match.range) range = match.range
+      } else if (match.range) range = match.range
+    }
     await tick()
     passage.showModal()
     passage.querySelector('.highlight')?.scrollIntoView({ block: 'center' })
@@ -328,6 +340,10 @@
           partial={analysis === 'partial'}
           select={choose}
           focusThread={(i) => (selection.thread = selection.thread === i ? -1 : i)}
+          openSource={(target) => {
+            const match = storylineMatchForTarget(target, book.chapters.length)
+            if (match) void read(match.index, match)
+          }}
         />
       {/if}
       <article>
