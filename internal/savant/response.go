@@ -130,8 +130,8 @@ func (p prepared) finish(out *Result, raw []byte, event, streamed string) error 
 
 type frame struct {
 	Type     string         `json:"type"`
-	Sequence *int           `json:"sequence_number"`
-	Delta    *string        `json:"delta"`
+	Sequence jsontext.Value `json:"sequence_number"`
+	Delta    jsontext.Value `json:"delta"`
 	Response jsontext.Value `json:"response"`
 }
 
@@ -184,11 +184,19 @@ func (p prepared) stream(ctx context.Context, out *Result, r io.Reader, emit fun
 		if err != nil {
 			return err
 		}
+		// Future event types are opaque. They neither emit text nor advance
+		// the sequence we validate for supported events.
+		switch f.Type {
+		case "response.created", "response.output_text.delta", "response.incomplete", "response.completed", "response.failed", "error":
+		default:
+			continue
+		}
 		if f.Sequence != nil {
-			if *f.Sequence <= last {
+			var seq int
+			if f.Sequence.Kind() != '0' || json.Unmarshal(f.Sequence, &seq) != nil || seq <= last {
 				return ErrMalformed
 			}
-			last = *f.Sequence
+			last = seq
 		}
 		switch f.Type {
 		case "response.created":
@@ -198,14 +206,15 @@ func (p prepared) stream(ctx context.Context, out *Result, r io.Reader, emit fun
 			}
 			out.ResponseID, out.Status = created.ID, created.Status
 		case "response.output_text.delta":
-			if out.ResponseID == "" || f.Delta == nil {
+			var delta string
+			if out.ResponseID == "" || f.Delta.Kind() != '"' || json.Unmarshal(f.Delta, &delta) != nil {
 				return ErrMalformed
 			}
-			answer.WriteString(*f.Delta)
+			answer.WriteString(delta)
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := emit(*f.Delta); err != nil {
+			if err := emit(delta); err != nil {
 				return err
 			}
 		case "response.incomplete", "response.completed", "response.failed":

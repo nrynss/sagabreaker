@@ -223,3 +223,51 @@ func TestOnly429Retries(t *testing.T) {
 		}
 	})
 }
+
+func TestStrictNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		field, value string
+		want         error
+	}{
+		{`{"type":"integer"}`, "1.0000000000000001", ErrOutput},
+		{`{"type":"integer"}`, "1.000e+0", nil},
+		{`{"type":"integer"}`, "1e-500", ErrOutput},
+		{`{"type":"integer","enum":[9007199254740992]}`, "9007199254740993", ErrOutput},
+		{`{"type":"integer","enum":[9007199254740992]}`, "9007199254740992", nil},
+		{`{"type":"integer","enum":[9007199254740993]}`, "9007199254740992", ErrSchema},
+		{`{"type":"number","enum":[0.1]}`, "1e-1", nil},
+		{`{"type":"number","enum":[0.1]}`, "0.10000000000000001", ErrOutput},
+		{`{"type":"integer","enum":null}`, "1", ErrSchema},
+		{`{"type":"integer","enum":[]}`, "1", ErrSchema},
+	} {
+		req := extraction()
+		req.Schema.Definition = []byte(strings.Replace(definition, `{"type":"string"}`, tc.field, 1))
+		p, err := prepare(req)
+		if err == nil {
+			err = p.validate(`{"name":` + tc.value + "}")
+		}
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s value %s: got %v want %v", tc.field, tc.value, err, tc.want)
+		}
+	}
+}
+
+func TestEventSpecificDelta(t *testing.T) {
+	for _, tc := range []struct {
+		from, to string
+		want     error
+	}{
+		{`"sequence_number":2`, `"sequence_number":2,"delta":{"future":true}`, nil},
+		{`"sequence_number":2`, `"sequence_number":999`, nil},
+		{`"sequence_number":4`, `"sequence_number":3`, ErrMalformed},
+		{`"delta":"Teo is in "`, `"delta":{"bad":true}`, ErrMalformed},
+		{`"delta":"Teo is in "`, `"delta":null`, ErrMalformed},
+	} {
+		raw := strings.Replace(fixture(t, "question"), tc.from, tc.to, 1)
+		c := &Client{transport: transport(func(r *http.Request) (*http.Response, error) { return responseFrom(r, raw) })}
+		got, err := c.Do(t.Context(), request(), func(string) error { return nil })
+		if !errors.Is(err, tc.want) || err == nil && got.Text != "Teo is in Reykjavík." {
+			t.Fatal(tc.to, err, got.Text)
+		}
+	}
+}

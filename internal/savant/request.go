@@ -3,10 +3,15 @@
 package savant
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
+	"math/big"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -128,7 +133,7 @@ var schemaName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 type shape struct {
 	Type        string            `json:"type"`
 	Description string            `json:"description"`
-	Enum        []any             `json:"enum"`
+	Enum        jsontext.Value    `json:"enum"`
 	Items       *shape            `json:"items"`
 	Properties  map[string]*shape `json:"properties"`
 	Required    []string          `json:"required"`
@@ -138,6 +143,12 @@ type shape struct {
 func (s *shape) valid() bool {
 	if s == nil {
 		return false
+	}
+	if s.Enum != nil {
+		var choices []jsontext.Value
+		if jsonv2.Unmarshal(s.Enum, &choices) != nil || len(choices) == 0 {
+			return false
+		}
 	}
 	if s.Type != "object" && (s.Properties != nil || s.Required != nil || s.Additional != nil) {
 		return false
@@ -167,10 +178,50 @@ func (s *shape) valid() bool {
 	}
 }
 
+// jsonschema-go validates decoded numbers as float64. Admit only decimals
+// whose value survives the shortest-decimal round trip. This prevents
+// rounding fractional values to integers and distinct enum choices to the
+// same number. Bound the fallback rational comparison for untrusted input.
+func supportedNumbers(data []byte) bool {
+	dec := jsontext.NewDecoder(bytes.NewReader(data))
+	for {
+		token, err := dec.ReadToken()
+		if err != nil {
+			return err == io.EOF
+		}
+		if token.Kind() != '0' {
+			continue
+		}
+		raw := token.String()
+		if len(raw) > 128 {
+			return false
+		}
+		f, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return false
+		}
+		decimal := strconv.FormatFloat(f, 'g', -1, 64)
+		if raw == decimal {
+			continue
+		}
+		if i := strings.IndexAny(raw, "Ee"); i >= 0 {
+			exp, err := strconv.Atoi(raw[i+1:])
+			if err != nil || exp < -512 || exp > 512 {
+				return false
+			}
+		}
+		original, ok := new(big.Rat).SetString(raw)
+		rounded, valid := new(big.Rat).SetString(decimal)
+		if !ok || !valid || original.Cmp(rounded) != 0 {
+			return false
+		}
+	}
+}
+
 func compile(s *Schema) (*jsonschema.Resolved, error) {
 	var spec shape
 	var schema jsonschema.Schema
-	if !schemaName.MatchString(s.Name) || jsonv2.Unmarshal(s.Definition, &spec, jsonv2.RejectUnknownMembers(true)) != nil ||
+	if !schemaName.MatchString(s.Name) || !supportedNumbers(s.Definition) || jsonv2.Unmarshal(s.Definition, &spec, jsonv2.RejectUnknownMembers(true)) != nil ||
 		spec.Type != "object" || !spec.valid() || json.Unmarshal(s.Definition, &schema) != nil {
 		return nil, ErrSchema
 	}
@@ -183,7 +234,8 @@ func compile(s *Schema) (*jsonschema.Resolved, error) {
 
 func (p prepared) validate(text string) error {
 	var value any
-	if jsonv2.Unmarshal([]byte(text), &value) != nil || p.schema.Validate(value) != nil {
+	raw := []byte(text)
+	if !supportedNumbers(raw) || jsonv2.Unmarshal(raw, &value) != nil || p.schema.Validate(value) != nil {
 		return ErrOutput
 	}
 	return nil
