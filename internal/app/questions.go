@@ -1,0 +1,69 @@
+package app
+
+import (
+	"errors"
+	"strconv"
+	"strings"
+
+	"github.com/nrynss/keel/cost"
+	"github.com/nrynss/sagabreaker/internal/analysis"
+	"github.com/nrynss/sagabreaker/internal/savant"
+	"github.com/nrynss/sagabreaker/internal/store"
+)
+
+// A credential by itself must never enable paid submissions. Fixture mode
+// ignores live settings and never constructs a network transport.
+func (s *Settings) questions(getenv func(string) string) error {
+	if s.Fixture {
+		return nil
+	}
+	s.apiKey = strings.TrimSpace(getenv("SUBQ_API_KEY"))
+	raw := getenv("SAGABREAKER_LIVE_QUESTIONS")
+	if raw == "" {
+		return nil
+	}
+	live, err := strconv.ParseBool(raw)
+	if err != nil {
+		return errors.New("SAGABREAKER_LIVE_QUESTIONS must be a boolean")
+	}
+	if !live {
+		return nil
+	}
+	s.passcode = strings.TrimSpace(getenv("SAGABREAKER_PASSCODE"))
+	if s.apiKey == "" || s.passcode == "" {
+		return errors.New("live questions require SUBQ_API_KEY and SAGABREAKER_PASSCODE")
+	}
+	pricing := getenv("SAGABREAKER_RATES_NANOS")
+	if pricing == "free" {
+		s.rates, err = store.NewFreeRates(savant.Model)
+		return err
+	}
+	parts := strings.Split(pricing, ",")
+	if len(parts) != 3 {
+		return store.ErrUnpriced
+	}
+	var rates [3]cost.Price
+	for i, part := range parts {
+		n, err := strconv.ParseInt(part, 10, 64)
+		if err != nil {
+			return store.ErrUnpriced
+		}
+		rates[i] = cost.Price(n)
+	}
+	s.rates, err = store.NewRates(savant.Model, rates[0], rates[1], rates[2])
+	return err
+}
+
+func (s Settings) admission(db *store.Store) (*analysis.Admission, error) {
+	if s.Fixture {
+		prices, err := store.NewFreeRates(savant.Model)
+		if err != nil {
+			return nil, err
+		}
+		return analysis.NewAdmission(db, analysis.AdmissionConfig{Slots: 2, PerMinute: 600, Rates: prices, Provider: savant.Config{APIKey: "fixture", Transport: savant.QuestionFixture{}}})
+	}
+	if s.passcode == "" {
+		return nil, nil
+	}
+	return analysis.NewAdmission(db, analysis.AdmissionConfig{Slots: 1, PerMinute: 6, Rates: s.rates, Provider: savant.Config{APIKey: s.apiKey}})
+}
