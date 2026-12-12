@@ -89,11 +89,11 @@ func fail(w http.ResponseWriter, err error) {
 	}
 }
 
-func respond(w http.ResponseWriter, status int, data any) {
+func respond(w http.ResponseWriter, status int, data any) error {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(data)
+	return json.NewEncoder(w).Encode(data)
 }
 
 // The random bearer stays in an HttpOnly cookie. The database stores only a
@@ -237,16 +237,24 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	work, err := a.db.CreateWork(r.Context(), who, title, raw)
-	if err != nil {
+	writing := false
+	err = a.db.ImportWork(r.Context(), who, title, raw, func(work store.Work) error {
+		if _, err := a.db.IndexWork(r.Context(), who, work.ID); err != nil {
+			return err
+		}
+		out, err := a.newSession(r, who, work, through)
+		if err != nil {
+			return err
+		}
+		writing = true
+		if err := respond(w, http.StatusCreated, out); err != nil {
+			return err
+		}
+		return r.Context().Err()
+	})
+	if err != nil && !writing {
 		fail(w, err)
-		return
 	}
-	if _, err := a.db.IndexWork(r.Context(), who, work.ID); err != nil {
-		fail(w, err)
-		return
-	}
-	a.newSession(w, r, who, work, through, http.StatusCreated)
 }
 
 func (a *api) open(w http.ResponseWriter, r *http.Request) {
@@ -274,23 +282,26 @@ func (a *api) open(w http.ResponseWriter, r *http.Request) {
 		fail(w, invalid)
 		return
 	}
-	a.newSession(w, r, who, work, through, http.StatusOK)
-}
-
-func (a *api) newSession(w http.ResponseWriter, r *http.Request, who string, work store.Work, through, status int) {
-	session, err := a.db.CreateSession(r.Context(), who, work.ID)
+	out, err := a.newSession(r, who, work, through)
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	respond(w, http.StatusOK, out)
+}
+
+func (a *api) newSession(r *http.Request, who string, work store.Work, through int) (index, error) {
+	session, err := a.db.CreateSession(r.Context(), who, work.ID)
+	if err != nil {
+		return index{}, err
 	}
 	revision := int64(1)
 	if through != 0 {
 		next, err := a.reader.SetLimit(r.Context(), who, session, 1, through)
 		if err != nil {
-			fail(w, err)
-			return
+			return index{}, err
 		}
 		revision = next.Revision
 	}
-	a.index(w, r, who, work, session, revision, status)
+	return a.index(r, who, work, session, revision)
 }

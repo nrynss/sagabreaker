@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,10 +11,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/nrynss/sagabreaker/internal/evidence"
 	"github.com/nrynss/sagabreaker/internal/store"
 )
 
@@ -188,4 +193,120 @@ func TestPublicEdition(t *testing.T) {
 	source := "/works/" + a.ID + "/sessions/" + a.Session + "/source?revision=2&chapter=1"
 	send(t, mux, one.Result().Cookies()[0], "GET", source, "", "", 200)
 	send(t, mux, two.Result().Cookies()[0], "GET", source, "", "", 404)
+}
+
+type disconnected struct {
+	*httptest.ResponseRecorder
+	cancel context.CancelFunc
+}
+
+func (w disconnected) Write(p []byte) (int, error) {
+	w.cancel()
+	return 0, io.ErrClosedPipe
+}
+
+func TestFailedImportCleanup(t *testing.T) {
+	root := t.TempDir()
+	db, err := store.Open(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	dir := filepath.Join(root, "sagabreaker")
+	conn, err := sql.Open("sqlite", filepath.Join(dir, "sagabreaker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	mux := http.NewServeMux()
+	Register(mux, db)
+	const text = "Chapter I\nPrivate text"
+	checkEmpty := func() {
+		t.Helper()
+		for _, table := range []string{"works", "volumes", "chapters", "reading_sessions", "media"} {
+			var n int
+			if err := conn.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("%s count=%d err=%v", table, n, err)
+			}
+		}
+		files, err := os.ReadDir(filepath.Join(dir, "originals"))
+		if err != nil || len(files) != 0 {
+			t.Fatalf("remaining originals %v, %v", files, err)
+		}
+	}
+	for _, step := range []string{"INSERT ON chapters", "INSERT ON reading_sessions", "UPDATE ON reading_sessions"} {
+		if _, err := conn.Exec("CREATE TRIGGER interrupt BEFORE " + step + " BEGIN SELECT RAISE(ABORT,'interrupted'); END"); err != nil {
+			t.Fatal(err)
+		}
+		send(t, mux, nil, "POST", "/works?through=1", "text/plain", text, 500)
+		checkEmpty()
+		if _, err := conn.Exec("DROP TRIGGER interrupt"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, "POST", "/works", strings.NewReader(text))
+	req.Header.Set("Content-Type", "text/plain")
+	mux.ServeHTTP(disconnected{httptest.NewRecorder(), cancel}, req)
+	if ctx.Err() == nil {
+		t.Fatal("did not reach delivery")
+	}
+	checkEmpty()
+
+	w := send(t, mux, nil, "POST", "/works", "text/plain", text, 201)
+	book := read[index](t, w)
+	cookie := w.Result().Cookies()[0]
+	if _, err := conn.Exec("CREATE TRIGGER interrupt BEFORE INSERT ON reading_sessions BEGIN SELECT RAISE(ABORT,'interrupted'); END"); err != nil {
+		t.Fatal(err)
+	}
+	send(t, mux, cookie, "POST", "/works/"+book.ID+"/open", "", "", 500)
+	path := "/works/" + book.ID + "/sessions/" + book.Session + "/source?chapter=1&revision=1"
+	if got := read[passage](t, send(t, mux, cookie, "GET", path, "", "", 200)); got.Before != text {
+		t.Fatal("existing book lost")
+	}
+}
+
+func TestScopedPreambleNavigation(t *testing.T) {
+	_, mux := setup(t)
+	const header = "*** START OF THE PROJECT GUTENBERG EBOOK TEST ***\n"
+	const intro = "Prologue\nPréamble text.\n"
+	const first = "Chapter I\nHere.\n"
+	const second = "Volume II\nPreface.\nChapter II\nLater."
+	const src = header + intro + first + second + "\n*** END OF THE PROJECT GUTENBERG EBOOK TEST ***"
+	w := send(t, mux, nil, "POST", "/works?through=1", "text/plain", src, 201)
+	book := read[index](t, w)
+	if book.Chapters[0].Start != len(header+intro) {
+		t.Fatal("changed chapter heading offset")
+	}
+	c := w.Result().Cookies()[0]
+	base := "/works/" + book.ID + "/sessions/" + book.Session
+	query := base + "/source?revision=2&chapter=1"
+	p := read[passage](t, send(t, mux, c, "GET", query, "", "", 200))
+	if p.Before != intro+first {
+		t.Fatalf("wrong chapter %q", p.Before)
+	}
+	send(t, mux, c, "GET", query+"&start=0&end=3", "", "", 416)
+	find := func(quote string) evidence.Result {
+		return read[evidence.Result](t, send(t, mux, c, "POST", base+"/find?revision=2", "application/json", fmt.Sprintf(`{"quote":%q}`, quote), 200))
+	}
+	for _, q := range []string{"GUTENBERG", "Preface", "Later"} {
+		if find(q).Status != evidence.Rejected {
+			t.Fatalf("leaked %s", q)
+		}
+	}
+	m := find("Préamble text").Passage
+	if m == nil || m.Chapter != 1 || m.Original.Start != strings.Index(src, "Préamble") {
+		t.Fatal(m)
+	}
+	path := query + fmt.Sprintf("&start=%d&end=%d", m.Original.Start, m.Original.End)
+	got := read[passage](t, send(t, mux, c, "GET", path, "", "", 200))
+	if got.Highlight != "Préamble text" || got.Before+got.Highlight+got.After != intro+first {
+		t.Fatal(got)
+	}
+	send(t, mux, c, "POST", base+"/limit", "application/json", `{"through":0,"revision":2}`, 200)
+	got = read[passage](t, send(t, mux, c, "GET", base+"/source?revision=3&chapter=2", "", "", 200))
+	if got.Before != second+"\n" {
+		t.Fatalf("volume preamble lost: %q", got.Before)
+	}
 }

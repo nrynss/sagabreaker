@@ -31,19 +31,28 @@ it('loads public IDs and rejects unsupported or oversized files before sending',
   expect(spy).toHaveBeenCalledTimes(1)
 })
 
-it('renders source segments without using UTF-8 offsets as JavaScript indices', async () => {
+it.each([false, true])('highlights original UTF-8 text, preamble = %s', async (preamble) => {
   const user = userEvent.setup()
-  const before = 'Chapter 1\n\nCafé 🌊 greeted '
+  const before = (preamble ? 'Prologue' : 'Chapter 1') + '\n\nCafé 🌊 greeted '
   const highlight = 'Lúcia'
-  const after = '.'
+  const after = preamble ? '.\nChapter 1\nBody.' : '.'
+  const start = new TextEncoder().encode(before).length
+  const end = start + new TextEncoder().encode(highlight).length
   const requests: string[] = []
   vi.spyOn(window, 'fetch').mockImplementation(async (url) => {
     requests.push(String(url))
-    if (String(url).startsWith('/works?')) return Response.json(work)
+    if (String(url).startsWith('/works?')) {
+      const chapter = {
+        ...work.chapters[0],
+        start: preamble ? end + 2 : 0,
+        end: end + new TextEncoder().encode(after).length,
+      }
+      return Response.json({ ...work, chapters: [chapter] })
+    }
     if (String(url).includes('/find?'))
       return Response.json({
         status: 'exact',
-        passage: { chapter: 1, before, highlight, after, original: { Start: 30, End: 37 } },
+        passage: { chapter: 1, before, highlight, after, original: { Start: start, End: end } },
       })
     return Response.json(
       String(url).includes('&start=')
@@ -67,11 +76,11 @@ it('renders source segments without using UTF-8 offsets as JavaScript indices', 
     await user.click(screen.getByRole('button', { name: 'Open book' }))
     await user.type(screen.getByLabelText('Book text'), 'Café greeted Lúcia.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
-    await screen.findByText(/Café 🌊 greeted/, { selector: '.description p' })
+    await screen.findByText(preamble ? /Prologue/ : /Café 🌊 greeted/, { selector: '.description p' })
     await user.type(screen.getByRole('textbox', { name: 'Ask a question' }), 'Lúcia{Enter}')
     await user.click(await screen.findByRole('button', { name: 'Chapter 1' }))
     expect((await screen.findByText(highlight, { selector: 'mark' })).textContent).toBe(highlight)
-    expect(requests.at(-1)).toContain('revision=1&chapter=1&start=30&end=37')
+    expect(requests.at(-1)).toContain('revision=1&chapter=1&start=' + start + '&end=' + end)
   } finally {
     HTMLElement.prototype.scrollIntoView = original
   }

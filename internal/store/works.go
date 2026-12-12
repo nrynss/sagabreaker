@@ -21,16 +21,27 @@ type Work struct {
 
 // CreateWork is the upload path. Its original and metadata are private.
 func (s *Store) CreateWork(ctx context.Context, owner, title string, source []byte) (Work, error) {
-	return s.createWork(ctx, owner, title, source, false)
+	return s.createWork(ctx, owner, title, source, false, nil)
 }
 
 // CreatePublicEdition is for trusted corpus import after rights verification.
 // It never changes the visibility of an existing work or any reader's data.
 func (s *Store) CreatePublicEdition(ctx context.Context, owner, title string, source []byte) (Work, error) {
-	return s.createWork(ctx, owner, title, source, true)
+	return s.createWork(ctx, owner, title, source, true, nil)
 }
 
-func (s *Store) createWork(ctx context.Context, owner, title string, source []byte, public bool) (Work, error) {
+// ImportWork owns a new private upload until finish hands it to the reader.
+// If indexing, opening the session or delivery fails, remove only this new
+// work and its dependents. Existing works never take this path.
+func (s *Store) ImportWork(ctx context.Context, owner, title string, source []byte, finish func(Work) error) error {
+	if finish == nil {
+		return ErrInvalid
+	}
+	_, err := s.createWork(ctx, owner, title, source, false, finish)
+	return err
+}
+
+func (s *Store) createWork(ctx context.Context, owner, title string, source []byte, public bool, finish func(Work) error) (Work, error) {
 	if strings.TrimSpace(owner) == "" || strings.TrimSpace(title) == "" || len(source) == 0 {
 		return Work{}, ErrInvalid
 	}
@@ -49,9 +60,18 @@ func (s *Store) createWork(ctx context.Context, owner, title string, source []by
 	_, err = s.db.Writer().ExecContext(ctx, `INSERT INTO works
  (id,owner,title,edition_hash,size_bytes,original_id,public) VALUES(?,?,?,?,?,?,?)`,
 		key, owner, title, w.EditionHash, w.SizeBytes, blob, public)
+	if err == nil && finish != nil {
+		err = finish(w)
+	}
 	if err != nil {
-		// The FK prevents deletion of a referenced blob if a commit raced cancellation.
-		return Work{}, errors.Join(err, s.media.DeleteIfPresent(context.WithoutCancel(ctx), blob))
+		// A canceled request cannot cancel compensation. Check both IDs in
+		// case the insert raced cancellation or hit a key conflict.
+		cleanup := context.WithoutCancel(ctx)
+		_, removeErr := s.db.Writer().ExecContext(cleanup, "DELETE FROM works WHERE id=? AND original_id=? AND owner=?", key, blob, owner)
+		if removeErr != nil {
+			return Work{}, errors.Join(err, removeErr)
+		}
+		return Work{}, errors.Join(err, s.media.DeleteIfPresent(cleanup, blob))
 	}
 	return w, nil
 }

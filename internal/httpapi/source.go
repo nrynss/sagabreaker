@@ -28,21 +28,18 @@ type index struct {
 	Chapters []chapter `json:"chapters"`
 }
 
-func (a *api) index(w http.ResponseWriter, r *http.Request, who string, work store.Work, key string, expected int64, status int) {
+func (a *api) index(r *http.Request, who string, work store.Work, key string, expected int64) (index, error) {
 	v, err := a.reader.Open(r.Context(), who, key)
 	if err != nil {
-		fail(w, err)
-		return
+		return index{}, err
 	}
 	defer v.Close()
 	snap, err := v.Snapshot(nil)
 	if err != nil {
-		fail(w, err)
-		return
+		return index{}, err
 	}
 	if snap.Scope.Revision != expected {
-		fail(w, store.ErrStaleScope)
-		return
+		return index{}, store.ErrStaleScope
 	}
 	out := index{ID: work.ID, Session: key, Revision: snap.Scope.Revision, Through: snap.Scope.Through, Title: work.Title, Ready: true}
 	if out.Through > 0 {
@@ -52,10 +49,9 @@ func (a *api) index(w http.ResponseWriter, r *http.Request, who string, work sto
 		out.Chapters = append(out.Chapters, chapter{c.Ordinal, c.Title, c.Start, c.End, c.Uncertain})
 	}
 	if err := v.Check(); err != nil {
-		fail(w, err)
-		return
+		return index{}, err
 	}
-	respond(w, status, out)
+	return out, nil
 }
 
 func (a *api) limit(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +93,12 @@ func (a *api) limit(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	a.index(w, r, who, work, scope.ID, next.Revision, 200)
+	out, err := a.index(r, who, work, scope.ID, next.Revision)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	respond(w, 200, out)
 }
 
 func (a *api) view(w http.ResponseWriter, r *http.Request) (*reader.View, error) {
@@ -145,12 +146,12 @@ func (a *api) source(w http.ResponseWriter, r *http.Request) {
 		fail(w, ingest.ErrRange)
 		return
 	}
-	snap, err := v.Snapshot(nil)
+	chapters, err := v.ReadingChapters()
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	ch := snap.Chapters[ordinal-1]
+	ch := chapters[ordinal-1]
 	body, err := v.Excerpt(ch.Range)
 	if err != nil {
 		fail(w, err)
@@ -198,6 +199,13 @@ func (a *api) find(w http.ResponseWriter, r *http.Request) {
 	defer v.Close()
 	scope := v.Scope()
 	doc, err := a.db.Document(v.Context(), scope.Owner, scope.WorkID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	// This document belongs only to this request. Search the same ranges
+	// returned by source, without changing the stored heading coordinates.
+	doc.Chapters, err = v.ReadingChapters()
 	if err != nil {
 		fail(w, err)
 		return

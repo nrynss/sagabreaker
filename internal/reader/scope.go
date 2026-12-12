@@ -209,3 +209,18 @@ func (v *View) Append(m store.Message) error {
 	}
 	return v.reader.db.AppendScopedMessage(v.ctx, v.scope, m)
 }
+
+// ReadingChapters attaches the prologue and each volume's preamble to the
+// following chapter for local navigation. Snapshot retains heading offsets.
+func (v *View) ReadingChapters() ([]ingest.Chapter, error) {
+	if err := v.Check(); err != nil {
+		return nil, err
+	}
+	chapters := slices.Clone(v.chapters)
+	start := v.start
+	for i := range chapters {
+		chapters[i].Start = start
+		start = chapters[i].End
+	}
+	return chapters, nil
+}
