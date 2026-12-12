@@ -462,6 +462,93 @@ func (s *Store) UpsertCast(ctx context.Context, owner, analysisID string, throug
 		return newID, nil
 	}
 
+	// Detail-layer invalidation: detail rows (detail_beats, their
+	// participants/children/events, thread links and thread statuses)
+	// and committed detail-stage projections reference cast IDs. If
+	// this replace changes the ID set for the limit, those references
+	// would dangle, so the whole detail layer for the limit is
+	// deleted and its stage rows superseded in this same transaction.
+	// An identical-ID replay (the normal overview replay, whose IDs
+	// are anchor-derived) preserves the detail layer untouched.
+	{
+		prev := make(map[string]bool)
+		for _, q := range []struct{ kind, sql string }{
+			{"character", `SELECT stable_id FROM characters WHERE analysis_id=? AND through_chapter=?`},
+			{"beat", `SELECT stable_id FROM beats WHERE analysis_id=? AND through_chapter=?`},
+			{"thread", `SELECT stable_id FROM threads WHERE analysis_id=? AND through_chapter=?`},
+		} {
+			rows, err := tx.QueryContext(ctx, q.sql, analysisID, through)
+			if err != nil {
+				return StoredCast{}, err
+			}
+			for rows.Next() {
+				var v string
+				if err := rows.Scan(&v); err != nil {
+					rows.Close()
+					return StoredCast{}, err
+				}
+				prev[q.kind+":"+v] = true
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return StoredCast{}, err
+			}
+			rows.Close()
+		}
+		next := make(map[string]bool, len(prev))
+		for _, c := range rec.Characters {
+			next["character:"+c.StableID] = true
+		}
+		for _, b := range rec.Beats {
+			next["beat:"+b.StableID] = true
+		}
+		for _, t := range rec.Threads {
+			next["thread:"+t.StableID] = true
+		}
+		same := len(prev) == len(next)
+		if same {
+			for v := range prev {
+				if !next[v] {
+					same = false
+					break
+				}
+			}
+		}
+		if !same {
+			// beat_children, detail_beat_characters and detail_events
+			// cascade from detail_beats; thread_beats and
+			// thread_status carry no FK to cast rows by design.
+			for _, q := range []string{
+				`DELETE FROM thread_beats WHERE analysis_id=? AND through_chapter=?`,
+				`DELETE FROM thread_status WHERE analysis_id=? AND through_chapter=?`,
+				`DELETE FROM detail_beats WHERE analysis_id=? AND through_chapter=?`,
+			} {
+				if _, err := tx.ExecContext(ctx, q, analysisID, through); err != nil {
+					return StoredCast{}, err
+				}
+			}
+			// Supersede committed detail-stage rows for this limit in
+			// the same transaction. Their projections reference the
+			// old cast IDs (parent, participants, threads); leaving
+			// them committed would poison the stage permanently —
+			// strict validation would reject the stale bytes on
+			// every replay and healing would keep finding them.
+			// Clearing revision/projection returns the rows to
+			// pending, so the next RunDetail re-dispatches (or
+			// rebases a cache payload onto the new cast IDs through
+			// the stage Transform) and commits fresh bytes. Only
+			// detail-stage rows are touched: the overview stage row
+			// must survive for the T4.2 cast-healing path.
+			if _, err := tx.ExecContext(ctx, `UPDATE analysis_jobs
+				SET revision=NULL, projection=NULL, validated_projection=NULL,
+				status='pending', error='', keel_job_id=''
+				WHERE analysis_id=? AND stage=? AND through_chapter=?`,
+				analysisID, DetailStageName, through); err != nil {
+				return StoredCast{}, err
+			}
+		}
+	}
+
 	// Full replace for this limit: deleting parents cascades aliases,
 	// appearances and links, so a replayed or regenerated cast cannot
 	// leave stale rows behind.
