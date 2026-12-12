@@ -1,0 +1,74 @@
+[
+  {
+    "kind": "alias",
+    "chapter": 1,
+    "start": 277,
+    "end": 296,
+    "quote": "“Call me Wren,”",
+    "expect": "The visitor introduces herself as Wren.",
+    "reveal_chapter": 1
+  },
+  {
+    "kind": "ambiguous",
+    "chapter": 1,
+    "start": 308,
+    "end": 328,
+    "quote": "“Mind the step.”",
+    "expect": "The same warning occurs in chapter 3.",
+    "reveal_chapter": 3
+  },
+  {
+    "kind": "mention",
+    "chapter": 2,
+    "start": 653,
+    "end": 686,
+    "quote": "“Teo is still in Reykjavík,”",
+    "expect": "Teo is mentioned but absent from the office.",
+    "reveal_chapter": 2
+  },
+  {
+    "kind": "record",
+    "chapter": 2,
+    "start": 770,
+    "end": 839,
+    "quote": "On the final crossing of the Heron, exactly six passengers came home.",
+    "expect": "The book records six passengers.",
+    "reveal_chapter": 2
+  },
+  {
+    "kind": "flashback",
+    "chapter": 3,
+    "start": 957,
+    "end": 978,
+    "quote": "Eleven years earlier,",
+    "expect": "The crossing predates the office visit.",
+    "reveal_chapter": 3
+  },
+  {
+    "kind": "contradiction",
+    "chapter": 3,
+    "start": 1111,
+    "end": 1182,
+    "quote": "On the final crossing of the Heron, exactly seven passengers came home.",
+    "expect": "The narrated count contradicts the book in chapter 2.",
+    "reveal_chapter": 3
+  },
+  {
+    "kind": "ambiguous",
+    "chapter": 3,
+    "start": 1269,
+    "end": 1289,
+    "quote": "“Mind the step.”",
+    "expect": "Second occurrence of the warning.",
+    "reveal_chapter": 3
+  },
+  {
+    "kind": "identity",
+    "chapter": 4,
+    "start": 1679,
+    "end": 1766,
+    "quote": "Wren nodded. “My name is Lúcia Vale. I was the one who helped you onto the Heron.”",
+    "expect": "Wren is Lúcia Vale and the girl in chapter 3.",
+    "reveal_chapter": 4
+  }
+]
