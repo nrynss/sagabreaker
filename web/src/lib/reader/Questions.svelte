@@ -10,16 +10,48 @@
     submission,
     type Answer,
   } from '../api/questions'
+  import AnswerMentions from '../atlas/explorer/AnswerMentions.svelte'
+  import type { ResolvedMention } from '../atlas/explorer/api'
+  import type { ExplorerStore } from '../atlas/explorer/store.svelte'
 
   let {
     work,
     chapter,
     read,
+    explorer,
+    resolveMentions: resolveMentionsForAnswer,
+    onSelectCharacter,
   }: {
     work: Work
     chapter: number
     read: (index: number, match: Match) => void
+    // Optional shared explorer (T5.2): resolved mentions select in
+    // the atlas, verified citations highlight the shared passage.
+    explorer?: ExplorerStore
+    resolveMentions?: (text: string) => readonly ResolvedMention[]
+    onSelectCharacter?: (characterId: string) => void
   } = $props()
+
+  function openCitation(p: { chapter: number; original: NonNullable<Match['range']>; highlight: string }) {
+    explorer?.highlightPassage({
+      chapter: p.chapter,
+      quote: p.highlight,
+      paragraph: p.highlight,
+      passage: {
+        chapter: p.chapter,
+        original: p.original,
+        normalized: p.original,
+        before: '',
+        highlight: p.highlight,
+        after: '',
+      },
+    })
+    read(p.chapter - 1, {
+      index: p.chapter - 1,
+      range: p.original,
+      paragraph: p.highlight,
+    })
+  }
 
   interface Turn {
     question: string
@@ -99,6 +131,7 @@
         turn.id,
         (answer) => {
           turn.answer = answer
+          if (answer.state === 'complete') explorer?.setSuggestions(answer.suggestions ?? [])
           if (answer.state === 'complete' || answer.state === 'failed') {
             active = undefined
             turn.error = undefined
@@ -190,19 +223,25 @@
       </button>
     {/if}
     {#if answer}
-      {#if answer.answer}<p class="answer">{answer.answer}</p>{/if}
+      {#if answer.answer}
+        {#if resolveMentionsForAnswer}
+          <AnswerMentions
+            text={answer.answer}
+            mentions={resolveMentionsForAnswer(answer.answer)}
+            selectedCharacterId={explorer?.selectedCharacterId ?? null}
+            onSelectCharacter={(id) => {
+              explorer?.selectCharacter(id)
+              onSelectCharacter?.(id)
+            }}
+          />
+        {:else}
+          <p class="answer">{answer.answer}</p>
+        {/if}
+      {/if}
       {#each answer.citations ?? [] as citation}
         {#if citation.status === 'exact' && citation.passage}
           {@const p = citation.passage}
-          <button
-            class="source-link"
-            onclick={() =>
-              read(p.chapter - 1, {
-                index: p.chapter - 1,
-                range: p.original,
-                paragraph: p.highlight,
-              })}
-          >
+          <button class="source-link" onclick={() => openCitation(p)}>
             <span>Verified · Chapter {p.chapter}<ArrowUpRight size={15} /></span>
             <q>{p.highlight}</q>
           </button>
