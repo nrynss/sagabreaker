@@ -1247,3 +1247,236 @@ func TestCommittedPublishRefusesStaleScope(t *testing.T) {
 		t.Fatal(rev, string(proj))
 	}
 }
+
+// --- Cross-session recovery (R1): a stage row minted under session
+// A is rebound to session B in prepare when B presents the same
+// (analysis, cache key); committed rows are never rebound. ---
+
+func otherWholeSession(t *testing.T, h *harness, owner, workID string) store.ReadingScope {
+	t.Helper()
+	session, err := h.db.CreateSession(t.Context(), owner, workID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := h.db.Scope(t.Context(), owner, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return scope
+}
+
+// (1) A validated-but-unpublished row stranded under session A
+// commits under session B with no provider call.
+func TestCrossSessionValidatedRecovery(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t, &fakeTransport{})
+	scopeA, analysisID := h.book(t, "alice")
+	scopeB := otherWholeSession(t, h, "alice", scopeA.WorkID)
+	const source = "FULLSOURCE xsession validated"
+	row := stageRowFor(t, h, specFor(scopeA, analysisID, source))
+	callID, err := h.db.StartCall(ctx, "alice", row.ID, savant.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.SaveReply(ctx, "alice", callID, []byte(`{"id":"resp_local"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.db.SetStageValidated(ctx, "alice", row.ID, []byte(`{"name":"Recovered"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := h.st.Run(ctx, specFor(scopeB, analysisID, source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ft.count() != 0 {
+		t.Fatalf("provider calls = %d, want validated recovery without dispatch", h.ft.count())
+	}
+	if string(out.Projection) != `{"name":"Recovered"}` || out.Revision != 1 || out.JobID != row.ID {
+		t.Fatal(out)
+	}
+	got, err := h.db.StageJobByID(ctx, "alice", row.ID)
+	if err != nil || got.SessionID != scopeB.ID || got.ScopeKey != scopeB.CacheKey() {
+		t.Fatalf("row was not rebound to session B: %+v %v", got, err)
+	}
+}
+
+// (2) A pending row minted under session A runs and commits under
+// session B: exactly one provider call, no paid-then-bind-fail loop.
+func TestCrossSessionPendingRowCommits(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t, &fakeTransport{})
+	scopeA, analysisID := h.book(t, "alice")
+	scopeB := otherWholeSession(t, h, "alice", scopeA.WorkID)
+	const source = "FULLSOURCE xsession pending"
+	row := stageRowFor(t, h, specFor(scopeA, analysisID, source))
+
+	out, err := h.st.Run(ctx, specFor(scopeB, analysisID, source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ft.count() != 1 {
+		t.Fatalf("provider calls = %d, want exactly one dispatched maker", h.ft.count())
+	}
+	if string(out.Projection) != `{"name":"Wren"}` || out.Revision != 1 || out.JobID != row.ID {
+		t.Fatal(out)
+	}
+	got, err := h.db.StageJobByID(ctx, "alice", row.ID)
+	if err != nil || got.SessionID != scopeB.ID || got.Revision != 1 {
+		t.Fatalf("pending row not rebound+committed under B: %+v %v", got, err)
+	}
+}
+
+// (3) A committed row under session A replays under session B
+// unchanged: no rebind, no provider call, same revision/projection.
+func TestCrossSessionCommittedReplay(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t, &fakeTransport{})
+	scopeA, analysisID := h.book(t, "alice")
+	scopeB := otherWholeSession(t, h, "alice", scopeA.WorkID)
+	const source = "FULLSOURCE xsession committed"
+
+	first, err := h.st.Run(ctx, specFor(scopeA, analysisID, source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ft.count() != 1 {
+		t.Fatal(h.ft.count())
+	}
+	second, err := h.st.Run(ctx, specFor(scopeB, analysisID, source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ft.count() != 1 {
+		t.Fatalf("committed replay dispatched a provider call: %d", h.ft.count())
+	}
+	if second.JobID != first.JobID || second.Revision != first.Revision ||
+		string(second.Projection) != string(first.Projection) {
+		t.Fatalf("replay changed committed result: %+v vs %+v", second, first)
+	}
+	got, err := h.db.StageJobByID(ctx, "alice", first.JobID)
+	if err != nil || got.SessionID != scopeA.ID {
+		t.Fatalf("committed row must never be rebound: %+v %v", got, err)
+	}
+}
+
+// Round-3 MAJOR (low): two sessions presenting the same stage
+// concurrently — B rebinds the row while A's maker is blocked in
+// the provider. Both callers must eventually succeed (commit or
+// committed-replay) with exactly one provider call; neither may be
+// an ErrInvalid loser. Repeated to shake out the publish race.
+func TestConcurrentCrossSessionPresenters(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t, &fakeTransport{})
+	scopeA, _ := h.book(t, "alice")
+	scopeB := otherWholeSession(t, h, "alice", scopeA.WorkID)
+
+	for iter := range 20 {
+		analysisID, err := h.db.CreateAnalysis(ctx, "alice", scopeA.WorkID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := fmt.Sprintf("FULLSOURCE xsession concurrent %d", iter)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var once sync.Once
+		h.ft.setHandler(func(int, *http.Request, []byte) (*http.Response, error) {
+			once.Do(func() { close(entered) })
+			<-release
+			return completedResponse(`{"name":"Wren"}`), nil
+		})
+		before := h.ft.count()
+
+		type outcome struct {
+			out Outcome
+			err error
+		}
+		results := make(chan outcome, 2)
+		go func() {
+			out, err := h.st.Run(ctx, specFor(scopeA, analysisID, source))
+			results <- outcome{out, err}
+		}()
+		<-entered // A's maker is inside the provider; row minted under A
+
+		go func() {
+			out, err := h.st.Run(ctx, specFor(scopeB, analysisID, source))
+			results <- outcome{out, err}
+		}()
+		// Wait until B's prepare has rebound the row, then release
+		// the maker: A now publishes against a B-bound row.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			rows, err := h.db.StageJobs(ctx, "alice", analysisID, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rebound := false
+			for _, row := range rows {
+				if row.Stage == "overview" && row.SessionID == scopeB.ID {
+					rebound = true
+				}
+			}
+			if rebound {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("iter %d: B never rebound the row", iter)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		close(release)
+
+		var outs [2]Outcome
+		for i := range 2 {
+			select {
+			case got := <-results:
+				if got.err != nil {
+					t.Fatalf("iter %d caller %d: %v (ErrInvalid loser)", iter, i, got.err)
+				}
+				outs[i] = got.out
+			case <-time.After(10 * time.Second):
+				t.Fatalf("iter %d: caller %d never finished", iter, i)
+			}
+		}
+		h.ft.setHandler(nil)
+		if delta := h.ft.count() - before; delta != 1 {
+			t.Fatalf("iter %d: provider calls = %d, want exactly 1 coalesced maker", iter, delta)
+		}
+		if outs[0].Revision != outs[1].Revision || outs[0].JobID != outs[1].JobID ||
+			string(outs[0].Projection) != `{"name":"Wren"}` || string(outs[1].Projection) != `{"name":"Wren"}` {
+			t.Fatalf("iter %d: callers disagree: %+v vs %+v", iter, outs[0], outs[1])
+		}
+	}
+}
+
+// Round-3 MINOR: prepare verifies every uncommitted row against the
+// cache-key parts unconditionally — a forged RangeLo under a
+// correct cache key (even minted under the presenting session) is
+// rejected pre-dispatch, not rebound/published.
+func TestPrepareRejectsForgedRangeRow(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t, &fakeTransport{})
+	scope, analysisID := h.book(t, "alice")
+	spec := specFor(scope, analysisID, "FULLSOURCE forged range")
+	forged := store.StageJobInput{
+		AnalysisID: analysisID, Stage: spec.Stage, CacheKey: mustStageKey(t, spec),
+		ScopeKey: scope.CacheKey(), SessionID: scope.ID, OwnerScope: "alice",
+		StageVersion: spec.StageVersion, PromptVersion: spec.PromptVersion,
+		SchemaName: spec.Schema.Name, SchemaHash: SchemaHashOf(spec.Schema), Model: spec.Model,
+		RangeLo: 5, RangeHi: spec.RangeHi, // forged: spec asks for 1-8
+		RegistryHash: spec.RegistryHash, Through: spec.Scope.Through,
+	}
+	if _, err := h.db.CreateStageJob(ctx, "alice", forged); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.Run(ctx, spec); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("forged-range row run: %v, want ErrInvalid", err)
+	}
+	if h.ft.count() != 0 {
+		t.Fatalf("provider calls = %d, want rejection pre-dispatch", h.ft.count())
+	}
+	snap, err := h.db.Snapshot(ctx, "alice", analysisID)
+	if err != nil || snap.Revision != 0 || len(snap.Stages) != 0 {
+		t.Fatalf("forged row published: %+v %v", snap, err)
+	}
+}

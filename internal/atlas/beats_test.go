@@ -1249,3 +1249,101 @@ func TestValidStoredDetailBeatTransitive(t *testing.T) {
 		t.Fatal("cyclic beats accepted")
 	}
 }
+
+// M1 regression: a totally-empty detail candidate (no beats, events
+// or thread updates) with no existing detail at the limit is
+// rejected pre-commit — the stage stays failed/retryable and the
+// snapshot revision is unchanged — and the same request succeeds
+// on retry with a grounded candidate.
+func TestEmptyDetailCandidateRejectedBeforeCommit(t *testing.T) {
+	const empty = `{"beats":[],"events":[],"thread_links":[],"thread_updates":[]}`
+	ft := &fakeTransport{handler: combinedHandler(t, empty)}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	ovRes, err := h.svc.Run(ctx, "alice", analysisID, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := ovRes.Overview.Beats[2]
+	snapBefore, err := h.db.Snapshot(ctx, "alice", analysisID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := DetailRequest{ParentBeatID: parent.ID, RangeLo: 1, RangeHi: 4}
+	if _, err := h.svc.RunDetail(ctx, "alice", analysisID, session, req); !errors.Is(err, savant.ErrOutput) {
+		t.Fatalf("empty candidate err = %v, want savant.ErrOutput", err)
+	}
+	projections, err := h.db.StageProjections(ctx, "alice", analysisID, BeatsStageName, 0)
+	if err != nil || len(projections) != 0 {
+		t.Fatalf("empty candidate committed a beats stage: %v %v", projections, err)
+	}
+	snapAfter, err := h.db.Snapshot(ctx, "alice", analysisID)
+	if err != nil || snapAfter.Revision != snapBefore.Revision {
+		t.Fatalf("empty candidate moved snapshot revision %d -> %d", snapBefore.Revision, snapAfter.Revision)
+	}
+	rows, err := h.db.StageJobs(ctx, "alice", analysisID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundFailed := false
+	for _, row := range rows {
+		if row.Stage == BeatsStageName {
+			if row.Revision != 0 || row.Status != store.StageFailed {
+				t.Fatalf("empty candidate stage row = %+v, want failed/uncommitted", row)
+			}
+			foundFailed = true
+		}
+	}
+	if !foundFailed {
+		t.Fatal("no beats stage row recorded for the rejected candidate")
+	}
+
+	// Retry the identical request with a grounded candidate: the
+	// failed stage is retryable and now commits.
+	ft.handler = combinedHandler(t, mustJSONDetail(t, wholeDetailCandidate()))
+	res, err := h.svc.RunDetail(ctx, "alice", analysisID, session, req)
+	if err != nil {
+		t.Fatal("retry with grounded candidate failed: ", err)
+	}
+	if len(res.Detail.Beats) != 3 {
+		t.Fatalf("retry detail beats = %+v", res.Detail.Beats)
+	}
+}
+
+// M1 preservation: once detail exists at the limit, an empty
+// increment for another range is legitimate — it commits as the
+// record that the range was checked and leaves recorded detail
+// unchanged (recording is a no-op rather than an Upsert failure).
+func TestEmptyDetailIncrementPreservedWhenDetailExists(t *testing.T) {
+	detail := mustJSONDetail(t, wholeDetailCandidate())
+	ft := &fakeTransport{handler: combinedHandler(t, detail)}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	ovRes, err := h.svc.Run(ctx, "alice", analysisID, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := ovRes.Overview.Beats[2]
+	if _, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{
+		ParentBeatID: parent.ID, RangeLo: 1, RangeHi: 4,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const empty = `{"beats":[],"events":[],"thread_links":[],"thread_updates":[]}`
+	ft.handler = combinedHandler(t, empty)
+	res, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{
+		ParentBeatID: parent.ID, RangeLo: 1, RangeHi: 1,
+	})
+	if err != nil {
+		t.Fatal("empty increment over existing detail must succeed: ", err)
+	}
+	if len(res.Detail.Beats) != 0 {
+		t.Fatalf("empty increment reported beats: %+v", res.Detail.Beats)
+	}
+	exp, err := h.svc.Expand(ctx, "alice", analysisID, 0, parent.ID)
+	if err != nil || len(exp.Children) != 3 {
+		t.Fatalf("existing detail changed by empty increment: %+v %v", exp, err)
+	}
+}
