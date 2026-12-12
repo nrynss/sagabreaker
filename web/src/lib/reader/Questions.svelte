@@ -29,14 +29,18 @@
     match?: Match
     error?: string
     stopped?: boolean
+    needPasscode?: boolean
   }
 
   let turns = $state<Turn[]>([])
+  let current = $state.raw<Turn>()
   let draft = $state('')
   let literal = $state(false)
-  let busy = $state(false)
+  // Each retry can resume an older turn. A distinct attempt also keeps
+  // delayed stop errors from affecting a later reconnect of the same ID.
+  let active = $state.raw<{ turn: Turn }>()
+  let busy = $derived(active !== undefined)
   let stopping = $state(false)
-  let needPasscode = $state(false)
   let passcode = $state('')
   let input: HTMLInputElement
   let history: HTMLDivElement
@@ -70,17 +74,18 @@
     if (busy) return
     detach?.()
     literal = !turn.request
-    busy = true
+    current = turn
+    active = { turn }
     stopping = false
     turn.error = undefined
     turn.stopped = false
-    scroll(true)
+    if (turn === turns.at(-1)) scroll(true)
     focus()
     try {
       if (!turn.request) {
         turn.match = await find(work, turn.question, signal)
         if (!turn.match) turn.error = 'No exact match. Try a longer passage or check the spelling.'
-        busy = false
+        active = undefined
         scroll()
         return
       }
@@ -88,14 +93,15 @@
       // ID arrives, connection recovery uses GET only.
       turn.id ??= await createQuestion(turn.request, signal, passcode)
       if (signal.aborted) return
-      needPasscode = false
+      turn.needPasscode = false
       detach = followQuestion(
         work,
         turn.id,
         (answer) => {
           turn.answer = answer
           if (answer.state === 'complete' || answer.state === 'failed') {
-            busy = false
+            active = undefined
+            turn.error = undefined
             turn.stopped = stopping && answer.state === 'failed'
             stopping = false
           }
@@ -104,32 +110,35 @@
         () => {
           turn.error = 'Connection lost. Reconnect to check this answer.'
           turn.answer = undefined
-          busy = false
+          active = undefined
           stopping = false
           scroll()
         },
       )
     } catch (error) {
       if (signal.aborted) return
-      needPasscode = error instanceof QuestionError && error.status === 403
-      turn.error = needPasscode
+      turn.needPasscode = error instanceof QuestionError && error.status === 403
+      turn.error = turn.needPasscode
         ? 'Enter the reader passcode, then retry.'
         : error instanceof QuestionError || (!turn.request && error instanceof Error)
           ? error.message
           : 'Could not confirm delivery. Retry to check the same question.'
-      busy = false
+      active = undefined
       scroll()
     }
   }
 
-  async function stop(turn: Turn) {
-    if (!turn.id || stopping) return
+  async function stop() {
+    const attempt = active
+    if (!attempt || stopping) return
+    const { turn } = attempt
+    if (!turn.id) return
     stopping = true
     turn.error = undefined
     try {
       await stopQuestion(turn.id, signal)
     } catch {
-      if (signal.aborted || !busy || turns.at(-1) !== turn) return
+      if (signal.aborted || active !== attempt) return
       turn.error = 'Could not confirm stop. Try again.'
       stopping = false
     }
@@ -170,8 +179,7 @@
       </p>
     </div>
   {/if}
-  {#each turns as turn, i}
-    {@const latest = i === turns.length - 1}
+  {#each turns as turn}
     {@const answer = turn.answer}
     <p class="question">{turn.question}</p>
     {#if turn.match}
@@ -210,7 +218,7 @@
       {/each}
       {#if answer.state === 'failed'}
         <p role="status">{turn.stopped ? 'Stopped.' : 'The answer could not be completed.'}</p>
-        {#if latest}
+        {#if !busy}
           <button
             class="cite"
             onclick={() => {
@@ -221,7 +229,7 @@
             Retry as new question
           </button>
         {/if}
-      {:else if latest && answer.state === 'complete' && !literal}
+      {:else if turn === current && answer.state === 'complete' && !literal && !busy}
         {#each answer.suggestions ?? [] as suggestion}
           <button class="prompt" onclick={() => send(suggestion)}>
             {suggestion}<ArrowUpRight size={15} />
@@ -231,8 +239,8 @@
     {/if}
     {#if turn.error}
       <p role="alert">{turn.error}</p>
-      {#if latest && turn.request && !busy}
-        {#if needPasscode}
+      {#if turn.request && !busy}
+        {#if turn.needPasscode}
           <input
             class="passcode"
             type="password"
@@ -249,7 +257,7 @@
 <div role="status" class="note">
   {#if busy}
     {literal ? 'Searching…' : stopping ? 'Stopping…' : 'Checking the visible text…'}
-  {:else if turns.at(-1)?.answer?.state === 'complete'}
+  {:else if current?.answer?.state === 'complete'}
     Answer complete
   {/if}
 </div>
@@ -266,8 +274,8 @@
     bind:value={draft}
     maxlength="4096"
   />
-  {#if busy && turns.at(-1)?.id}
-    <button type="button" disabled={stopping} onclick={() => stop(turns[turns.length - 1])}>
+  {#if active?.turn.id}
+    <button type="button" disabled={stopping} onclick={stop}>
       <Square size={13} fill="currentColor" /> Stop
     </button>
   {:else}
