@@ -7,13 +7,13 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/nrynss/keel/wire"
+	"github.com/nrynss/sagabreaker/internal/store"
 )
 
 type Settings struct {
@@ -44,15 +44,15 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 }
 
 type Service struct {
+	storage  *store.Store
 	server   *http.Server
 	draining atomic.Bool
 }
 
+// New prepares storage and routes. Call Close even if serving never starts.
 func New(s Settings) (*Service, error) {
-	if strings.TrimSpace(s.DataDir) == "" {
-		return nil, errors.New("data directory is required")
-	}
-	if err := os.MkdirAll(s.DataDir, 0700); err != nil {
+	storage, err := openStorage(s)
+	if err != nil {
 		return nil, err
 	}
 	provider := "disabled"
@@ -62,7 +62,7 @@ func New(s Settings) (*Service, error) {
 		provider = "configured"
 	}
 	mux := http.NewServeMux()
-	svc := &Service{server: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}}
+	svc := &Service{storage: storage, server: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}}
 	health := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Path == "/readyz" && svc.draining.Load() {

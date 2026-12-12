@@ -28,6 +28,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer service.Close()
 	ln, err := net.Listen("tcp", settings.Addr)
 	if err != nil {
 		return err
