@@ -564,3 +564,44 @@ kbd {
     padding-inline: 20px;
   }
 }
+.work,
+.work select {
+  min-width: 0;
+  max-width: min(25vw, 340px);
+  text-overflow: ellipsis;
+}
+.work svg {
+  flex: none;
+}
+.tools {
+  flex: none;
+}
+.source {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+mark.highlight {
+  color: inherit;
+}
+.status,
+.description,
+.item,
+.drawer h2 {
+  overflow-wrap: anywhere;
+}
+.description {
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .work,
+  .work select {
+    max-width: 45vw;
+  }
+  .tools {
+    gap: 1px;
+  }
+}
+.source.headed::first-line {
+  font-size: 1.25em;
+  font-weight: 600;
+}
