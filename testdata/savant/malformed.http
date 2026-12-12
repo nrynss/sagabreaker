@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+x-request-id: req_local
+
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_local","status":"in_progress"}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":
+
+: end

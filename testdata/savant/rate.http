@@ -1,0 +1,5 @@
+HTTP/1.1 429 Too Many Requests
+Content-Type: application/json
+x-request-id: req_local
+
+{"error":{"code":"rate_limit_exceeded","message":"private diagnostic"}}

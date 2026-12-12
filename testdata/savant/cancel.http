@@ -1,0 +1,22 @@
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+x-request-id: req_local
+
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_local","status":"in_progress"}}
+
+: keepalive
+
+event: response.reasoning_text.delta
+data: {"type":"response.reasoning_text.delta","sequence_number":1,"delta":"hidden"}
+
+event: response.future
+data: {"type":"response.future","sequence_number":2}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":3,"delta":"Teo is in "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":4,"delta":"Reykjavík."}
+
+: end
