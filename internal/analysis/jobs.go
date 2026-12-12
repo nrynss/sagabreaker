@@ -47,6 +47,21 @@ var ErrRunnerUnavailable = errors.New("analysis: job runner unavailable")
 // an additional local check run over the schema-valid output before
 // anything is persisted as validated.
 //
+// Transform, when set, maps the schema-valid provider output to the
+// bytes that are validated and committed as the stage projection. It
+// is applied in publish before commit for every caller — maker,
+// cache-hit and recovery callers alike — and validateLocal then runs
+// Validate over the transformed output, so the committed projection is
+// always the published form, never the raw model candidate. Transform
+// must be deterministic and must tolerate already-transformed input
+// (recovery and cache paths may hand it publishable bytes produced by
+// an earlier caller, possibly under a different analysis salt),
+// returning equivalent published bytes FOR THAT CALLER. A nil
+// Transform is the identity. EffectiveThrough, when set, overrides
+// Scope.Through for cache-key and stage-row purposes only (for limits
+// that are semantically identical, e.g. an explicit last chapter and
+// the whole work); scope freshness still checks the raw Scope.
+//
 // Scope binds the stage to one reading session at one revision. The
 // stage publishes only while that scope is still current.
 type Spec struct {
@@ -72,6 +87,35 @@ type Spec struct {
 	MaxAttempts     int // Total provider attempts, including shrink retries.
 	Admin           bool
 	Validate        func(json.RawMessage) error
+	Transform       func(json.RawMessage) (json.RawMessage, error)
+	// EffectiveThrough overrides Scope.Through in the cache key and
+	// stage row when set. Nil means Scope.Through.
+	EffectiveThrough *int
+}
+
+// EffectiveThroughValue resolves the limit used for cache-key and
+// stage-row identity: EffectiveThrough when set, else Scope.Through.
+func (spec Spec) EffectiveThroughValue() int {
+	if spec.EffectiveThrough != nil {
+		return *spec.EffectiveThrough
+	}
+	return spec.Scope.Through
+}
+
+// transformPayload applies Spec.Transform (identity when nil) and
+// requires JSON output.
+func (spec Spec) transformPayload(payload []byte) ([]byte, error) {
+	if spec.Transform == nil {
+		return payload, nil
+	}
+	out, err := spec.Transform(json.RawMessage(payload))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", savant.ErrOutput, err)
+	}
+	if !json.Valid(out) {
+		return nil, savant.ErrOutput
+	}
+	return []byte(out), nil
 }
 
 // Outcome is a committed stage result. Projection and Revision are the
@@ -153,7 +197,8 @@ func (spec Spec) normalize() (Spec, error) {
 		strings.TrimSpace(spec.Instructions) == "" || strings.TrimSpace(spec.Source) == "" ||
 		strings.TrimSpace(spec.TaskText) == "" || spec.Schema == nil ||
 		strings.TrimSpace(spec.PromptVersion) == "" || strings.TrimSpace(spec.RegistryHash) == "" ||
-		spec.RangeLo < 0 || spec.RangeHi < spec.RangeLo || spec.Scope.Through < 0 {
+		spec.RangeLo < 0 || spec.RangeHi < spec.RangeLo || spec.Scope.Through < 0 ||
+		spec.EffectiveThrough != nil && *spec.EffectiveThrough < 0 {
 		return Spec{}, store.ErrInvalid
 	}
 	switch spec.Task {
@@ -190,7 +235,7 @@ func (spec Spec) normalize() (Spec, error) {
 
 func keyPartsFor(spec Spec, public bool) StageKeyParts {
 	return StageKeyParts{
-		OwnerScope:    OwnerScopeFor(public, spec.Scope.Owner, spec.Scope.Through),
+		OwnerScope:    OwnerScopeFor(public, spec.Scope.Owner, spec.EffectiveThroughValue()),
 		WorkID:        spec.Scope.WorkID,
 		EditionHash:   spec.Scope.EditionHash,
 		SourceHash:    SourceHashOf(spec.Source),
@@ -202,7 +247,7 @@ func keyPartsFor(spec Spec, public bool) StageKeyParts {
 		SchemaHash:    SchemaHashOf(spec.Schema),
 		RangeLo:       spec.RangeLo,
 		RangeHi:       spec.RangeHi,
-		Through:       spec.Scope.Through,
+		Through:       spec.EffectiveThroughValue(),
 		RegistryHash:  spec.RegistryHash,
 	}
 }
@@ -259,7 +304,7 @@ func (s *Stages) prepare(ctx context.Context, in Spec) (prepared, error) {
 		RangeLo:       spec.RangeLo,
 		RangeHi:       spec.RangeHi,
 		RegistryHash:  spec.RegistryHash,
-		Through:       spec.Scope.Through,
+		Through:       spec.EffectiveThroughValue(),
 	})
 	if err != nil {
 		return prepared{}, err
@@ -363,11 +408,16 @@ func (s *Stages) make(ctx context.Context, p prepared) (keelcache.Result, error)
 		return keelcache.Result{Payload: bytes.Clone(row.Projection), ContentType: "application/json"}, nil
 	}
 	if len(row.Validated) > 0 {
-		if err := s.validateLocal(spec, row.Validated); err != nil {
+		transformed, err := spec.transformPayload(row.Validated)
+		if err != nil {
 			s.markFailed(ctx, owner, row.ID, err.Error())
 			return keelcache.Result{}, err
 		}
-		return keelcache.Result{Payload: bytes.Clone(row.Validated), ContentType: "application/json"}, nil
+		if err := s.validateLocal(spec, transformed); err != nil {
+			s.markFailed(ctx, owner, row.ID, err.Error())
+			return keelcache.Result{}, err
+		}
+		return keelcache.Result{Payload: transformed, ContentType: "application/json"}, nil
 	}
 	if pending, err := s.db.HasPendingAttempt(ctx, owner, row.ID); err == nil && pending {
 		s.markUncertain(ctx, owner, row.ID, "pending charge")
@@ -398,16 +448,22 @@ func (s *Stages) make(ctx context.Context, p prepared) (keelcache.Result, error)
 		result, callErr := s.do(ctx, billing, spec.Task, req, nil)
 		if callErr == nil {
 			payload := []byte(result.Text)
-			if err := s.validateLocal(spec, payload); err != nil {
+			transformed, err := spec.transformPayload(payload)
+			if err != nil {
 				s.saveReply(ctx, owner, callID, result.Raw)
 				s.failOrUncertain(ctx, owner, row.ID, callID, err)
 				return keelcache.Result{}, err
 			}
-			if err := s.setValidated(ctx, owner, row.ID, payload); err != nil {
+			if err := s.validateLocal(spec, transformed); err != nil {
+				s.saveReply(ctx, owner, callID, result.Raw)
+				s.failOrUncertain(ctx, owner, row.ID, callID, err)
+				return keelcache.Result{}, err
+			}
+			if err := s.setValidated(ctx, owner, row.ID, transformed); err != nil {
 				return keelcache.Result{}, err
 			}
 			s.saveReply(ctx, owner, callID, result.Raw)
-			return keelcache.Result{Payload: payload, ContentType: "application/json", ChargeRef: callID}, nil
+			return keelcache.Result{Payload: transformed, ContentType: "application/json", ChargeRef: callID}, nil
 		}
 		s.saveReply(ctx, owner, callID, result.Raw)
 		cleanup, cancel := detached(ctx)
@@ -504,9 +560,13 @@ func (s *Stages) checkScope(ctx context.Context, spec Spec) error {
 // analysis's maker under a shared (public) key, and a previously
 // validated projection outranks a differing payload. Every caller also
 // runs its own local validation over the bytes it is about to publish,
-// including cache-hit callers whose spec the maker never saw. The scope
-// freshness check inside CommitStageScoped re-runs on every retry
-// attempt inside the commit transaction, closing the check/commit gap.
+// including cache-hit callers whose spec the maker never saw. When the
+// spec carries a Transform, publish applies it per caller to the
+// effective (validated or cache) bytes before committing, so the
+// committed projection is this caller's published form; the result is
+// then validated for every caller. The scope freshness check inside
+// CommitStageScoped re-runs on every retry attempt inside the commit
+// transaction, closing the check/commit gap.
 func (s *Stages) publish(ctx context.Context, p prepared, payload []byte) (int64, []byte, error) {
 	spec := p.spec
 	owner := spec.Scope.Owner
@@ -515,6 +575,11 @@ func (s *Stages) publish(ctx context.Context, p prepared, payload []byte) (int64
 		return 0, nil, err
 	}
 	if row.Revision > 0 {
+		// Committed rows are never transformed: their bytes were
+		// published for this caller at commit time and must
+		// re-validate fail-closed. Stale or tampered committed bytes
+		// therefore fail here until a stage/key version bump makes a
+		// new stage row.
 		if err := s.validateLocal(spec, row.Projection); err != nil {
 			return 0, nil, err
 		}
@@ -528,6 +593,11 @@ func (s *Stages) publish(ctx context.Context, p prepared, payload []byte) (int64
 	if len(row.Validated) > 0 {
 		effective = row.Validated
 	}
+	transformed, err := spec.transformPayload(effective)
+	if err != nil {
+		return 0, nil, err
+	}
+	effective = transformed
 	if err := s.validateLocal(spec, effective); err != nil {
 		return 0, nil, err
 	}
@@ -701,6 +771,10 @@ type Report struct {
 // attempt is reported and left untouched. validate, when non-nil, is
 // the caller's local check and must pass over the validated bytes
 // before anything is published (mirroring publish on the Run path).
+// Validated bytes are already in published form when the producing
+// spec carried a Transform, so a reconcile publish commits them as-is;
+// callers that materialize derived records from a committed projection
+// heal from the committed bytes (see atlas.Service.Get).
 //
 // Residual window (documented, not fixable without a savant re-parse):
 // two settled shapes have no validated projection to publish. (a) The
