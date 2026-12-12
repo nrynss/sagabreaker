@@ -32,6 +32,7 @@ func TestProbes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer svc.Close()
 			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 				t.Fatal("missing data directory")
 			}
@@ -63,6 +64,7 @@ func TestShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer svc.Close()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -125,5 +127,42 @@ func TestShutdown(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStorageLifecycle(t *testing.T) {
+	settings := Settings{DataDir: t.TempDir()}
+	svc, err := New(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := svc.storage.CreateWork(t.Context(), "alice", "test", []byte("book"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.storage.Work(t.Context(), "alice", work.ID); err == nil {
+		t.Fatal("database still open")
+	}
+	reopened, err := New(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if w, err := reopened.storage.Work(t.Context(), "alice", work.ID); err != nil || w != work {
+		t.Fatalf("reopen: %v %v", w, err)
+	}
+}
+
+func TestBrokenDatabaseStopsStartup(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sagabreaker.db"), []byte("damaged database"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if svc, err := New(Settings{DataDir: dir}); err == nil {
+		svc.Close()
+		t.Fatal("started without usable persistence")
 	}
 }
