@@ -57,6 +57,9 @@ func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 	if d == nil || through < 1 || through > len(d.Chapters) {
 		return Result{}, ingest.ErrRange
 	}
+	if through < len(d.Chapters) && d.Chapters[through-1].Uncertain {
+		return Result{}, ingest.ErrRange
+	}
 	reject := Result{Status: Rejected}
 	if c.Chapter < 0 || c.Chapter > through {
 		return reject, nil

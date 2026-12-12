@@ -89,7 +89,7 @@ func (s *Store) ChangeLimit(ctx context.Context, owner, key string, revision int
 	}
 	if through > 0 {
 		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chapters WHERE work_id=? AND ordinal=?)`, v.WorkID, through).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chapters WHERE work_id=? AND ordinal=? AND uncertain=0)`, v.WorkID, through).Scan(&exists); err != nil {
 			return ReadingScope{}, err
 		}
 		if !exists {

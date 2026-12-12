@@ -74,6 +74,9 @@ func (r *Reader) Open(ctx context.Context, owner, sessionID string) (*View, erro
 	if limit < 1 || limit > len(d.Chapters) || scope.EditionHash != d.EditionHash {
 		return nil, store.ErrStaleScope
 	}
+	if scope.Through != 0 && d.Chapters[limit-1].Uncertain {
+		return nil, store.ErrInvalid
+	}
 	prefix, err := d.Excerpt(ingest.Range{Start: d.Body.Start, End: d.Chapters[limit-1].End})
 	if err != nil {
 		return nil, err

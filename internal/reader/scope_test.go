@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nrynss/sagabreaker/internal/evidence"
 	"github.com/nrynss/sagabreaker/internal/ingest"
 	"github.com/nrynss/sagabreaker/internal/reader"
 	"github.com/nrynss/sagabreaker/internal/store"
@@ -247,5 +248,54 @@ func TestDurableScopeAndCompetingChanges(t *testing.T) {
 	check(t, err)
 	if len(snap.History) != 1 || snap.History[0].Body != "persisted" {
 		t.Fatal(snap.History)
+	}
+}
+
+func TestContentsBoundaries(t *testing.T) {
+	const toc = "Contents\n1. The visit\n2. LATE_REVEAL\n\n"
+	const chapter = "Chapter I. The visit\nEarly text\n"
+	const rest = "Chapter II. LATE_REVEAL\nSecret"
+	ctx := t.Context()
+	db := library(t, t.TempDir())
+	r := reader.New(db)
+	for _, prefix := range []string{toc, toc + "Prologue\nMina ran away.\n", "Contents\nThe visit\nLATE_REVEAL\n"} {
+		w, err := db.CreateWork(ctx, owner, "book", []byte(prefix+chapter+rest))
+		check(t, err)
+		d, err := db.IndexWork(ctx, owner, w.ID)
+		check(t, err)
+		key, err := db.CreateSession(ctx, owner, w.ID)
+		check(t, err)
+		_, err = r.SetLimit(ctx, owner, key, 1, 1)
+		if !strings.HasPrefix(prefix, toc) {
+			if !errors.Is(err, store.ErrInvalid) {
+				t.Fatalf("accepted unresolved contents: %v", err)
+			}
+			if _, err := evidence.Resolve(d, 1, evidence.Candidate{Quote: sentinel}); !errors.Is(err, ingest.ErrRange) {
+				t.Fatalf("unsafe verification: %v", err)
+			}
+			whole, err := open(t, r, key).Prompt(nil)
+			check(t, err)
+			if whole.Source != prefix+chapter+rest {
+				t.Fatal("lost original text")
+			}
+			continue
+		}
+		check(t, err)
+		view := open(t, r, key)
+		p, err := view.Prompt(nil)
+		check(t, err)
+		noLeak(t, p)
+		if p.Source != strings.TrimPrefix(prefix, toc)+chapter || p.Chapters[0].Start != len(prefix) {
+			t.Fatal("wrong prefix or chapter offset", p)
+		}
+		start := strings.Index(prefix, sentinel)
+		if text, err := view.Excerpt(ingest.Range{Start: start, End: start + len(sentinel)}); !errors.Is(err, ingest.ErrRange) || text != "" {
+			t.Fatal("contents accessible")
+		}
+		got, err := evidence.Resolve(d, 1, evidence.Candidate{Quote: sentinel})
+		check(t, err)
+		if got.Status != evidence.Rejected {
+			t.Fatal("contents evidence accepted")
+		}
 	}
 }

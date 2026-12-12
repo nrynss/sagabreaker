@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -20,6 +21,8 @@ func sameTitle(line, title string) bool {
 	return title != "" && strings.EqualFold(strings.TrimSuffix(line, "."), strings.TrimSuffix(title, "."))
 }
 
+var contentsLabel = regexp.MustCompile(`(?i)^(?:table\s+of\s+)?contents\s*[:.]?$`)
+
 // Gutenberg title pages may repeat the book title on both sides of
 // CONTENTS. Accept one byline only immediately after the known title.
 func (d *Document) contentsStart(bookTitle string) int {
@@ -32,13 +35,50 @@ func (d *Document) contentsStart(bookTitle string) int {
 			titleSeen = true
 		case titleSeen && !bylineSeen && strings.HasPrefix(strings.ToLower(text), "by "):
 			bylineSeen = true
-		case strings.EqualFold(text, "CONTENTS") || strings.EqualFold(text, "TABLE OF CONTENTS"):
+		case contentsLabel.MatchString(text):
 			return l.next
 		default:
 			return -1
 		}
 	}
 	return -1
+}
+
+var numberedEntry = regexp.MustCompile(`^([0-9]+)[.)][ \t]+(.+)$`)
+
+// Match a numbered list against every actual chapter subtitle, in order.
+// Keep the first narrative line (including a prologue) at its original offset.
+func (d *Document) stripNumberedList(start int, headings []headingLine) {
+	if len(headings) == 0 {
+		return
+	}
+	next := 0
+	for l := range lines(d.source, Range{start, headings[0].start}) {
+		title := strings.TrimSpace(l.text)
+		if title == "" {
+			continue
+		}
+		entry := numberedEntry.FindStringSubmatch(title)
+		if next == len(headings) {
+			if entry == nil {
+				d.Body.Start = l.start
+			}
+			return
+		}
+		h := headings[next]
+		if entry == nil || !h.chapter || entry[1] != strconv.Itoa(next+1) {
+			return
+		}
+		match := heading.FindStringSubmatchIndex(h.title)
+		subtitle := strings.TrimLeft(h.title[match[5]:], " .:—–-\t")
+		if !sameTitle(entry[2], subtitle) {
+			return
+		}
+		next++
+	}
+	if next == len(headings) {
+		d.Body.Start = headings[0].start
+	}
 }
 
 func (d *Document) headings(bookTitle string) []headingLine {
@@ -71,6 +111,10 @@ func (d *Document) headings(bookTitle string) []headingLine {
 	if contents {
 		listEnd = len(result)
 	}
+	if listStart >= 0 && listEnd == 0 {
+		d.stripNumberedList(listStart, result)
+		return result
+	}
 	halfway := len(result) / 2
 	if halfway >= 2 && len(result)%2 == 0 && listEnd >= halfway {
 		for i := 0; i < halfway; i++ {
@@ -100,6 +144,15 @@ func (d *Document) headings(bookTitle string) []headingLine {
 
 func (d *Document) segment(bookTitle string) {
 	headings := d.headings(bookTitle)
+	// A remaining contents section may name later chapters even inside the
+	// first visible prefix. Keep whole-work access, but distrust chapter limits.
+	uncertain := false
+	for l := range lines(d.source, d.Body) {
+		if contentsLabel.MatchString(strings.TrimSpace(l.text)) {
+			uncertain = true
+			break
+		}
+	}
 	var chapters []headingLine
 	for _, h := range headings {
 		if !h.chapter {
@@ -130,7 +183,7 @@ func (d *Document) segment(bookTitle string) {
 			if len(chapters) > 0 && chapters[0].start < end {
 				end = chapters[0].start
 			}
-			d.Chapters = append(d.Chapters, Chapter{Range: Range{h.start, end}, Ordinal: len(d.Chapters) + 1, Volume: v.Ordinal, Title: h.title})
+			d.Chapters = append(d.Chapters, Chapter{Range: Range{h.start, end}, Ordinal: len(d.Chapters) + 1, Volume: v.Ordinal, Title: h.title, Uncertain: uncertain})
 		}
 	}
 }
