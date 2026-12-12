@@ -31,6 +31,10 @@ type QuestionAPI struct {
 	mu        sync.Mutex
 	running   map[string]context.CancelFunc
 	wg        sync.WaitGroup
+	// atlas is the scoped atlas API registered on the same mux by
+	// RegisterReader; its detail promoter lifetime closes with this
+	// API so existing wiring (app.Service) needs no second handle.
+	atlas *AtlasAPI
 }
 
 // RegisterReader shares the scope cancellation registry with the work routes.
@@ -49,9 +53,17 @@ func RegisterReader(mux *http.ServeMux, db *store.Store, admission *analysis.Adm
 	if err := db.FailInterruptedQuestions(context.Background()); err != nil {
 		return nil, err
 	}
+	// Atlas reads are always available over stored projections; the
+	// gated detail POST needs the shared admission stages. Building
+	// them here keeps app wiring to this one registration call.
+	atlasAPI, atlasCreate, err := newAtlasAPI(db, r, admission, g)
+	if err != nil {
+		return nil, err
+	}
+	h.atlas = atlasAPI
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	a := &api{db, r}
-	a.register(mux, h, create)
+	a.register(mux, h, create, atlasAPI, atlasCreate)
 	return h, nil
 }
 
@@ -60,6 +72,9 @@ func (h *QuestionAPI) Close() {
 	h.cancel()
 	h.mu.Unlock()
 	h.wg.Wait()
+	if h.atlas != nil {
+		h.atlas.Close()
+	}
 }
 
 func (h *QuestionAPI) create(w http.ResponseWriter, r *http.Request) {

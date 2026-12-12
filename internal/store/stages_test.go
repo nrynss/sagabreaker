@@ -193,7 +193,9 @@ func TestCommitStageScopedRefusesStaleScope(t *testing.T) {
 	check(t, err)
 	scope, err := s.Scope(ctx, "alice", session)
 	check(t, err)
-	row, err := s.CreateStageJob(ctx, "alice", stageInput(aid))
+	in := stageInput(aid)
+	in.SessionID, in.ScopeKey = session, scope.CacheKey()
+	row, err := s.CreateStageJob(ctx, "alice", in)
 	check(t, err)
 	check(t, s.SetStageValidated(ctx, "alice", row.ID, []byte(`{"name":"Wren"}`)))
 
@@ -223,6 +225,55 @@ func TestCommitStageScopedRefusesStaleScope(t *testing.T) {
 	check(t, err)
 	if _, err := s.CommitStage(ctx, "alice", second, 1, json.RawMessage(`{}`)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// m5: CommitStageScoped binds the stage row itself — a row minted
+// under another session (same owner, work and limit) cannot publish
+// under this session's scope, and nothing commits.
+func TestCommitStageScopedRowBinding(t *testing.T) {
+	ctx := t.Context()
+	s, workID, aid := stageFixture(t)
+	sessionA, err := s.CreateSession(ctx, "alice", workID)
+	check(t, err)
+	scopeA, err := s.Scope(ctx, "alice", sessionA)
+	check(t, err)
+	sessionB, err := s.CreateSession(ctx, "alice", workID)
+	check(t, err)
+	scopeB, err := s.Scope(ctx, "alice", sessionB)
+	check(t, err)
+
+	in := stageInput(aid)
+	in.SessionID, in.ScopeKey = sessionA, scopeA.CacheKey()
+	row, err := s.CreateStageJob(ctx, "alice", in)
+	check(t, err)
+
+	// Other session's current scope, same work/limit/revision shape:
+	// the row binding rejects it before anything is written.
+	if _, err := s.CommitStageScoped(ctx, "alice", row.ID, 0, scopeB, json.RawMessage(`{"name":"Wren"}`)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("other-session row publish: %v, want ErrInvalid", err)
+	}
+	// Same session but a forged scope generation also fails the
+	// row's scope-key binding (current-scope check catches the
+	// generation move first as stale in the normal path; a scope
+	// that is current for its own session but not the row's is the
+	// ErrInvalid case above).
+	snap, err := s.Snapshot(ctx, "alice", aid)
+	check(t, err)
+	if len(snap.Stages) != 0 || snap.Revision != 0 {
+		t.Fatal("foreign-session row published:", snap)
+	}
+	got, err := s.StageJobByID(ctx, "alice", row.ID)
+	check(t, err)
+	if got.Revision != 0 {
+		t.Fatal("rejected row committed:", got)
+	}
+
+	// The minting session publishes normally.
+	rev, err := s.CommitStageScoped(ctx, "alice", row.ID, 0, scopeA, json.RawMessage(`{"name":"Wren"}`))
+	check(t, err)
+	if rev != 1 {
+		t.Fatal(rev)
 	}
 }
 

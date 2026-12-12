@@ -60,7 +60,7 @@ func (s Settings) admission(db *store.Store) (*analysis.Admission, error) {
 		if err != nil {
 			return nil, err
 		}
-		return analysis.NewAdmission(db, analysis.AdmissionConfig{Slots: 2, PerMinute: 600, Rates: prices, Provider: savant.Config{APIKey: "fixture", Transport: savant.QuestionFixture{}}})
+		return analysis.NewAdmission(db, analysis.AdmissionConfig{Slots: 2, PerMinute: 600, Rates: prices, Provider: savant.Config{APIKey: "fixture", Transport: fixtureTransport{}}})
 	}
 	if s.passcode == "" {
 		return nil, nil

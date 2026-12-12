@@ -42,10 +42,10 @@ type api struct {
 
 func Register(mux *http.ServeMux, db *store.Store) {
 	a := &api{db, reader.New(db)}
-	a.register(mux, nil, nil)
+	a.register(mux, nil, nil, nil, nil)
 }
 
-func (a *api) register(mux *http.ServeMux, questions *QuestionAPI, create http.Handler) {
+func (a *api) register(mux *http.ServeMux, questions *QuestionAPI, create http.Handler, atlasAPI *AtlasAPI, atlasCreate http.Handler) {
 	routes := http.NewServeMux()
 	routes.HandleFunc("POST /works", a.create)
 	routes.HandleFunc("POST /works/{work}/open", a.open)
@@ -58,6 +58,9 @@ func (a *api) register(mux *http.ServeMux, questions *QuestionAPI, create http.H
 		routes.HandleFunc("GET /questions/{id}", questions.snapshot)
 		routes.HandleFunc("GET /questions/{id}/events", questions.events)
 		routes.HandleFunc("POST /questions/{id}/stop", questions.stop)
+	}
+	if atlasAPI != nil {
+		atlasAPI.registerRoutes(routes, atlasCreate)
 	}
 	handler := http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query, err := url.ParseQuery(r.URL.RawQuery)

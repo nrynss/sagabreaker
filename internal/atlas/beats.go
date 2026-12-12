@@ -112,11 +112,16 @@ const beatsSchemaJSON = `{
 // published overview beat or an already-recorded detail beat at the
 // session's limit (empty = no parent). RangeLo/RangeHi bound the
 // chapters detail may cite; zero values default to the parent's
-// chapter (or chapter 1) through the session limit.
+// chapter (or chapter 1) through the session limit. Task selects the
+// admission class: the zero value (Extraction) is background work;
+// SelectedChapter promotes the stage to interactive admission (the
+// T4.5 selected-chapter HTTP path). Any other task is rejected here
+// rather than silently reclassified by the stage coordinator.
 type DetailRequest struct {
 	ParentBeatID string
 	RangeLo      int
 	RangeHi      int
+	Task         analysis.Task
 }
 
 // DetailEvent is a published event view: what happened, recorded
@@ -691,6 +696,21 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 	if len(cand.Beats) > MaxDetailBeats || len(cand.Events) > MaxDetailEvents ||
 		len(cand.ThreadLinks) > MaxThreadLinks || len(cand.ThreadUpdates) > MaxThreadUpdates {
 		return empty, emptyCand, counts, fieldErr("detail size out of bounds")
+	}
+	// A candidate contributing no beats, events or thread updates
+	// records nothing. When no detail has been recorded at this
+	// limit yet it must fail here — pre-commit, as an output error
+	// leaving the stage failed/retryable — instead of committing a
+	// projection that materialization (UpsertDetail) then rejects,
+	// which would poison the snapshot with a committed-but-empty
+	// stage. Thread links alone do not rescue the candidate: they
+	// attach beats this stage did not produce. When detail already
+	// exists at this limit an empty increment is legitimate (the
+	// requested range/parent simply added nothing) and the caller
+	// merges it as a no-op recording.
+	if len(cand.Beats) == 0 && len(cand.Events) == 0 && len(cand.ThreadUpdates) == 0 &&
+		len(reg.existing) == 0 && len(reg.existingEvents) == 0 {
+		return empty, emptyCand, counts, fieldErr("detail candidate adds no beats, events or thread updates")
 	}
 
 	resolve := func(quote string, chapter int, before, after string) (*evidence.Passage, error) {
@@ -1910,6 +1930,11 @@ func (s *Service) RunDetail(ctx context.Context, owner, analysisID, sessionID st
 		strings.TrimSpace(owner) == "" || strings.TrimSpace(analysisID) == "" || strings.TrimSpace(sessionID) == "" {
 		return DetailResult{}, store.ErrInvalid
 	}
+	switch req.Task {
+	case analysis.Extraction, analysis.SelectedChapter:
+	default:
+		return DetailResult{}, store.ErrInvalid
+	}
 	v, err := s.reader.Open(ctx, owner, sessionID)
 	if err != nil {
 		return DetailResult{}, err
@@ -2004,7 +2029,7 @@ func (s *Service) RunDetail(ctx context.Context, owner, analysisID, sessionID st
 	registryHash := analysis.RegistryHashOf(canonicalRegistryBytes(reg, lo, hi))
 	schema := BeatsSchema()
 	spec := analysis.Spec{
-		AnalysisID: analysisID, Scope: scope, Task: analysis.Extraction,
+		AnalysisID: analysisID, Scope: scope, Task: req.Task,
 		Stage: BeatsStageName, StageVersion: BeatsStageVersion, PromptVersion: prompts.BeatsVersion,
 		Schema: schema, Model: savant.Model, RangeLo: lo, RangeHi: hi,
 		RegistryHash:     registryHash,
@@ -2034,7 +2059,18 @@ func (s *Service) RunDetail(ctx context.Context, owner, analysisID, sessionID st
 	}
 	rec := recordFromParsed(parsed, cand, out.Revision, ov, storedDetail)
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(v.Context()), 5*time.Second)
-	stored, err := s.db.UpsertDetail(writeCtx, owner, analysisID, effective, throughResolved, rec)
+	var stored store.StoredDetail
+	if len(rec.Beats) == 0 && len(rec.Events) == 0 && len(rec.ThreadLinks) == 0 && len(rec.ThreadUpdates) == 0 {
+		// Legit empty increment: parseDetailCandidate admits a
+		// totally-empty candidate only when detail already exists
+		// at this limit, so the committed stage above is the record
+		// that this range/parent was checked and added nothing.
+		// Recording is a no-op (UpsertDetail rejects empty batches);
+		// surface the existing layer unchanged.
+		stored, err = s.db.Detail(writeCtx, owner, analysisID, effective)
+	} else {
+		stored, err = s.db.UpsertDetail(writeCtx, owner, analysisID, effective, throughResolved, rec)
+	}
 	cancel()
 	if err != nil {
 		return DetailResult{}, err
@@ -2457,6 +2493,47 @@ func (s *Service) Expand(ctx context.Context, owner, analysisID string, through 
 		return Expansion{}, store.ErrNotFound
 	}
 	return Expansion{Parent: parent, Children: children}, nil
+}
+
+// ListDetail returns every valid recorded detail beat at the
+// caller's limit in telling order, including chapter-scoped beats
+// recorded without a parent (which Expand cannot reach). It heals
+// the detail layer from committed projections first (no provider
+// call) and drops beats that no longer validate against the current
+// cast, exactly like Expand. Through MUST be session-derived (see
+// Get); a missing cast at the limit is store.ErrNotFound, while an
+// owned analysis with a cast but no detail yet returns empty.
+func (s *Service) ListDetail(ctx context.Context, owner, analysisID string, through int) ([]StoryBeat, error) {
+	if s == nil || s.db == nil {
+		return nil, store.ErrInvalid
+	}
+	effective, workID, err := s.normalizeThrough(ctx, owner, analysisID, through)
+	if err != nil {
+		return nil, err
+	}
+	ov, err := s.Get(ctx, owner, analysisID, through)
+	if err != nil {
+		return nil, err
+	}
+	throughResolved, err := s.throughResolvedFor(ctx, owner, effective, workID)
+	if err != nil {
+		return nil, err
+	}
+	_ = s.healDetail(ctx, owner, analysisID, through, effective, throughResolved, workID)
+	stored, err := s.db.Detail(ctx, owner, analysisID, effective)
+	if err != nil {
+		return nil, err
+	}
+	eb := eventsByBeat(stored.Events)
+	validator := newDetailValidator(ov, stored)
+	out := []StoryBeat{}
+	for _, b := range stored.Beats {
+		if validator.valid(b) {
+			out = append(out, detailBeatToStoryBeat(b, eb))
+		}
+	}
+	sortStoryBeatsTelling(out)
+	return out, nil
 }
 
 // BeatDetail resolves one beat at either published level within its

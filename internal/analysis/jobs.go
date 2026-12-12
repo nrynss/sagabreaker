@@ -309,6 +309,42 @@ func (s *Stages) prepare(ctx context.Context, in Spec) (prepared, error) {
 	if err != nil {
 		return prepared{}, err
 	}
+	// Cross-session recovery: the (analysis, cache key) row may have
+	// been minted under an earlier session of the same owner/work
+	// (the normal reopen-the-book flow mints a fresh session). The
+	// cache key already pins owner scope, work, edition, source and
+	// effective through, so an existing row for this key differs
+	// from the presenting spec only in session/scope-key. Rebind an
+	// UNCOMMITTED such row to the presenting scope so this session
+	// can publish it (CommitStageScoped's row binding) instead of
+	// paying for a maker whose commit then fails binding forever.
+	// Committed rows are never rebound — publish's committed path
+	// returns them unchanged. Anything else about the row disagreeing
+	// with the key-derived expectation fails closed. The rebind
+	// touches only session/scope-key: pending attempts and charges
+	// are preserved, so uncertain semantics are unchanged.
+	if row.Revision == 0 {
+		// Unconditional verification of every uncommitted row
+		// against the cache-key parts — not only on the rebind
+		// path: a row minted (even under this very session) with
+		// forged dimensions under a correct cache key must fail
+		// closed here rather than be published by this spec.
+		if row.AnalysisID != spec.AnalysisID || row.OwnerScope != parts.OwnerScope ||
+			row.Model != spec.Model || row.RangeLo != spec.RangeLo || row.RangeHi != spec.RangeHi ||
+			row.RegistryHash != spec.RegistryHash || row.SchemaHash != parts.SchemaHash ||
+			row.Through != spec.EffectiveThroughValue() {
+			return prepared{}, store.ErrInvalid
+		}
+		if row.SessionID != spec.Scope.ID || row.ScopeKey != spec.Scope.CacheKey() {
+			if _, err := s.db.RebindStageScope(ctx, owner, row.ID, spec.Scope.ID, spec.Scope.CacheKey()); err != nil {
+				return prepared{}, err
+			}
+			row, err = s.db.StageJobByID(ctx, owner, row.ID)
+			if err != nil {
+				return prepared{}, err
+			}
+		}
+	}
 	return prepared{spec: spec, job: row, key: key}, nil
 }
 
@@ -621,6 +657,37 @@ func (s *Stages) publish(ctx context.Context, p prepared, payload []byte) (int64
 		}
 		if errors.Is(err, store.ErrStaleScope) {
 			return 0, nil, store.ErrStaleScope
+		}
+		if errors.Is(err, store.ErrInvalid) {
+			// Cross-session rebind race: a concurrent presenter of
+			// the same stage (another session of this owner) may
+			// have rebound the row to its scope while our maker was
+			// in flight, so our row binding now fails. Reload: if
+			// the other presenter has since committed, return that
+			// committed result exactly like the committed-row path
+			// above. If the row is still uncommitted, rebind it
+			// back to our presenting scope and CONTINUE the bounded
+			// commit-retry loop — last publisher wins, and the next
+			// pass either commits for us or returns the now-committed
+			// row. Presenters ping-ponging rebinds are bounded by
+			// commitRetries DB round-trips, never a spin loop.
+			current, rerr := s.db.StageJobByID(ctx, owner, p.job.ID)
+			if rerr != nil {
+				return 0, nil, err
+			}
+			if current.Revision > 0 {
+				if err := s.validateLocal(spec, current.Projection); err != nil {
+					return 0, nil, err
+				}
+				if err := s.checkScope(ctx, spec); err != nil {
+					return 0, nil, err
+				}
+				return current.Revision, bytes.Clone(current.Projection), nil
+			}
+			if _, rerr := s.db.RebindStageScope(ctx, owner, p.job.ID, spec.Scope.ID, spec.Scope.CacheKey()); rerr != nil {
+				return 0, nil, err
+			}
+			continue
 		}
 		if !errors.Is(err, store.ErrConflict) {
 			return 0, nil, err

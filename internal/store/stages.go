@@ -141,6 +141,60 @@ func (s *Store) StageByKeelJob(ctx context.Context, owner, keelJobID string) (St
 	 WHERE j.keel_job_id=? AND a.owner=?`, keelJobID, owner))
 }
 
+// StageJobs lists one owner's stage rows for an analysis at one stored
+// limit (through < 0 lists every limit), oldest first by insertion.
+// Projection and validated bytes are deliberately not loaded: this is
+// the status surface (T4.5), and committed bytes are read through
+// StageProjection(s). A missing or foreign analysis is ErrNotFound; an
+// owned analysis with no rows at the limit returns an empty slice.
+func (s *Store) StageJobs(ctx context.Context, owner, analysisID string, through int) ([]StageJob, error) {
+	if strings.TrimSpace(owner) == "" || strings.TrimSpace(analysisID) == "" {
+		return nil, ErrNotFound
+	}
+	var exists bool
+	if err := s.db.Reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses WHERE id=? AND owner=?)`,
+		analysisID, owner).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+	q := `SELECT j.id,j.analysis_id,j.stage,coalesce(j.cache_key,''),j.scope_key,j.session_id,
+	j.owner_scope,j.stage_version,j.prompt_version,j.schema_name,j.schema_hash,j.model,
+	j.range_lo,j.range_hi,j.registry_hash,j.through_chapter,j.status,j.keel_job_id,j.error,coalesce(j.revision,0)
+	FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id
+	WHERE j.analysis_id=? AND a.owner=?`
+	args := []any{analysisID, owner}
+	if through >= 0 {
+		q += ` AND j.through_chapter=?`
+		args = append(args, through)
+	}
+	q += ` ORDER BY j.rowid`
+	rows, err := s.db.Reader().QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StageJob{}
+	for rows.Next() {
+		var j StageJob
+		if err := rows.Scan(&j.ID, &j.AnalysisID, &j.Stage, &j.CacheKey, &j.ScopeKey, &j.SessionID,
+			&j.OwnerScope, &j.StageVersion, &j.PromptVersion, &j.SchemaName, &j.SchemaHash, &j.Model,
+			&j.RangeLo, &j.RangeHi, &j.RegistryHash, &j.Through, &j.Status, &j.KeelJobID, &j.Error,
+			&j.Revision); err != nil {
+			return nil, err
+		}
+		if j.Revision > 0 {
+			j.Status = StageCommitted
+		}
+		out = append(out, j)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // updateStageOwned runs one trusted UPDATE fragment scoped to the owning
 // analysis. It reports whether a row changed; callers needing existence
 // semantics check with StageJobByID.
@@ -233,6 +287,46 @@ func (s *Store) MarkStageUncertain(ctx context.Context, owner, jobID, cause stri
 	return s.markStageTerminal(ctx, owner, jobID, StageUncertain, cause)
 }
 
+// RebindStageScope re-points an UNCOMMITTED stage row at a new
+// presenting session/scope: the row was minted under an earlier
+// session (e.g. before the reader reopened the book, which mints a
+// fresh session) for the same owner/analysis/cache key, and the new
+// session is recovering it. Callers must already have established
+// that owner, work and effective through match (the cache key
+// guarantees them); this method enforces owner + uncommitted in SQL
+// and touches nothing else — status, validated bytes, model calls
+// and pending charges are all preserved, so an unconfirmed attempt
+// stays uncertain and is never replayed by the rebind itself.
+// Committed rows are never rebound: if the row committed meanwhile
+// (a concurrent presenter won), it reports rebound=false and the
+// caller's committed-result path takes over. A missing or foreign
+// row is ErrNotFound; a row that is neither rebound nor committed
+// is ErrConflict.
+func (s *Store) RebindStageScope(ctx context.Context, owner, jobID, sessionID, scopeKey string) (bool, error) {
+	if strings.TrimSpace(owner) == "" || strings.TrimSpace(jobID) == "" ||
+		strings.TrimSpace(sessionID) == "" || strings.TrimSpace(scopeKey) == "" {
+		return false, ErrInvalid
+	}
+	res, err := s.db.Writer().ExecContext(ctx, `UPDATE analysis_jobs SET session_id=?,scope_key=?
+	 WHERE id=? AND revision IS NULL
+	 AND EXISTS(SELECT 1 FROM analyses a WHERE a.id=analysis_jobs.analysis_id AND a.owner=?)`,
+		sessionID, scopeKey, jobID, owner)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return true, nil
+	}
+	row, err := s.StageJobByID(ctx, owner, jobID)
+	if err != nil {
+		return false, err
+	}
+	if row.Revision > 0 {
+		return false, nil
+	}
+	return false, ErrConflict
+}
+
 // SetStageKeelJob links a stage row to the Keel job executing it. The
 // job may already have finished and committed by the time the caller
 // records the link, so committed rows accept it too (unlike the
@@ -260,9 +354,16 @@ func (s *Store) SetStageKeelJob(ctx context.Context, owner, jobID, keelJobID str
 // runs inside the same write transaction as the revision check and the
 // stage update, mirroring AppendScopedMessage: SQLite's single writer
 // serializes against ChangeLimit, so a limit change cannot slip between
-// the check and the commit. ErrConflict means the analysis revision or
-// stage state moved (retryable); ErrStaleScope means the scope itself
-// moved (terminal for this projection).
+// the check and the commit. The stage row itself is bound in the same
+// transaction: its session_id and scope_key must be the ones minted
+// for this scope, and its stored through must equal this scope's
+// effective limit (an explicit last-chapter limit and the whole work
+// normalize to the same stored through on both sides), so a row minted
+// under another session/scope cannot publish into this snapshot even
+// when the caller presents a current scope. ErrConflict means the
+// analysis revision or stage state moved (retryable); ErrStaleScope
+// means the scope itself moved (terminal for this projection);
+// ErrInvalid means the row does not belong to this scope.
 func (s *Store) CommitStageScoped(ctx context.Context, owner, jobID string, expected int64, scope ReadingScope, projection json.RawMessage) (int64, error) {
 	if expected < 0 || !json.Valid(projection) || strings.TrimSpace(owner) == "" ||
 		scope.Owner != owner || strings.TrimSpace(scope.ID) == "" ||
@@ -275,11 +376,12 @@ func (s *Store) CommitStageScoped(ctx context.Context, owner, jobID string, expe
 		return 0, err
 	}
 	defer tx.Rollback()
-	var analysisID, workID string
+	var analysisID, workID, rowSessionID, rowScopeKey string
 	var revision int64
 	var done bool
-	err = tx.QueryRowContext(ctx, `SELECT a.id,a.work_id,a.revision,j.revision IS NOT NULL
-	 FROM analyses a JOIN analysis_jobs j ON j.analysis_id=a.id WHERE j.id=? AND a.owner=?`, jobID, owner).Scan(&analysisID, &workID, &revision, &done)
+	var rowThrough int
+	err = tx.QueryRowContext(ctx, `SELECT a.id,a.work_id,a.revision,j.revision IS NOT NULL,j.session_id,j.scope_key,j.through_chapter
+	 FROM analyses a JOIN analysis_jobs j ON j.analysis_id=a.id WHERE j.id=? AND a.owner=?`, jobID, owner).Scan(&analysisID, &workID, &revision, &done, &rowSessionID, &rowScopeKey, &rowThrough)
 	if err != nil {
 		return 0, err
 	}
@@ -295,6 +397,33 @@ func (s *Store) CommitStageScoped(ctx context.Context, owner, jobID string, expe
 			return 0, ErrStaleScope
 		}
 		return 0, err
+	}
+	// Row binding: the row must have been minted for exactly this
+	// session generation. Session and scope-key mismatches are
+	// ErrInvalid (the presented scope is current; the row simply
+	// does not belong to it — e.g. minted by another session of the
+	// same work and limit).
+	if rowSessionID != scope.ID || rowScopeKey != scope.CacheKey() {
+		return 0, ErrInvalid
+	}
+	if rowThrough != scope.Through {
+		// Normalize an explicit last-chapter limit to the whole
+		// work (stored through 0) on both sides before comparing:
+		// stage rows store the effective limit, callers present the
+		// raw scope limit.
+		var total int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM chapters WHERE work_id=?`, workID).Scan(&total); err != nil {
+			return 0, err
+		}
+		normalize := func(through int) int {
+			if through != 0 && through == total {
+				return 0
+			}
+			return through
+		}
+		if normalize(rowThrough) != normalize(scope.Through) {
+			return 0, ErrInvalid
+		}
 	}
 	revision++
 	if _, err := tx.ExecContext(ctx, `UPDATE analysis_jobs SET revision=?,projection=? WHERE id=?`, revision, []byte(projection), jobID); err != nil {
