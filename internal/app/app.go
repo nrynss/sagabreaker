@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nrynss/keel/wire"
+	"github.com/nrynss/sagabreaker/internal/httpapi"
 	"github.com/nrynss/sagabreaker/internal/store"
 )
 
@@ -62,6 +63,7 @@ func New(s Settings) (*Service, error) {
 		provider = "configured"
 	}
 	mux := http.NewServeMux()
+	httpapi.Register(mux, storage)
 	svc := &Service{storage: storage, server: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}}
 	health := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

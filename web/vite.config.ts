@@ -19,6 +19,7 @@ function loadBook(id: string) {
 }
 
 export default defineConfig({
+  server: { proxy: { '/works': process.env.SAGABREAKER_PROXY ?? 'http://127.0.0.1:8080' } },
   plugins: [
     svelte(),
     {

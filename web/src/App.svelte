@@ -19,6 +19,8 @@
     X,
   } from '@lucide/svelte'
   import Atlas from './lib/Atlas.svelte'
+  import OpenBook from './lib/ingest/OpenBook.svelte'
+  import { find, readChapter, type Match, type Work, type Segments } from './lib/ingest/client'
   import Ferry from './lib/Ferry.svelte'
   import {
     books,
@@ -44,7 +46,33 @@
   let center: HTMLElement
   const mode = fixtureState(new URLSearchParams(location.search).get('state'))
   let selection = $state({ work: 0, chapter: 0, character: -1, thread: -1 })
-  let book = $derived(books[selection.work])
+  let imported = $state<Work>()
+  let remote = $derived(selection.work === books.length ? imported : undefined)
+  let book = $derived(remote ?? books[selection.work])
+  let parts = $state<Segments>()
+  let range = $state<Match['range']>()
+  let sourceError = $state('')
+  let search: AbortController | undefined
+  let searching = $state(false)
+  $effect(() => {
+    const work = remote
+    if (!work) return
+    const controller = new AbortController()
+    parts = undefined
+    sourceError = ''
+    readChapter(work, selection.chapter, controller.signal, range)
+      .then(async (data) => {
+        if (controller.signal.aborted) return
+        parts = data
+        await tick()
+        if (!controller.signal.aborted && passage.open)
+          passage.querySelector('.highlight')?.scrollIntoView({ block: 'center' })
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) sourceError = e.message
+      })
+    return () => controller.abort()
+  })
   let chapter = $derived(selection.chapter)
   let section = $derived(book.chapters[chapter])
   let analysis = $derived(selection.work === 0 ? mode : 'empty')
@@ -64,11 +92,15 @@
     if (index < 0 || index >= book.chapters.length) return
     selection.chapter = index
     highlight = -1
+    range = undefined
     if (!passage.open) showAtlas()
     passage.scrollTop = 0
     center.scrollTop = 0
   }
   function switchWork(index: number) {
+    search?.abort()
+    searching = false
+    parts = undefined
     selection = { work: index, chapter: 0, character: -1, thread: -1 }
     messages = []
     draft = ''
@@ -82,21 +114,36 @@
     event.preventDefault()
     activateTab(next)
   }
-  let messages = $state<{ question: string; match: ReturnType<typeof findPassage> | undefined }[]>([])
+  let messages = $state<{ question: string; match?: Match; error?: string }[]>([])
   let draft = $state('')
-  let prompts = $derived(Object.keys(examples[book.id]))
+  let prompts = $derived(Object.keys(examples[book.id] ?? {}))
   async function ask(value: string) {
     const question = value.trim()
-    if (!question) return
-    messages.push({ question, match: findPassage(book, chapter, question) })
+    if (!question || searching) return
+    if (remote) {
+      const controller = new AbortController()
+      search = controller
+      searching = true
+      try {
+        const match = await find(remote, question, controller.signal)
+        if (controller.signal.aborted) return
+        messages.push({ question, match })
+      } catch (e) {
+        if (controller.signal.aborted) return
+        messages.push({ question, error: e instanceof Error ? e.message : 'Search unavailable.' })
+      } finally {
+        if (!controller.signal.aborted) searching = false
+      }
+    } else messages.push({ question, match: findPassage(books[selection.work], chapter, question) })
     draft = ''
     await tick()
     history.scrollTop = history.scrollHeight
     input.focus()
   }
-  async function read(index: number, quote?: string) {
+  async function read(index: number, match?: Match) {
     choose(index)
-    if (quote) highlight = section.text.split('\n\n').indexOf(quote)
+    if (match?.range) range = match.range
+    else if (match && 'text' in section) highlight = section.text.split('\n\n').indexOf(match.paragraph)
     await tick()
     passage.showModal()
     passage.querySelector('.highlight')?.scrollIntoView({ block: 'center' })
@@ -109,7 +156,7 @@
       id: key,
       description,
       handler: (event) => {
-        if (help.open || passage.open) return
+        if (document.querySelector('dialog[open]')) return
         event.preventDefault()
         action()
       },
@@ -132,6 +179,7 @@
     const dispatcher = new ShortcutDispatcher(shortcuts)
     dispatcher.start(window)
     return () => {
+      search?.abort()
       dispatcher.stop()
       detach()
       media.removeEventListener('change', resize)
@@ -160,10 +208,17 @@
       onchange={(e) => switchWork(Number(e.currentTarget.value))}
     >
       {#each books as option, i}<option value={i}>{option.title}</option>{/each}
+      {#if imported}<option value={books.length}>{imported.title}</option>{/if}
     </select>
     <ChevronDown size={15} />
   </label>
   <div class="tools">
+    <OpenBook
+      onopen={(work) => {
+        imported = work
+        switchWork(books.length)
+      }}
+    />
     <button
       class="icon shortcuts"
       aria-label="Keyboard shortcuts"
@@ -264,7 +319,16 @@
         <h1>Story atlas</h1>
         <span class="count">{book.chapters.length} chapters</span>
       </div>
-      {#if states[analysis]}<p class="status" role="status">{states[analysis]}</p>{/if}
+      {#if remote}
+        <p class="status" role="status">
+          {remote.through ? 'Reading through chapter ' + remote.through : 'Whole book'} · {remote.chapters.some(
+            (ch) => ch.uncertain,
+          )
+            ? 'Uncertain chapter boundaries. Unnumbered sections are shown in full.'
+            : 'Ready to read'}
+          <br />Book ID <code>{remote.id}</code>
+        </p>
+      {:else if states[analysis]}<p class="status" role="status">{states[analysis]}</p>{/if}
       {#if mapped}
         <Atlas
           {chapter}
@@ -281,12 +345,24 @@
         <div class="page">
           <div class="description">
             <h2>{section.title}</h2>
-            <p>
-              {available
-                ? summaries[chapter]
-                : section.text.split('\n\n')[0].slice(0, 250) +
-                  (section.text.split('\n\n')[0].length > 250 ? '…' : '')}
-            </p>
+            {#if remote}
+              {#if sourceError}<p role="alert">{sourceError}</p>
+              {:else if parts}
+                {@const preview =
+                  (parts.before + parts.highlight + parts.after)
+                    .trim()
+                    .split(/\n\s*\n/)
+                    .find((p) => p !== section.title) ?? parts.before}
+                <p>{preview.slice(0, 250)}{preview.length > 250 ? '…' : ''}</p>
+              {:else}<p role="status">Opening chapter…</p>{/if}
+            {:else if 'text' in section}
+              <p>
+                {available
+                  ? summaries[chapter]
+                  : section.text.split('\n\n')[0].slice(0, 250) +
+                    (section.text.split('\n\n')[0].length > 250 ? '…' : '')}
+              </p>
+            {/if}
             <button class="read" onclick={() => read(chapter)}>
               <BookOpen size={16} />Read chapter
             </button>
@@ -328,7 +404,11 @@
         <div class="welcome">
           <Orbit size={35} strokeWidth={1.35} />
           <h3>Explore the story</h3>
-          <p>Find a passage about a character, place or moment in the book.</p>
+          <p>
+            {remote
+              ? 'Search for an exact phrase in the visible text.'
+              : 'Find a passage about a character, place or moment in the book.'}
+          </p>
           {#each prompts as prompt}
             <button class="prompt" onclick={() => ask(prompt)}>
               {prompt}<ArrowUpRight size={16} />
@@ -341,11 +421,11 @@
         {#if message.match}
           {@const match = message.match}
           <blockquote>{match.paragraph}</blockquote>
-          <button class="cite" onclick={() => read(match.index, match.paragraph)}>
+          <button class="cite" onclick={() => read(match.index, match)}>
             Chapter {match.index + 1}<ArrowUpRight size={15} />
           </button>
         {:else}
-          <p>No matching passage found. Try a name or phrase from the text.</p>
+          <p>{message.error ?? 'No matching passage found. Try a name or phrase from the text.'}</p>
         {/if}
       {/each}
     </div>
@@ -357,13 +437,23 @@
     >
       <input
         aria-label="Ask a question"
-        placeholder="Ask a question…"
+        placeholder={remote ? 'Find an exact phrase…' : 'Ask a question…'}
+        readonly={searching}
         bind:this={input}
         bind:value={draft}
       />
-      <button aria-label="Send question" disabled={!draft.trim()}><ArrowUp size={19} /></button>
+      <button aria-label="Send question" disabled={searching || !draft.trim()}>
+        <ArrowUp size={19} />
+      </button>
     </form>
-    <small>Whole book · Offline passage search</small>
+    <small>
+      {searching
+        ? 'Searching…'
+        : remote
+          ? (remote.through ? 'Through chapter ' + remote.through : 'Whole book') +
+            ' · Local passage search'
+          : 'Whole book · Offline passage search'}
+    </small>
   </div>
 </div>
 <dialog bind:this={help} aria-label="Keyboard shortcuts">
@@ -382,8 +472,16 @@
       <X size={20} />
     </button>
   </div>
-  <h2>{section.title}</h2>
-  {#each section.text.split('\n\n') as paragraph, i}
-    <p class:highlight={highlight === i}>{paragraph}</p>
-  {/each}
+  {#if !remote || remote.chapters[chapter].uncertain}<h2>{section.title}</h2>{/if}
+  {#if remote}
+    {#if sourceError}<p role="alert">{sourceError}</p>
+    {:else if parts}
+      <!-- prettier-ignore -->
+      <p class="source" class:headed={!remote.chapters[chapter].uncertain}>{parts.before}{#if parts.highlight}<mark class="highlight">{parts.highlight}</mark>{/if}{parts.after}</p>
+    {:else}<p role="status">Opening chapter…</p>{/if}
+  {:else if 'text' in section}
+    {#each section.text.split('\n\n') as paragraph, i}
+      <p class:highlight={highlight === i}>{paragraph}</p>
+    {/each}
+  {/if}
 </dialog>
