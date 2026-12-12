@@ -1,0 +1,129 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestProbes(t *testing.T) {
+	for _, tc := range []struct{ key, fixture, want string }{
+		{"", "", "disabled"}, {"fake-secret", "", "configured"}, {"fake-secret", "true", "fixture"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "new")
+			env := map[string]string{"SAGABREAKER_DATA_DIR": dir, "SUBQ_API_KEY": tc.key, "SAGABREAKER_FIXTURE": tc.fixture}
+			s, err := LoadSettings(func(k string) string { return env[k] })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Fixture && s.apiKey != "" {
+				t.Fatal("fixture retained credential")
+			}
+			svc, err := New(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+				t.Fatal("missing data directory")
+			}
+			for _, path := range []string{"/healthz", "/readyz"} {
+				w := httptest.NewRecorder()
+				svc.server.Handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+				if w.Code != 200 || strings.Contains(w.Body.String()+fmt.Sprint(w.Header()), "fake-secret") || !strings.Contains(w.Body.String(), `"provider":"`+tc.want+`"`) {
+					t.Fatalf("%s: unexpected probe response", path)
+				}
+			}
+		})
+	}
+}
+
+func TestInvalidSettings(t *testing.T) {
+	_, err := LoadSettings(func(string) string { return "fake-secret" })
+	if err == nil || strings.Contains(err.Error(), "fake-secret") {
+		t.Fatal("expected redacted configuration error")
+	}
+	for _, dir := range []string{" ", "app_test.go"} {
+		if _, err := New(Settings{DataDir: dir}); err == nil {
+			t.Error("accepted invalid directory")
+		}
+	}
+}
+
+func TestShutdown(t *testing.T) {
+	svc, err := New(Settings{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	draining := make(chan struct{})
+	svc.server.RegisterOnShutdown(func() { close(draining) })
+	started := make(chan struct{})
+	release := make(chan struct{})
+	probes := svc.server.Handler
+	svc.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		probes.ServeHTTP(w, r)
+	})
+	done := make(chan error, 1)
+	go func() { done <- svc.Serve(ctx, ln) }()
+	result := make(chan error, 1)
+	go func() {
+		client := http.Client{Timeout: 4 * time.Second}
+		resp, err := client.Get("http://" + ln.Addr().String() + "/healthz")
+		if err == nil {
+			defer resp.Body.Close()
+			_, err = io.ReadAll(resp.Body)
+			if resp.StatusCode != 200 {
+				t.Errorf("health returned %d", resp.StatusCode)
+			}
+		}
+		result <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request never started")
+	}
+	cancel()
+	select {
+	case <-draining:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown never started")
+	}
+	w := httptest.NewRecorder()
+	probes.ServeHTTP(w, httptest.NewRequest("GET", "/readyz", nil))
+	if w.Code != 503 {
+		t.Errorf("readiness during shutdown = %d", w.Code)
+	}
+	select {
+	case <-done:
+		t.Fatal("server exited before request completed")
+	default:
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
