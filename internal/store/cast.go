@@ -546,6 +546,52 @@ func (s *Store) UpsertCast(ctx context.Context, owner, analysisID string, throug
 				analysisID, DetailStageName, through); err != nil {
 				return StoredCast{}, err
 			}
+			// Scenes-layer invalidation (T4.4): scenes and
+			// relationship changes reference cast characters only,
+			// so they are invalidated exactly when the character
+			// ID set changes (a beat/thread-only change leaves them
+			// intact). Deleting the scenes cascades their
+			// participants; relationships go first (no FK), then
+			// the committed scenes-stage projections are
+			// superseded in the same transaction so strict
+			// revalidation against the new cast cannot resurrect
+			// rows referencing vanished characters.
+			prevChars := make(map[string]bool)
+			for k := range prev {
+				if strings.HasPrefix(k, "character:") {
+					prevChars[strings.TrimPrefix(k, "character:")] = true
+				}
+			}
+			nextChars := make(map[string]bool, len(rec.Characters))
+			for _, c := range rec.Characters {
+				nextChars[c.StableID] = true
+			}
+			charSame := len(prevChars) == len(nextChars)
+			if charSame {
+				for id := range prevChars {
+					if !nextChars[id] {
+						charSame = false
+						break
+					}
+				}
+			}
+			if !charSame {
+				for _, q := range []string{
+					`DELETE FROM relationship_changes WHERE analysis_id=? AND through_chapter=?`,
+					`DELETE FROM scenes WHERE analysis_id=? AND through_chapter=?`,
+				} {
+					if _, err := tx.ExecContext(ctx, q, analysisID, through); err != nil {
+						return StoredCast{}, err
+					}
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE analysis_jobs
+					SET revision=NULL, projection=NULL, validated_projection=NULL,
+					status='pending', error='', keel_job_id=''
+					WHERE analysis_id=? AND stage=? AND through_chapter=?`,
+					analysisID, ScenesStageName, through); err != nil {
+					return StoredCast{}, err
+				}
+			}
 		}
 	}
 
