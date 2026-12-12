@@ -55,7 +55,7 @@ func Paste(source string) (*Document, error) {
 	if !utf8.ValidString(source) {
 		return nil, ErrUTF8
 	}
-	body, err := storyRange(source)
+	body, title, err := storyRange(source)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ func Paste(source string) (*Document, error) {
 		return nil, ErrEmpty
 	}
 	d := &Document{EditionHash: fmt.Sprintf("%x", sha256.Sum256([]byte(source))), Body: body, source: source}
-	d.segment()
+	d.segment(title)
 	return d, nil
 }
 
@@ -96,9 +96,10 @@ func lines(source string, r Range) iter.Seq[line] {
 	}
 }
 
-var marker = regexp.MustCompile(`(?i)^\*{3}\s*(START|END) OF (?:THE|THIS) PROJECT GUTENBERG (?:EBOOK|ETEXT)\b.*\*{3}$`)
+var marker = regexp.MustCompile(`(?i)^\*{3}\s*(START|END) OF (?:THE|THIS) PROJECT GUTENBERG (?:EBOOK|ETEXT)\b(.*?)\*{3}$`)
 
-func storyRange(source string) (Range, error) {
+func storyRange(source string) (Range, string, error) {
+	var title string
 	body := Range{len(source) - len(strings.TrimPrefix(source, "\ufeff")), len(source)}
 	opened, closed := false, false
 	for line := range lines(source, body) {
@@ -108,20 +109,21 @@ func storyRange(source string) (Range, error) {
 		}
 		if strings.EqualFold(m[1], "start") {
 			if opened {
-				return Range{}, ErrMarkers
+				return Range{}, "", ErrMarkers
 			}
 			body.Start = line.next
+			title = strings.TrimSpace(m[2])
 			opened = true
 		} else {
 			if !opened || closed {
-				return Range{}, ErrMarkers
+				return Range{}, "", ErrMarkers
 			}
 			body.End = line.start
 			closed = true
 		}
 	}
 	if opened != closed {
-		return Range{}, ErrMarkers
+		return Range{}, "", ErrMarkers
 	}
-	return body, nil
+	return body, title, nil
 }

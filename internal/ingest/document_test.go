@@ -197,3 +197,39 @@ func TestPersistedIndexPermissions(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestContentsPreservesNarrative(t *testing.T) {
+	const toc = "Contents\nChapter I\nChapter II\n"
+	const chapters = "Chapter I\nHere\nChapter II\nThere"
+	for _, preface := range []string{"Prologue\nMina ran away.\n", "An unexpected beginning.\r\n", ""} {
+		src := toc + preface + chapters
+		d, err := ingest.Paste(src)
+		check(t, err)
+		got, err := d.Excerpt(d.Body)
+		check(t, err)
+		if got != preface+chapters || len(d.Chapters) != 2 || d.Chapters[0].Start != len(toc+preface) {
+			t.Fatalf("got body %q and chapters %v", got, d.Chapters)
+		}
+	}
+}
+
+func TestMultiSegmentRune(t *testing.T) {
+	for _, prefix := range []string{"", "A "} {
+		text, err := ingest.Normalize(prefix + "\u0f43")
+		check(t, err)
+		if text.Value != prefix+"\u0f42\u0fb7" {
+			t.Fatal(text.Value)
+		}
+		start := len(prefix)
+		got, err := text.Original(ingest.Range{Start: start, End: start + 6})
+		check(t, err)
+		if got.Start != start || got.End != start+3 {
+			t.Fatal(got)
+		}
+		for _, part := range []ingest.Range{{Start: start, End: start + 3}, {Start: start + 3, End: start + 6}} {
+			if _, err := text.Original(part); !errors.Is(err, ingest.ErrRange) {
+				t.Fatalf("accepted partial rune %v", part)
+			}
+		}
+	}
+}

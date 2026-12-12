@@ -16,22 +16,30 @@ type headingLine struct {
 	key     string
 }
 
-func (d *Document) headings() []headingLine {
+func (d *Document) headings(bookTitle string) []headingLine {
 	var result []headingLine
-	contents := false
+	first, contents := true, false
+	prefixTitle := bookTitle
 	listEnd := 0
 	for l := range lines(d.source, d.Body) {
 		title := strings.TrimSpace(l.text)
 		if title == "" {
 			continue
 		}
-		if len(result) == 0 && (strings.EqualFold(title, "CONTENTS") || strings.EqualFold(title, "TABLE OF CONTENTS")) {
-			contents = true
-			continue
+		if first {
+			if strings.EqualFold(title, prefixTitle) {
+				prefixTitle = ""
+				continue
+			}
+			first = false
+			if strings.EqualFold(title, "CONTENTS") || strings.EqualFold(title, "TABLE OF CONTENTS") {
+				contents = true
+				continue
+			}
 		}
 		m := heading.FindStringSubmatch(title)
 		if m == nil {
-			if contents && len(result) > 0 {
+			if contents {
 				listEnd = len(result)
 				contents = false
 			}
@@ -43,6 +51,9 @@ func (d *Document) headings() []headingLine {
 	// chapter titles. Remove it only when the entire sequence repeats in order.
 	// The first narrative heading may directly follow the last list entry.
 	// Do not skip a partial repeat or any list containing intervening prose.
+	if contents {
+		listEnd = len(result)
+	}
 	halfway := len(result) / 2
 	if halfway >= 2 && len(result)%2 == 0 && listEnd >= halfway {
 		for i := 0; i < halfway; i++ {
@@ -50,14 +61,28 @@ func (d *Document) headings() []headingLine {
 				return result
 			}
 		}
+		// Retain any prologue or other narrative between the list and
+		// first heading. Only a repeated publisher title is known metadata.
+		gap := Range{result[halfway-1].start, result[halfway].start}
 		result = result[halfway:]
 		d.Body.Start = result[0].start
+		for l := range lines(d.source, gap) {
+			if l.start == gap.Start || strings.TrimSpace(l.text) == "" {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(l.text), bookTitle) {
+				bookTitle = ""
+				continue
+			}
+			d.Body.Start = l.start
+			break
+		}
 	}
 	return result
 }
 
-func (d *Document) segment() {
-	headings := d.headings()
+func (d *Document) segment(bookTitle string) {
+	headings := d.headings(bookTitle)
 	var chapters []headingLine
 	for _, h := range headings {
 		if !h.chapter {

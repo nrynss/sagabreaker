@@ -53,6 +53,11 @@ func normalize(raw string, base int) Text {
 	for !iter.Done() {
 		start := iter.Pos()
 		segment := string(iter.Next())
+		// One source rune can emit multiple NFC segments (e.g. U+0F43).
+		// Only mark a cut once the iterator has consumed source bytes.
+		for iter.Pos() == start {
+			segment += string(iter.Next())
+		}
 		first, width := utf8.DecodeRuneInString(segment)
 		if width == len(segment) && unicode.IsSpace(first) {
 			// Delay one separator until the next non-blank segment. Trailing and
