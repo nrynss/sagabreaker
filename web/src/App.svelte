@@ -20,6 +20,9 @@
   } from '@lucide/svelte'
   import Atlas from './lib/Atlas.svelte'
   import { storylineMatchForTarget } from './lib/atlas/storyline/api'
+  import { createExplorerStore, scopeKeyFor } from './lib/atlas/explorer/store.svelte'
+  import { overviewCastCharacters, resolveMentionsLocal } from './lib/atlas/explorer/api'
+  import { fixtureExplorerData, fixtureExplorerThreads } from './lib/atlas/explorer/fixtures'
   import OpenBook from './lib/ingest/OpenBook.svelte'
   import Questions from './lib/reader/Questions.svelte'
   import { readChapter, type Match, type Work, type Segments } from './lib/ingest/client'
@@ -79,6 +82,48 @@
   let analysis = $derived(selection.work === 0 ? mode : 'empty')
   let mapped = $derived(analysis === 'ready' || analysis === 'partial')
   let available = $derived(mapped && (analysis === 'ready' || chapter < 2))
+  // One shared explorer selection above the mobile tabs (T5.2):
+  // switching tabs must not lose it, switching scope must clear it.
+  const explorer = createExplorerStore()
+  let explorerScopeKey = $derived(
+    remote
+      ? scopeKeyFor(['remote', remote.id, remote.session, remote.revision, remote.through])
+      : scopeKeyFor(['fixture', selection.work, analysis]),
+  )
+  // Demo wiring (fixture-scoped): answer mentions in Questions resolve
+  // against the current fixture cast at this scope via the local
+  // mirror, so resolved names are selectable in the shipped demo.
+  // Limitation: that resolver applies the bell-book fixture cast to any imported work, so it is only correct for that book.
+  // Real detail/relations wiring requires analysis provisioning,
+  // which is not an HTTP operation yet (docs/atlas-api.md) — a future
+  // host with an analysis_id wires onRequestDetail/fetchRelations
+  // explicitly instead of these fixtures.
+  const fixtureCast = {
+    whole: overviewCastCharacters(fixtureExplorerData('whole')),
+    restricted: overviewCastCharacters(fixtureExplorerData('restricted')),
+  }
+  let mentionCast = $derived(remote?.through ? fixtureCast.restricted : fixtureCast.whole)
+  // Legacy focus paragraph thread derives from the explorer store
+  // (sole truth): map store thread id → title → fixture thread entry.
+  let explorerThreadEntry = $derived.by(() => {
+    const title = fixtureExplorerThreads.find((t) => t.id === explorer.effectiveThreadId)?.title
+    return title ? threads.find((r) => r.name === title) : undefined
+  })
+  function resolveAnswerMentions(text: string) {
+    return resolveMentionsLocal(text, mentionCast)
+  }
+  // Sidebar (legacy fixture cast) selection also drives the shared
+  // explorer when the name resolves to a fixture cast id.
+  function syncSidebarCharacter(name: string, selected: boolean) {
+    const found = fixtureCast.whole.find(
+      (c) => c.name === name || c.aliases?.some((a) => (typeof a === 'string' ? a : a.name) === name),
+    )
+    if (!selected) {
+      explorer.selectCharacter(null)
+      return
+    }
+    if (found) explorer.selectCharacter(found.id, found.name)
+  }
 
   let highlight = $state(-1)
 
@@ -302,7 +347,9 @@
           class="item person"
           aria-pressed={selection.character === i}
           onclick={() => {
-            selection.character = selection.character === i ? -1 : i
+            const next = selection.character === i ? -1 : i
+            selection.character = next
+            syncSidebarCharacter(person.name, next >= 0)
             showAtlas()
           }}
         >
@@ -336,10 +383,10 @@
       {#if mapped}
         <Atlas
           {chapter}
-          thread={selection.thread}
+          {explorer}
+          scopeKey={explorerScopeKey}
           partial={analysis === 'partial'}
           select={choose}
-          focusThread={(i) => (selection.thread = selection.thread === i ? -1 : i)}
           openSource={(target) => {
             const match = storylineMatchForTarget(target, book.chapters.length)
             if (match) void read(match.index, match)
@@ -380,7 +427,7 @@
           {#if selection.work === 0}<div class="art"><Ferry /></div>{/if}
         </div>
         {#if available}
-          {#each [cast[selection.character], threads[selection.thread]] as focus}
+          {#each [cast[selection.character], explorerThreadEntry] as focus}
             {#if focus}
               <p class="focus">
                 <strong>{focus.name}</strong>
@@ -388,8 +435,11 @@
                 <button
                   aria-label={'Clear ' + focus.name}
                   onclick={() => {
-                    if ('color' in focus) selection.thread = -1
-                    else selection.character = -1
+                    if ('color' in focus) explorer.selectThread(null)
+                    else {
+                      selection.character = -1
+                      explorer.selectCharacter(null)
+                    }
                   }}
                 >
                   <X size={15} />
@@ -410,8 +460,16 @@
   >
     <h2><MessageCircle size={20} />Ask the book</h2>
     {#if remote}
+      <!-- Keyed by scope revision: a limit change remounts Questions, so no previous-scope answer or suggestions can render. -->
       {#key remote.session + ':' + remote.revision}
-        <Questions bind:this={questions} work={remote} {chapter} {read} />
+        <Questions
+          bind:this={questions}
+          work={remote}
+          {chapter}
+          {read}
+          {explorer}
+          resolveMentions={resolveAnswerMentions}
+        />
       {/key}
     {:else}
       <div class="history" bind:this={history} aria-live="polite">

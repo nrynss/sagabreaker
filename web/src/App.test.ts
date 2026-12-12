@@ -106,6 +106,111 @@ it('retains selections and the question draft through mobile tabs', async () => 
   expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('token')
 })
 
+it('syncs legacy sidebar and legend selection into the shared explorer', async () => {
+  const user = userEvent.setup()
+  render(App)
+  await screen.findByRole('option', { name: /Mina/ })
+  await user.click(screen.getByRole('button', { name: /^MMina$/ }))
+  expect(screen.getAllByText(/Mina selected/).length).toBeGreaterThan(0)
+  await user.click(screen.getByRole('button', { name: 'The brass token' }))
+  expect(screen.getByText('Thread: The brass token')).toBeTruthy()
+})
+
+it('legend thread selection wins over a selected beat from another thread', async () => {
+  const user = userEvent.setup()
+  render(App)
+  const beat = await screen.findByRole('option', { name: /A token changes hands/ })
+  await user.click(beat)
+  expect(screen.getByText('Thread: The brass token')).toBeTruthy()
+
+  await user.click(screen.getByRole('button', { name: 'The ledger' }))
+  expect(screen.getByText('Thread: The ledger')).toBeTruthy()
+  expect(screen.queryByText('Thread: The brass token')).toBeNull()
+  expect(document.body.textContent).not.toContain('A token changes hands · Chapter')
+
+  await user.click(screen.getByRole('button', { name: 'The brass token' }))
+  expect(screen.getByText('Thread: The brass token')).toBeTruthy()
+  expect(screen.queryByText('Thread: The ledger')).toBeNull()
+})
+
+it('legend pressed state follows the explorer beat thread; toggle-off clears the beat', async () => {
+  const user = userEvent.setup()
+  render(App)
+  const tokenLegend = () => screen.getByRole('button', { name: 'The brass token' })
+  const ledgerLegend = () => screen.getByRole('button', { name: 'The ledger' })
+
+  // Select Mina, then the token beat that belongs to her.
+  await user.click(await screen.findByRole('option', { name: /Mina/ }))
+  await user.click(screen.getByRole('option', { name: /A token changes hands/ }))
+  expect(screen.getByText('Thread: The brass token')).toBeTruthy()
+  // Legend follows the store in the beat→legend direction.
+  expect(tokenLegend().getAttribute('aria-pressed')).toBe('true')
+  expect(ledgerLegend().getAttribute('aria-pressed')).toBe('false')
+
+  // Toggle the pressed legend off: beat and thread clear together,
+  // announcement matches, character selection remains.
+  await user.click(tokenLegend())
+  expect(tokenLegend().getAttribute('aria-pressed')).toBe('false')
+  expect(screen.queryByText('Thread: The brass token')).toBeNull()
+  expect(document.body.textContent).not.toContain('A token changes hands · Chapter')
+  expect(screen.getAllByText(/Selection cleared/).length).toBeGreaterThan(0)
+  const mina = await screen.findByRole('option', { name: /Mina/ })
+  expect(mina.getAttribute('aria-selected')).toBe('true')
+  expect(screen.getAllByText(/Mina selected/).length).toBeGreaterThan(0)
+
+  // Selecting the beat again re-presses the token legend.
+  await user.click(screen.getByRole('option', { name: /A token changes hands/ }))
+  expect(tokenLegend().getAttribute('aria-pressed')).toBe('true')
+  expect(ledgerLegend().getAttribute('aria-pressed')).toBe('false')
+})
+
+it('focus paragraph follows explorer thread: toggle-off hides it, beat change moves it', async () => {
+  const user = userEvent.setup()
+  render(App)
+  const tokenLegend = () => screen.getByRole('button', { name: 'The brass token' })
+  const ledgerLegend = () => screen.getByRole('button', { name: 'The ledger' })
+
+  await user.click(await screen.findByRole('option', { name: /Mina/ }))
+  await user.click(screen.getByRole('option', { name: /A token changes hands/ }))
+  // Token beat → store thread → paragraph shows the token thread entry.
+  expect(screen.getByText(/stranger sets a brass token/)).toBeTruthy()
+  expect(tokenLegend().getAttribute('aria-pressed')).toBe('true')
+
+  // Toggle the token legend off: paragraph absent, legend unpressed.
+  await user.click(tokenLegend())
+  expect(tokenLegend().getAttribute('aria-pressed')).toBe('false')
+  expect(screen.queryByText(/stranger sets a brass token/)).toBeNull()
+
+  // Legend on again: paragraph present matching the token thread.
+  await user.click(tokenLegend())
+  expect(screen.getByText(/stranger sets a brass token/)).toBeTruthy()
+
+  // Storyline beat change moves the paragraph (and legend) to ledger.
+  await user.click(screen.getByRole('option', { name: /The ledger opens/ }))
+  expect(screen.getByText(/old record of crossings/)).toBeTruthy()
+  expect(screen.queryByText(/stranger sets a brass token/)).toBeNull()
+  expect(ledgerLegend().getAttribute('aria-pressed')).toBe('true')
+  expect(tokenLegend().getAttribute('aria-pressed')).toBe('false')
+})
+
+it('character focus-paragraph clear also clears the explorer selection', async () => {
+  const user = userEvent.setup()
+  render(App)
+  // Sidebar selection syncs both legacy state and the explorer store.
+  await user.click(await screen.findByRole('button', { name: /^MMina$/ }))
+  expect(await screen.findByRole('option', { name: /Mina/ })).toBeTruthy()
+  expect(screen.getByRole('option', { name: /Mina/ }).getAttribute('aria-selected')).toBe('true')
+  expect(screen.getByText(/Reopens the ferry office/)).toBeTruthy()
+
+  await user.click(screen.getByRole('button', { name: 'Clear Mina' }))
+
+  expect(screen.queryByText(/Reopens the ferry office/)).toBeNull()
+  expect(screen.getByRole('option', { name: /Mina/ }).getAttribute('aria-selected')).toBe('false')
+  expect(screen.getByRole('button', { name: 'Select Mina in the atlas' }).getAttribute('aria-pressed')).toBe('false')
+  expect(screen.queryByText(/Mina selected/)).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Mina' })).toBeNull()
+})
+
 it('returns focus to Atlas on chapter shortcuts and clears citation highlights on navigation', async () => {
   const media = window.matchMedia('(max-width: 900px)')
   vi.spyOn(window, 'matchMedia').mockImplementation((query) =>

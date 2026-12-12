@@ -2,24 +2,58 @@
   import { createAxis, unitsToPixels } from '@nrynss/chaaya/timeline'
   import { line, curveBumpX } from 'd3'
   import { threads } from './fixtures'
-  import Storyline from './atlas/storyline/Storyline.svelte'
+  import { fixtureExplorerThreads } from './atlas/explorer/fixtures'
+  import Explorer from './atlas/explorer/Explorer.svelte'
   import type { StorylineSourceTarget } from './atlas/storyline/api'
+  import type { ExplorerStore } from './atlas/explorer/store.svelte'
+  import { createExplorerStore } from './atlas/explorer/store.svelte'
 
   let {
     chapter,
-    thread,
     partial,
     select,
-    focusThread,
     openSource,
+    explorer,
+    scopeKey = 'fixture-atlas',
   }: {
     chapter: number
-    thread: number
+    // Legacy props retained harmlessly for existing callers: the
+    // explorer store is the sole truth for legend/panel thread
+    // state, so these are accepted and ignored.
+    thread?: number
+    focusThread?: (index: number) => void
     partial: boolean
     select: (index: number) => void
-    focusThread: (index: number) => void
     openSource?: (target: StorylineSourceTarget) => void
+    // Shared T5.2 explorer store (owned by App above the tabs).
+    // A caller that does not supply one gets a local instance.
+    explorer?: ExplorerStore
+    scopeKey?: string
   } = $props()
+
+  const localExplorer = createExplorerStore('')
+  const sharedExplorer = $derived(explorer ?? localExplorer)
+
+  // Legend/chart pressed state derives from the shared explorer
+  // store (explicit thread, else the selected beat's thread), so
+  // it follows beat selection in Storyline as well as legend clicks.
+  const explorerThreadIndex = $derived.by(() => {
+    const title = fixtureExplorerThreads.find((t) => t.id === sharedExplorer.effectiveThreadId)?.title
+    return title ? threads.findIndex((r) => r.name === title) : -1
+  })
+
+  // Legacy legend thread focus also drives the shared explorer
+  // thread when the fixture thread title resolves; otherwise the
+  // store thread is left untouched.
+  function focusLegendThread(i: number) {
+    const wasPressed = explorerThreadIndex === i
+    if (wasPressed) {
+      sharedExplorer.selectThread(null)
+      return
+    }
+    const resolved = fixtureExplorerThreads.find((t) => t.title === threads[i]?.name)
+    if (resolved) sharedExplorer.selectThread(resolved.id, resolved.title)
+  }
   const axis = createAxis(150, -0.5)
   const x = (i: number) => unitsToPixels(i, axis)
   const y = (rank: number) => 32 + rank * 54
@@ -32,7 +66,7 @@
 <div class="chart">
   <svg aria-hidden="true" viewBox="0 0 600 176" preserveAspectRatio="none">
     {#each threads as route, i}
-      <g style:color={route.color} opacity={thread < 0 || thread === i ? 1 : 0.18}>
+      <g style:color={route.color} opacity={explorerThreadIndex < 0 || explorerThreadIndex === i ? 1 : 0.18}>
         <path
           d={path(route.ranks.slice(0, partial ? 2 : 4))}
           stroke="var(--ground)"
@@ -61,7 +95,7 @@
           <i
             style:top={`calc(32px + (100% - 32px) * ${y(route.ranks[i]) / 176})`}
             style:color={route.color}
-            class:muted={thread >= 0 && thread !== j}
+            class:muted={explorerThreadIndex >= 0 && explorerThreadIndex !== j}
           ></i>
         {/each}
       {/if}
@@ -70,14 +104,23 @@
 </div>
 <div class="legend">
   {#each threads as route, i}
-    <button aria-pressed={i === thread} onclick={() => focusThread(i)}>
+    <button aria-pressed={i === explorerThreadIndex} onclick={() => focusLegendThread(i)}>
       <b style:background={route.color}></b>{route.name}
     </button>
   {/each}
 </div>
-<Storyline
+<!--
+  Fixture-scoped demo: real detail/relations wiring needs an
+  analysis_id, and analysis provisioning is not an HTTP operation
+  yet (docs/atlas-api.md). A future host with an analysis wires
+  onRequestDetail via explorer/api requestChapterDetail and
+  relations transitions via fetchRelations — never automatically.
+-->
+<Explorer
+  explorer={sharedExplorer}
+  {scopeKey}
+  {chapter}
   {partial}
-  currentChapter={chapter + 1}
   onOpenSource={(target) => {
     if (target.chapter < 1) return
     if (openSource) openSource(target)

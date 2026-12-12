@@ -221,6 +221,17 @@ it('unwinds Esc in the same order from both lists: beat, expand, zoom, character
   expect(screen.getByRole('option', { name: /The crossing turns/ })).toBeTruthy()
 })
 
+it('clears pinned characters when scopeKey changes', async () => {
+  const user = userEvent.setup()
+  const view = render(Storyline, { data: fixtureStorylineData(), scopeKey: 'whole' })
+  const wren = await screen.findByRole('option', { name: /^Wren/ })
+  wren.focus()
+  await user.keyboard('p')
+  expect(wren.textContent).toContain('pinned')
+  await view.rerender({ scopeKey: 'restricted' })
+  await vi.waitFor(() => expect(screen.getByRole('option', { name: /^Wren/ }).textContent).not.toContain('pinned'))
+})
+
 it('shows committed-empty copy, and still-building copy without a stage entry', async () => {
   const committed = fixtureStorylineData()
   committed.scenes = []

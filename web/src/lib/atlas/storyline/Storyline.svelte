@@ -30,6 +30,10 @@
     currentChapter,
     partial,
     partialThroughChapter = 2,
+    selectedCharacterId: controlledCharacterId,
+    selectedBeatId: controlledBeatId,
+    onSelectionChange,
+    scopeKey,
   }: {
     source?: StorylineSource
     data?: StorylineData
@@ -39,6 +43,17 @@
     currentChapter?: number
     partial?: boolean
     partialThroughChapter?: number
+    // Optional controlled selection (T5.2 explorer store). When
+    // either prop is provided (including null), the explorer owns
+    // the selection and this component mirrors it; user selections
+    // here are reported back through onSelectionChange. Omitting
+    // both keeps the original uncontrolled behaviour.
+    selectedCharacterId?: string | null
+    selectedBeatId?: string | null
+    onSelectionChange?: (selection: { characterId: string | null; beatId: string | null }) => void
+    // Scope identity from the explorer: changing it clears local
+    // selection/expansion so no previous-scope label can linger.
+    scopeKey?: string
   } = $props()
 
   const VIEW_WIDTH = 720
@@ -65,6 +80,10 @@
   let primedPinned = false
   let controller: AbortController | undefined
 
+  function notifySelection() {
+    onSelectionChange?.({ characterId: selectedCharacterId, beatId: selectedBeatId })
+  }
+
   function applyData(loaded: StorylineData) {
     if (!primedPinned) {
       pinnedIds = [...initialPinned]
@@ -73,10 +92,12 @@
     storyData = loaded
     const visible = partial ? sliceStorylineData(loaded, partialThroughChapter) : loaded
     status = visible.scenes.length ? 'ready' : 'empty'
-    selectedCharacterId = null
-    focusedCharacterId = null
-    selectedBeatId = null
-    focusedBeatId = null
+    // Controlled mode: a remounted storyline (e.g. after a mobile
+    // tab switch) adopts the shared selection instead of clearing it.
+    selectedCharacterId = controlledCharacterId !== undefined ? controlledCharacterId : null
+    focusedCharacterId = controlledCharacterId ?? null
+    selectedBeatId = controlledBeatId !== undefined ? controlledBeatId : null
+    focusedBeatId = controlledBeatId ?? null
     expandedBeatIds = []
     const fit = fitAxis(Math.max(1, visible.scenes.length), PLOT_WIDTH)
     axis = fit
@@ -121,6 +142,52 @@
     return () => {
       generation += 1
       controller?.abort()
+    }
+  })
+
+  // Controlled-selection sync (T5.2). Runs before render so a new
+  // scope never flashes previous-scope selection, and an externally
+  // selected character (answer mention, relationship node) lands
+  // here without a duplicate source of truth. Uncontrolled usage
+  // (both props undefined, no scopeKey) is untouched.
+  let syncPrimed = false
+  let lastScopeKey: string | undefined
+  $effect.pre(() => {
+    const cc = controlledCharacterId
+    const cb = controlledBeatId
+    const sk = scopeKey
+    if (!syncPrimed) {
+      syncPrimed = true
+      lastScopeKey = sk
+      return
+    }
+    if (sk !== undefined && sk !== lastScopeKey) {
+      lastScopeKey = sk
+      selectedCharacterId = cc ?? null
+      focusedCharacterId = cc ?? null
+      selectedBeatId = cb ?? null
+      focusedBeatId = cb ?? null
+      expandedBeatIds = []
+      pinnedIds = []
+      return
+    }
+    if (cc !== undefined && cc !== selectedCharacterId) {
+      selectedCharacterId = cc
+      focusedCharacterId = cc
+      if (
+        cc &&
+        selectedBeatId &&
+        !allVisibleBeats.some(
+          (vb) => vb.beat.id === selectedBeatId && vb.beat.character_ids.includes(cc),
+        )
+      ) {
+        selectedBeatId = null
+        focusedBeatId = null
+      }
+    }
+    if (cb !== undefined && cb !== selectedBeatId) {
+      selectedBeatId = cb
+      focusedBeatId = cb
     }
   })
 
@@ -300,6 +367,7 @@
       selectedCharacterId = null
       focusedCharacterId = null
     }
+    notifySelection()
   }
 
   function onWheel(event: WheelEvent) {
@@ -319,11 +387,13 @@
     )
     if (selectedBeatId && !visibleForId.has(selectedBeatId)) selectedBeatId = null
     if (focusedBeatId && !visibleForId.has(focusedBeatId)) focusedBeatId = null
+    notifySelection()
   }
 
   function selectBeat(id: string) {
     selectedBeatId = id
     focusedBeatId = id
+    notifySelection()
   }
 
   function togglePin(id: string) {
