@@ -1,0 +1,213 @@
+package evidence_test
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/nrynss/sagabreaker/corpus"
+	"github.com/nrynss/sagabreaker/internal/evidence"
+	"github.com/nrynss/sagabreaker/internal/ingest"
+	"github.com/nrynss/sagabreaker/internal/store"
+)
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func resolve(t *testing.T, d *ingest.Document, limit int, c evidence.Candidate, want evidence.Status) *evidence.Passage {
+	t.Helper()
+	got, err := evidence.Resolve(d, limit, c)
+	check(t, err)
+	if got.Status != want || (got.Passage != nil) != (want == evidence.Exact) {
+		t.Fatalf("%+v: got %+v want %s", c, got, want)
+	}
+	if got.Passage == nil {
+		raw, err := json.Marshal(got)
+		check(t, err)
+		if string(raw) != `{"status":"`+string(want)+`"}` {
+			t.Fatal("unverified result leaked data")
+		}
+		return nil
+	}
+	p := got.Passage
+	if p.Chapter < 1 || p.Chapter > limit {
+		t.Fatal(p)
+	}
+	ch := d.Chapters[p.Chapter-1]
+	if p.Original.Start-len(p.Before) < ch.Start || p.Original.End+len(p.After) > ch.End {
+		t.Fatal("cross-chapter context")
+	}
+	original, err := d.Excerpt(p.Original)
+	check(t, err)
+	if p.Highlight != original {
+		t.Fatal("changed original")
+	}
+	text, err := d.Normalize(ch.Range)
+	check(t, err)
+	match, err := text.Original(p.Normalized)
+	check(t, err)
+	if match != p.Original {
+		t.Fatal("mismatched original coordinates")
+	}
+	normalized, err := ingest.Normalize(c.Quote)
+	check(t, err)
+	if normalized.Value != text.Value[p.Normalized.Start:p.Normalized.End] {
+		t.Fatal("incorrect normalized match")
+	}
+	return p
+}
+
+func TestFixtures(t *testing.T) {
+	books, err := corpus.Load(os.DirFS("../.."))
+	check(t, err)
+	d, err := ingest.Parse(books["the-bell-book"])
+	check(t, err)
+	notes, err := os.ReadFile("../../testdata/stories/the-bell-book.json")
+	check(t, err)
+	var annotations []struct {
+		Chapter, Start, End int
+		Quote               string
+	}
+	check(t, json.Unmarshal(notes, &annotations))
+	for _, n := range annotations {
+		p := resolve(t, d, 4, evidence.Candidate{Quote: n.Quote, Chapter: n.Chapter}, evidence.Exact)
+		if p.Original.Start != n.Start || p.Original.End != n.End {
+			t.Fatal(p)
+		}
+	}
+	const warning = `"Mind the step."`
+	resolve(t, d, 4, evidence.Candidate{Quote: warning}, evidence.Ambiguous)
+	resolve(t, d, 4, evidence.Candidate{Quote: warning, Chapter: 2}, evidence.Rejected)
+	resolve(t, d, 4, evidence.Candidate{Quote: "Mina counted eight passengers."}, evidence.Rejected)
+	resolve(t, d, 3, evidence.Candidate{Quote: "My name is Lúcia Vale."}, evidence.Rejected)
+	resolve(t, d, 1, evidence.Candidate{Quote: warning, Chapter: 3}, evidence.Rejected)
+	resolve(t, d, 1, evidence.Candidate{Quote: warning, After: "The girl reached"}, evidence.Rejected)
+	p := resolve(t, d, 1, evidence.Candidate{Quote: warning}, evidence.Exact)
+	if p.Chapter != 1 {
+		t.Fatal(p)
+	}
+	p = resolve(t, d, 4, evidence.Candidate{Quote: warning, Before: "torn pocket.", After: "The girl reached"}, evidence.Exact)
+	if p.Chapter != 3 {
+		t.Fatal(p)
+	}
+	holmes, err := ingest.Parse(books["a-study-in-scarlet"])
+	check(t, err)
+	p = resolve(t, holmes, 14, evidence.Candidate{Quote: "I'm a consulting detective"}, evidence.Exact)
+	if p.Chapter != 2 || p.Highlight != "I’m a consulting detective" {
+		t.Fatal(p)
+	}
+	resolve(t, holmes, 1, evidence.Candidate{Quote: "I'm a consulting detective"}, evidence.Rejected)
+}
+
+func TestBoundaries(t *testing.T) {
+	const original = "“Cafe\u0301”\r\n\twait…"
+	d, err := ingest.Paste("Chapter I\r\n" + strings.Repeat("あ", 130) + original + strings.Repeat("📚", 130) + "\nlast\nChapter II\nSENTINEL")
+	check(t, err)
+	p := resolve(t, d, 1, evidence.Candidate{Quote: `"Café" wait...`}, evidence.Exact)
+	if p.Highlight != original || p.Before != strings.Repeat("あ", 100) || p.After != strings.Repeat("📚", 100) {
+		t.Fatal(p)
+	}
+	p = resolve(t, d, 1, evidence.Candidate{Quote: "last"}, evidence.Exact)
+	if !utf8.ValidString(p.Before) || p.After != "\n" {
+		t.Fatal(p)
+	}
+	for _, c := range []evidence.Candidate{
+		{Quote: "\xff"}, {Quote: " "}, {Quote: "wait."}, {Quote: "last Chapter II"}, {Quote: "last", After: "Chapter II"}, {Quote: "SENTINEL"}, {Quote: "last", Chapter: -1}, {Quote: "last", Before: "\n"},
+	} {
+		resolve(t, d, 1, c, evidence.Rejected)
+	}
+	for _, limit := range []int{-1, 0, 3} {
+		if _, err := evidence.Resolve(d, limit, evidence.Candidate{Quote: "last"}); !errors.Is(err, ingest.ErrRange) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOverlappingAndAnchors(t *testing.T) {
+	d, err := ingest.Paste("ababa at noon. red fox sleeps. green fox sleeps. red fox runs. …go")
+	check(t, err)
+	resolve(t, d, 1, evidence.Candidate{Quote: "aba", Chapter: 1}, evidence.Ambiguous)
+	p := resolve(t, d, 1, evidence.Candidate{Quote: "aba", After: "at noon"}, evidence.Exact)
+	if p.Original.Start != 2 {
+		t.Fatal(p)
+	}
+	resolve(t, d, 1, evidence.Candidate{Quote: "fox", Before: "red"}, evidence.Ambiguous)
+	resolve(t, d, 1, evidence.Candidate{Quote: "fox", Before: "green", After: "runs."}, evidence.Rejected)
+	resolve(t, d, 1, evidence.Candidate{Quote: "fox", Before: "at noon."}, evidence.Rejected)
+	resolve(t, d, 1, evidence.Candidate{Quote: "go", Before: "."}, evidence.Rejected)
+	resolve(t, d, 1, evidence.Candidate{Quote: "fox", Before: "red", After: "runs."}, evidence.Exact)
+}
+
+func TestStoredEvidence(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	s, err := store.Open(ctx, dir)
+	check(t, err)
+	defer s.Close()
+	work, err := s.CreatePublicEdition(ctx, "publisher", "shared", []byte("Chapter I\none twice\nChapter II\ntwice secret"))
+	check(t, err)
+	a, err := s.CreateAnalysis(ctx, "reader", work.ID)
+	check(t, err)
+	b, err := s.CreateAnalysis(ctx, "reader", work.ID)
+	check(t, err)
+	for _, c := range []string{"one", "twice", "absent"} {
+		result, err := s.VerifyEvidence(ctx, "reader", a, 2, evidence.Candidate{Quote: c})
+		check(t, err)
+		if (result.Passage != nil) != (c == "one") {
+			t.Fatal(result)
+		}
+	}
+	exact, err := s.VerifyEvidence(ctx, "reader", a, 1, evidence.Candidate{Quote: "twice"})
+	check(t, err)
+	if exact.Passage == nil || exact.Passage.ID == "" {
+		t.Fatal(exact)
+	}
+	key := exact.Passage.ID
+	check(t, s.Close())
+	s, err = store.Open(ctx, dir)
+	check(t, err)
+	defer s.Close()
+	p, err := s.Evidence(ctx, "reader", a, 1, key)
+	check(t, err)
+	if p != *exact.Passage || strings.Contains(p.After, "secret") {
+		t.Fatal(p)
+	}
+	for _, tc := range []struct {
+		owner, analysis string
+		limit           int
+	}{
+		{"publisher", a, 1}, {"reader", b, 1}, {"reader", a, 2},
+	} {
+		if _, err := s.Evidence(ctx, tc.owner, tc.analysis, tc.limit, key); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.VerifyEvidence(ctx, "publisher", a, 1, evidence.Candidate{Quote: "one"}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal(err)
+	}
+	if _, err := s.EvidenceCounts(ctx, "publisher", a, 2); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		analysis string
+		limit    int
+		want     evidence.Counts
+	}{
+		{a, 2, evidence.Counts{Exact: 1, Ambiguous: 1, Rejected: 1}},
+		{a, 1, evidence.Counts{Exact: 1}},
+		{b, 1, evidence.Counts{}},
+	} {
+		got, err := s.EvidenceCounts(ctx, "reader", tc.analysis, tc.limit)
+		check(t, err)
+		if got != tc.want {
+			t.Fatalf("got %+v want %+v", got, tc.want)
+		}
+	}
+}
