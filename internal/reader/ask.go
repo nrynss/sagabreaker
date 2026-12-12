@@ -1,0 +1,250 @@
+package reader
+
+import (
+	"context"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/nrynss/sagabreaker/internal/analysis"
+	"github.com/nrynss/sagabreaker/internal/evidence"
+	"github.com/nrynss/sagabreaker/internal/savant"
+	"github.com/nrynss/sagabreaker/internal/store"
+	"github.com/nrynss/sagabreaker/prompts"
+)
+
+const Insufficient = "I couldn’t find enough evidence in the visible text to answer that."
+
+type Questions struct {
+	reader    *Reader
+	admission *analysis.Admission
+}
+
+func NewQuestions(r *Reader, a *analysis.Admission) *Questions {
+	return &Questions{reader: r, admission: a}
+}
+
+func (q *Questions) Create(ctx context.Context, owner, key string, in store.QuestionInput) (store.Question, bool, error) {
+	v, err := q.reader.Open(ctx, owner, in.SessionID)
+	if err != nil {
+		return store.Question{}, false, err
+	}
+	defer v.Close()
+	if _, err := selection(v, in); err != nil {
+		return store.Question{}, false, err
+	}
+	return q.reader.db.CreateQuestion(v.Context(), owner, key, in)
+}
+
+func selection(v *View, in store.QuestionInput) (string, error) {
+	if v.scope.WorkID != in.WorkID {
+		return "", store.ErrNotFound
+	}
+	if v.scope.Revision != in.ScopeRevision {
+		return "", store.ErrStaleScope
+	}
+	if in.Chapter < 0 || in.Chapter > v.Through() {
+		return "", store.ErrInvalid
+	}
+	if in.Selection == nil {
+		return "", nil
+	}
+	text, err := v.Excerpt(*in.Selection)
+	if err != nil || len(text) > 8192 {
+		return "", store.ErrInvalid
+	}
+	return text, nil
+}
+
+func (q *Questions) Get(ctx context.Context, owner, ref string) (store.Question, error) {
+	return q.reader.db.Question(ctx, owner, ref)
+}
+
+func askRequest(v *View, in store.QuestionInput) (savant.Request, error) {
+	selected, err := selection(v, in)
+	if err != nil {
+		return savant.Request{}, err
+	}
+	p, err := v.Prompt(nil)
+	if err != nil {
+		return savant.Request{}, err
+	}
+	// Keep recent complete exchanges after the stable edition/source prefix.
+	history := p.History[max(0, len(p.History)-16):]
+	task, err := json.Marshal(struct {
+		History             []store.Message
+		Chapter             int
+		Selection, Question string
+	}{history, in.Chapter, selected, in.Question})
+	if err != nil {
+		return savant.Request{}, err
+	}
+	return savant.Request{Instructions: prompts.Ask, Edition: v.scope.EditionHash, Source: p.Source, Task: string(task), CacheKey: v.scope.CacheKey(), MaxOutputTokens: 4096}, nil
+}
+
+// Run claims exactly one queued question. Use a service-owned context so a
+// disconnected HTTP reader cannot abort the generation. Do not retry a running
+// question after a restart until its charge has been reconciled.
+func (q *Questions) Run(ctx context.Context, owner, ref string, notify func(store.QuestionDelta)) (runErr error) {
+	record, err := q.Get(ctx, owner, ref)
+	if err != nil {
+		return err
+	}
+	if record.State != "queued" {
+		return store.ErrQuestionConflict
+	}
+	var raw []byte
+	advance := func(ctx context.Context, d store.QuestionDelta) error {
+		d.Revision = record.Revision + 1
+		if err := q.reader.db.AdvanceQuestion(ctx, owner, ref, d, raw); err != nil {
+			return err
+		}
+		raw = nil
+		record.Revision = d.Revision
+		if notify != nil {
+			notify(d)
+		}
+		return nil
+	}
+	if err := advance(ctx, store.QuestionDelta{Kind: "running"}); err != nil {
+		return err
+	}
+	defer func() {
+		if runErr != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := advance(cleanup, store.QuestionDelta{Kind: "failed"}); err != nil {
+				runErr = errors.Join(runErr, err)
+			}
+		}
+	}()
+	v, err := q.reader.Open(ctx, owner, record.Input.SessionID)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	req, err := askRequest(v, record.Input)
+	if err != nil {
+		return err
+	}
+	billing := store.Billing{Ref: ref, Reader: owner, Work: v.scope.WorkID}
+	// Provider deltas are untrusted JSON drafts. Only emit answer spans from
+	// the validated terminal envelope, after checking the original source.
+	result, err := q.admission.Do(v.Context(), billing, analysis.Question, req, func(string) error { return nil })
+	raw = result.Raw
+	if err != nil {
+		return err
+	}
+	if err := v.Check(); err != nil {
+		return err
+	}
+	var reply struct {
+		Claims []claim `json:"claims"`
+	}
+	if len(result.Text) > 32768 || jsonv2.Unmarshal([]byte(result.Text), &reply, jsonv2.RejectUnknownMembers(true)) != nil || len(reply.Claims) > 3 {
+		return savant.ErrOutput
+	}
+	publish := func(d store.QuestionDelta) error { return advance(v.Context(), d) }
+	var suggestions []string
+	supported := false
+	if len(reply.Claims) > 0 {
+		pending := make([]evidence.Result, len(reply.Claims))
+		for i := range pending {
+			pending[i].Status = "pending"
+		}
+		if err := publish(store.QuestionDelta{Kind: "citations", Citations: pending}); err != nil {
+			return err
+		}
+		answers, citations, err := verifyClaims(v, reply.Claims)
+		if err != nil {
+			return err
+		}
+		supported = len(answers) > 0
+		for i, text := range answers {
+			if i > 0 {
+				text = "\n\n" + text
+			}
+			if err := publish(store.QuestionDelta{Kind: "text", Text: text}); err != nil {
+				return err
+			}
+		}
+		for _, c := range citations {
+			if c.Passage != nil {
+				suggestions = append(suggestions, fmt.Sprintf("What else happens in chapter %d?", c.Passage.Chapter))
+				break
+			}
+		}
+		if err := publish(store.QuestionDelta{Kind: "citations", Citations: citations}); err != nil {
+			return err
+		}
+	}
+	if !supported {
+		if err := publish(store.QuestionDelta{Kind: "text", Text: Insufficient}); err != nil {
+			return err
+		}
+		suggestions = []string{"What do we know so far?"}
+	}
+	return publish(store.QuestionDelta{Kind: "complete", Suggestions: suggestions})
+}
+
+type claim struct {
+	Answer string             `json:"answer"`
+	Source evidence.Candidate `json:"source"`
+}
+
+// This is extractive Q&A. A real quote cannot certify arbitrary prose, so
+// even the concise answer must occur inside its verified supporting passage.
+// Names remain plain text until a registry can resolve them. Verifying spans
+// establishes provenance, not the relevance or interpretation of the passage.
+func verifyClaims(v *View, claims []claim) ([]string, []evidence.Result, error) {
+	doc, err := v.reader.db.Document(v.ctx, v.scope.Owner, v.scope.WorkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var answers []string
+	results := make([]evidence.Result, len(claims))
+	for i, c := range claims {
+		if err := v.Check(); err != nil {
+			return nil, nil, err
+		}
+		verified, err := evidence.Resolve(doc, v.Through(), c.Source)
+		if err != nil {
+			return nil, nil, err
+		}
+		if p := verified.Passage; p != nil {
+			if answer, ok := answerSpan(p, c.Answer); ok {
+				answers = append(answers, answer)
+			} else {
+				verified = evidence.Result{Status: evidence.Rejected}
+			}
+		}
+		results[i] = verified
+	}
+	return answers, results, nil
+}
+
+func answerSpan(p *evidence.Passage, s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > 2048 {
+		return "", false
+	}
+	left, _, found := strings.Cut(p.Highlight, s)
+	if !found {
+		return "", false
+	}
+	start, end := len(left), len(left)+len(s)
+	before, _ := utf8.DecodeLastRuneInString(p.Before + left)
+	after, _ := utf8.DecodeRuneInString(p.Highlight[end:] + p.After)
+	first, _ := utf8.DecodeRuneInString(s)
+	last, _ := utf8.DecodeLastRuneInString(s)
+	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) }
+	if word(before) && word(first) || word(last) && word(after) {
+		return "", false
+	}
+	return p.Highlight[start:end], true
+}
