@@ -77,6 +77,7 @@ it.each([false, true])('highlights original UTF-8 text, preamble = %s', async (p
     await user.type(screen.getByLabelText('Book text'), 'Café greeted Lúcia.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
     await screen.findByText(preamble ? /Prologue/ : /Café 🌊 greeted/, { selector: '.description p' })
+    await user.click(screen.getByRole('button', { name: 'Find phrase' }))
     await user.type(screen.getByRole('textbox', { name: 'Ask a question' }), 'Lúcia{Enter}')
     await user.click(await screen.findByRole('button', { name: 'Chapter 1' }))
     expect((await screen.findByText(highlight, { selector: 'mark' })).textContent).toBe(highlight)
