@@ -51,10 +51,20 @@
   let mapped = $derived(analysis === 'ready' || analysis === 'partial')
   let available = $derived(mapped && (analysis === 'ready' || chapter < 2))
 
+  let highlight = $state(-1)
+
+  function activateTab(index: number) {
+    tab = index
+    tablist?.querySelectorAll('button')[index].focus()
+  }
+  function showAtlas() {
+    if (tab !== 1) activateTab(1)
+  }
   function choose(index: number) {
     if (index < 0 || index >= book.chapters.length) return
     selection.chapter = index
-    if (!passage.open) tab = 1
+    highlight = -1
+    if (!passage.open) showAtlas()
     passage.scrollTop = 0
     center.scrollTop = 0
   }
@@ -70,8 +80,7 @@
     )[event.key]
     if (next === undefined) return
     event.preventDefault()
-    tab = next
-    tablist?.querySelectorAll('button')[tab].focus()
+    activateTab(next)
   }
   let messages = $state<{ question: string; match: ReturnType<typeof findPassage> | undefined }[]>([])
   let draft = $state('')
@@ -87,11 +96,10 @@
   }
   async function read(index: number, quote?: string) {
     choose(index)
+    if (quote) highlight = section.text.split('\n\n').indexOf(quote)
     await tick()
     passage.showModal()
-    const match = Array.from(passage.querySelectorAll('p')).find((p) => p.textContent === quote)
-    for (const p of passage.querySelectorAll('p')) p.classList.toggle('highlight', p === match)
-    match?.scrollIntoView({ block: 'center' })
+    passage.querySelector('.highlight')?.scrollIntoView({ block: 'center' })
   }
 
   const shortcuts = new ShortcutRegistry()
@@ -183,7 +191,7 @@
         aria-selected={tab === i}
         aria-controls={'panel' + i}
         tabindex={tab === i ? 0 : -1}
-        onclick={() => (tab = i)}
+        onclick={() => activateTab(i)}
         onkeydown={tabKey}
       >
         {#if i === 0}<List size={17} />{:else if i === 1}<Map size={16} />{:else}<MessageCircle
@@ -236,7 +244,7 @@
           aria-pressed={selection.character === i}
           onclick={() => {
             selection.character = selection.character === i ? -1 : i
-            tab = 1
+            showAtlas()
           }}
         >
           <b>{person.name[0]}</b>{person.name}
@@ -375,5 +383,7 @@
     </button>
   </div>
   <h2>{section.title}</h2>
-  {#each section.text.split('\n\n') as paragraph}<p>{paragraph}</p>{/each}
+  {#each section.text.split('\n\n') as paragraph, i}
+    <p class:highlight={highlight === i}>{paragraph}</p>
+  {/each}
 </dialog>
