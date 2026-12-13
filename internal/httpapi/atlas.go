@@ -114,6 +114,7 @@ func (a *AtlasAPI) registerRoutes(routes *http.ServeMux, create http.Handler) {
 	routes.HandleFunc("GET "+atlasSessionBase+"/scenes", a.listScenes)
 	routes.HandleFunc("GET "+atlasSessionBase+"/scenes/{id}", a.scene)
 	routes.HandleFunc("GET "+atlasSessionBase+"/relations", a.relations)
+	routes.HandleFunc("GET "+atlasSessionBase+"/continuity", a.continuity)
 	routes.HandleFunc("POST "+atlasSessionBase+"/resolve-mentions", a.resolveMentions)
 	if create != nil {
 		routes.Handle("POST "+atlasSessionBase+"/detail", create)
@@ -481,6 +482,35 @@ func (a *AtlasAPI) listScenes(w http.ResponseWriter, r *http.Request) {
 		scenes = []atlas.SceneView{}
 	}
 	respond(w, http.StatusOK, map[string]any{"scenes": scenes})
+}
+
+// continuity returns the tentative continuity findings recorded at
+// the session's own limit (T7.1). Suppressed candidates leave no
+// stored trace, so an empty list is the only picture a restricted
+// reader ever sees for them — never a count. A missing cast maps to
+// the same empty list. Stored-result read: no provider call.
+func (a *AtlasAPI) continuity(w http.ResponseWriter, r *http.Request) {
+	who, scope, ok := a.sessionScope(w, r)
+	if !ok {
+		return
+	}
+	analysisID, _, ok := a.queryAnalysis(w, r, who, scope)
+	if !ok {
+		return
+	}
+	findings, err := a.atlas.ListContinuity(r.Context(), who, analysisID, scope.Through)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			respond(w, http.StatusOK, map[string]any{"findings": []atlas.ContinuityFindingView{}})
+			return
+		}
+		fail(w, err)
+		return
+	}
+	if findings == nil {
+		findings = []atlas.ContinuityFindingView{}
+	}
+	respond(w, http.StatusOK, map[string]any{"findings": findings})
 }
 
 func (a *AtlasAPI) scene(w http.ResponseWriter, r *http.Request) {

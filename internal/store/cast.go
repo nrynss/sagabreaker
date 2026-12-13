@@ -576,20 +576,32 @@ func (s *Store) UpsertCast(ctx context.Context, owner, analysisID string, throug
 				}
 			}
 			if !charSame {
+				// Continuity findings (T7.1) reference cast
+				// characters the same way, so they are superseded
+				// with the scenes layer: rows deleted and the
+				// committed continuity-stage projections cleared
+				// in this transaction, so neither strict
+				// revalidation nor healing can resurrect findings
+				// referencing vanished characters. The next
+				// continuity run re-dispatches (or rebases a cache
+				// payload by content) and records fresh rows.
 				for _, q := range []string{
 					`DELETE FROM relationship_changes WHERE analysis_id=? AND through_chapter=?`,
 					`DELETE FROM scenes WHERE analysis_id=? AND through_chapter=?`,
+					`DELETE FROM continuity_findings WHERE analysis_id=? AND through_chapter=?`,
 				} {
 					if _, err := tx.ExecContext(ctx, q, analysisID, through); err != nil {
 						return StoredCast{}, err
 					}
 				}
-				if _, err := tx.ExecContext(ctx, `UPDATE analysis_jobs
-					SET revision=NULL, projection=NULL, validated_projection=NULL,
-					status='pending', error='', keel_job_id=''
-					WHERE analysis_id=? AND stage=? AND through_chapter=?`,
-					analysisID, ScenesStageName, through); err != nil {
-					return StoredCast{}, err
+				for _, stage := range []string{ScenesStageName, ContinuityStageName} {
+					if _, err := tx.ExecContext(ctx, `UPDATE analysis_jobs
+						SET revision=NULL, projection=NULL, validated_projection=NULL,
+						status='pending', error='', keel_job_id=''
+						WHERE analysis_id=? AND stage=? AND through_chapter=?`,
+						analysisID, stage, through); err != nil {
+						return StoredCast{}, err
+					}
 				}
 			}
 		}

@@ -35,6 +35,14 @@
     type RecapStatement,
   } from './lib/recap/api'
   import { fixtureRecap, fixtureRecapForThrough } from './lib/recap/fixtures'
+  import ContinuityPanel from './lib/continuity/Continuity.svelte'
+  import {
+    continuityMatchForEvidence,
+    fetchContinuity,
+    type ContinuityEvidence,
+    type ContinuityFinding,
+  } from './lib/continuity/api'
+  import { fixtureContinuityForThrough } from './lib/continuity/fixtures'
   import { readChapter, type Match, type Work, type Segments } from './lib/ingest/client'
   import Ferry from './lib/Ferry.svelte'
   import {
@@ -143,6 +151,29 @@
   let recapData = $state<Recap | null>(null)
   let recapBusy = $state(false)
   let recapError = $state('')
+  // Continuity findings (T7.1): read-only tentative cards at the
+  // current scope. Demo mode derives the deterministic fixture at
+  // the scope; a host with a real analysis_id reads the stored
+  // findings (GET only, never a provider call). Scope changes
+  // reset this alongside the recap below.
+  let continuityFindings = $state<ContinuityFinding[] | null>(null)
+  let continuityBusy = $state(false)
+  let continuityError = $state('')
+  function openContinuityPassage(
+    _finding: ContinuityFinding,
+    _which: 'a' | 'b' | 'alternative',
+    evidence: ContinuityEvidence,
+  ) {
+    const match = continuityMatchForEvidence(evidence, book.chapters.length)
+    if (match) void read(match.index, match)
+  }
+  function loadContinuityDemo() {
+    continuityBusy = false
+    continuityError = ''
+    continuityFindings = remote
+      ? fixtureContinuityForThrough(remote.through).findings
+      : fixtureContinuityForThrough(book.chapters.length).findings
+  }
   let recapScopeSeen = ''
   // Revision guard for in-flight recap requests (selector refetch
   // and generate): capture the current scope key plus a monotonic
@@ -163,6 +194,10 @@
       recapData = null
       recapBusy = false
       recapError = ''
+      continuityFindings = null
+      continuityBusy = false
+      continuityError = ''
+      if (!remote || !remoteAnalysisId) loadContinuityDemo()
     }
   })
   async function generateRecapDemo() {
@@ -245,6 +280,37 @@
         // change): the empty Generate state remains.
       })
     return () => controller.abort()
+  })
+  // Continuity (real-API branch): with a host analysis_id, a remote
+  // panel reads the stored tentative findings for the current
+  // scope on mount/scope change (GET only). Errors surface in the
+  // panel; an empty list is the honest "nothing supportable here".
+  let continuityRequestSeq = 0
+  async function loadContinuityRemote() {
+    if (!remote || !remoteAnalysisId) {
+      loadContinuityDemo()
+      return
+    }
+    const work = remote
+    const seq = ++continuityRequestSeq
+    const scope = explorerScopeKey
+    const current = () => seq === continuityRequestSeq && scope === explorerScopeKey
+    continuityBusy = true
+    continuityError = ''
+    try {
+      const stored = await fetchContinuity(work, remoteAnalysisId)
+      if (current()) continuityFindings = stored.findings
+    } catch {
+      if (current()) {
+        continuityFindings = null
+        continuityError = 'Continuity findings unavailable.'
+      }
+    }
+    if (current()) continuityBusy = false
+  }
+  $effect(() => {
+    if (!remote || !remoteAnalysisId) return
+    void loadContinuityRemote()
   })
   // Sidebar (legacy fixture cast) selection also drives the shared
   // explorer when the name resolves to a fixture cast id.
@@ -608,6 +674,13 @@
           onSuggestion={onRecapSuggestion}
           onOpenPassage={openRecapPassage}
         />
+        <ContinuityPanel
+          findings={continuityFindings}
+          loading={continuityBusy}
+          error={continuityError}
+          onRetry={loadContinuityRemote}
+          onOpenPassage={openContinuityPassage}
+        />
         <Questions
           bind:this={questions}
           work={remote}
@@ -630,6 +703,13 @@
           onSelectThrough={selectRecapThrough}
           onSuggestion={onRecapSuggestion}
           onOpenPassage={openRecapPassage}
+        />
+        <ContinuityPanel
+          findings={continuityFindings}
+          loading={continuityBusy}
+          error={continuityError}
+          onRetry={loadContinuityRemote}
+          onOpenPassage={openContinuityPassage}
         />
       {/if}
       <div class="history" bind:this={history} aria-live="polite">

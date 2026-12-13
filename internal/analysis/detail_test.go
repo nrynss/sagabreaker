@@ -396,7 +396,25 @@ func TestStageStatusesAggregateCommittedAndPending(t *testing.T) {
 	}
 	// No rows yet: every known stage is pending, never an error.
 	got := statuses(analysisID)
-	for _, stage := range []string{"overview", "beats", "scenes"} {
+	// m2 (T7.1): continuity joins the known stages in stable order.
+	ordered, err := svc.StageStatuses(ctx, "alice", analysisID, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, st := range ordered {
+		order = append(order, st.Stage)
+	}
+	wantOrder := []string{"overview", "beats", "scenes", "continuity"}
+	if len(order) != len(wantOrder) {
+		t.Fatalf("stage order = %v, want %v", order, wantOrder)
+	}
+	for i := range wantOrder {
+		if order[i] != wantOrder[i] {
+			t.Fatalf("stage order = %v, want %v (continuity last, stable)", order, wantOrder)
+		}
+	}
+	for _, stage := range []string{"overview", "beats", "scenes", "continuity"} {
 		if got[stage].Status != store.StagePending {
 			t.Fatalf("empty %s = %+v, want pending", stage, got[stage])
 		}
