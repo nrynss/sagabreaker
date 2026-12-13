@@ -76,6 +76,22 @@ func (s *Store) createWork(ctx context.Context, owner, title string, source []by
 	return w, nil
 }
 
+// PublicEditionByHash returns the public work (and its owner) whose
+// edition_hash matches, for corpus import adoption after a ledger
+// loss (T6.3 remediation): re-importing a verified edition must
+// reuse the existing public copy instead of minting a duplicate.
+// Private works never match. ErrNotFound when no live public
+// edition carries the hash.
+func (s *Store) PublicEditionByHash(ctx context.Context, editionHash string) (Work, string, error) {
+	var w Work
+	var owner string
+	err := s.db.Reader().QueryRowContext(ctx, `SELECT id,title,edition_hash,size_bytes,public,owner FROM works
+	WHERE public=1 AND edition_hash=? AND erasing=0
+	AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.work_id=works.id AND eo.state<>'done')
+	ORDER BY id LIMIT 1`, editionHash).Scan(&w.ID, &w.Title, &w.EditionHash, &w.SizeBytes, &w.Public, &owner)
+	return w, owner, err
+}
+
 func (s *Store) Work(ctx context.Context, owner, key string) (Work, error) {
 	var w Work
 	err := s.db.Reader().QueryRowContext(ctx, `SELECT id,title,edition_hash,size_bytes,public FROM works

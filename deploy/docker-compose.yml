@@ -1,0 +1,106 @@
+# Sagabreaker deployment (T6.3). See ../docs/operations.md.
+#
+# Setup:  cp .env.example .env   # then edit .env (never commit it)
+# Run:    docker compose up -d --build
+#
+# The service binds to loopback on the host by default
+# (127.0.0.1:8080, override with SAGABREAKER_BIND in .env). Put it
+# behind Traefik (or another reverse proxy) for public exposure.
+# Reference shape for the service's labels (uncomment below):
+#
+#     labels:
+#       - "traefik.enable=true"
+#       - "traefik.http.routers.sagabreaker.rule=Host(`sagabreaker.example.com`)"
+#       - "traefik.http.routers.sagabreaker.entrypoints=websecure"
+#       - "traefik.http.routers.sagabreaker.tls.certresolver=letsencrypt"
+#       - "traefik.http.services.sagabreaker.loadbalancer.server.port=8080"
+#     ports: !override []   # Traefik reaches it over the compose network
+#
+# (Uncomment/adapt the labels block in the service below and join the
+# Traefik network; the commented block above is the reference shape.)
+services:
+  sagabreaker:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: sagabreaker:local
+    restart: unless-stopped
+    # Secrets and paid-feature gates live in .env (git-ignored;
+    # copy .env.example to create it). required:false keeps a
+    # zero-config loopback run working with defaults alone. Paid
+    # features default OFF.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # In-container listen address; the binary's own default is
+      # 127.0.0.1:8080 (see docs/operations.md config table).
+      SAGABREAKER_ADDR: "0.0.0.0:8080"
+      SAGABREAKER_DATA_DIR: "/data"
+    ports:
+      - "${SAGABREAKER_BIND:-127.0.0.1:8080}:8080"
+    volumes:
+      # SQLite (+WAL sidecars), private originals, erase state and
+      # corpus-ledger.json all live under /data. Back the whole
+      # volume up together (deploy/backup.sh).
+      - sagabreaker-data:/data
+    # Traefik labels (uncomment when Traefik fronts this service;
+    # replace the example host and join Traefik's network):
+    # labels:
+    #   - "traefik.enable=true"
+    #   - "traefik.http.routers.sagabreaker.rule=Host(`sagabreaker.example.com`)"
+    #   - "traefik.http.routers.sagabreaker.entrypoints=websecure"
+    #   - "traefik.http.routers.sagabreaker.tls.certresolver=letsencrypt"
+    #   - "traefik.http.services.sagabreaker.loadbalancer.server.port=8080"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      # /readyz: a draining instance (503) turns unhealthy.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          memory: 128M
+
+  # Corpus import/precompute against the same data volume.
+  # STOP the main service first (`docker compose stop sagabreaker`):
+  # corpus opens the same SQLite database, and the tested/documented
+  # flow is stop-first (docs/operations.md). Then e.g.:
+  #   docker compose --profile corpus run --rm corpus \
+  #     -root /opt/corpus-root -data-dir /data -edition the-bell-book \
+  #     -fixture -execute -precompute -budget-nanos 100000000
+  # (live runs need SUBQ_API_KEY + SAGABREAKER_RATES_NANOS in .env;
+  # restart the service afterwards with `docker compose start`).
+  corpus:
+    image: sagabreaker:local
+    profiles: ["corpus"]
+    entrypoint: ["sagabreaker-corpus"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SAGABREAKER_DATA_DIR: "/data"
+    volumes:
+      - sagabreaker-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  sagabreaker-data:

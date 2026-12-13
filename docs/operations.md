@@ -1,0 +1,451 @@
+# Operations (T6.3)
+
+How to build, deploy, back up and verify the single Sagabreaker
+service: one static Go binary (embedded Vite UI) behind Traefik,
+with SQLite and private blob storage in one persistent data
+directory. No live provider call is needed to serve a stored
+atlas.
+
+## Topology
+
+```
+browser ──> Traefik (TLS) ──> sagabreaker container :8080 ──> /data volume
+                                                              ├─ sagabreaker/sagabreaker.db (+ -wal/-shm)
+                                                              ├─ sagabreaker/originals/   (private blobs)
+                                                              └─ corpus-ledger.json     (corpus import state)
+```
+
+- The binary embeds the web build (`internal/app/static.go`,
+  `//go:embed all:dist`); it never reads `web/` at runtime. Run it
+  from any directory with any (or no) key set and it still serves
+  the UI, `/healthz` and every stored projection.
+- `Mode 0700` is enforced on the data root and its `sagabreaker/`
+  subdirectory by the store (`privateDir`): the process refuses a
+  group/world-writable data root. Originals are mediastore blobs
+  with `Private` visibility; only a work lookup grants access.
+
+## Build
+
+### Docker (deployment image)
+
+```sh
+docker build -t sagabreaker:local .
+```
+
+Multi-stage `Dockerfile` (bases pinned by digest): `node:22-alpine`
+runs `npm ci && npm run build` in `web/` (Vite reads the verified
+`corpus/manifest.json` + `testdata/stories/*.txt`, which is why
+those paths sit beside `web/` in the build stage), the Go stage
+copies the result over `internal/app/dist/` and builds with
+`CGO_ENABLED=0` (modernc SQLite is pure Go, so the binary is
+static), and the final `alpine:3.22` image runs as non-root
+`sagabreaker` (uid 10001) with `VOLUME /data`, CA certificates
+(for the live provider) and a `HEALTHCHECK` on `/readyz` (so a
+draining instance turns unhealthy). The
+image also carries `sagabreaker-corpus` and the public-edition
+sources under `/opt/corpus-root/` for in-container precompute
+(below). The in-image defaults are `SAGABREAKER_ADDR=0.0.0.0:8080`
+and `SAGABREAKER_DATA_DIR=/data`; the healthcheck assumes that
+port — override both together if you change it.
+
+CI builds this image on every push/PR without pushing
+(`.github/workflows/ci.yml`, docker job). Publication still
+requires explicit owner approval; nothing here publishes.
+
+### Bare binary (local/admin machine)
+
+```sh
+(cd web && npm ci && npm run build)
+cp -r web/dist/. internal/app/dist/
+CGO_ENABLED=0 go build -o sagabreaker ./cmd/sagabreaker
+SAGABREAKER_FIXTURE=true ./sagabreaker        # listens on 127.0.0.1:8080, data in ./data
+```
+
+Without the `cp` step the binary still runs but serves the
+committed placeholder page at `/` (so `go build`/`go test` work
+in a clean checkout with no web build). After experimenting,
+restore the placeholder with
+`rm -rf internal/app/dist/assets` and rewriting
+`internal/app/dist/index.html` (built assets are git-ignored via
+`internal/app/.gitignore`).
+
+### Dev mode
+
+`go run ./cmd/sagabreaker` plus `npm run dev` in `web/` (Vite
+proxies `/works` and `/questions`; see `web/README.md`).
+
+## Configuration
+
+All configuration is environment variables
+(`internal/app/app.go`, `internal/app/questions.go`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SAGABREAKER_ADDR` | `127.0.0.1:8080` (image/compose: `0.0.0.0:8080`) | Listen address. |
+| `SAGABREAKER_DATA_DIR` | `data` (image/compose: `/data`) | Store root: SQLite, originals, erase state, corpus ledger. Must not be group/other-writable. |
+| `SAGABREAKER_FIXTURE` | `false` | Offline fixture provider: no network transport is constructed and any key is ignored. For demos/tests only. |
+| `SAGABREAKER_LIVE_QUESTIONS` | `false` | Master switch for paid live questions. A key alone never enables paid submissions. |
+| `SUBQ_API_KEY` | *(unset)* | SubQ Savant key. Secret; never commit, never logged (health reports only `provider: configured|fixture|disabled`). |
+| `SAGABREAKER_PASSCODE` | *(unset)* | Passcode callers send as `X-Passcode` on question creation. Required with live questions. Secret. |
+| `SAGABREAKER_RATES_NANOS` | *(unset = unpriced)* | `input,cached,output` nanodollars per token, or literal `free` only if the model is confirmed free for all three. Required for live questions; missing/invalid/all-zero blocks unpriced calls and fails startup when live questions are on. |
+| `SAGABREAKER_LIVE_CHECK` | *(unset)* | One-off paid savant live check only (`docs/provider.md`); not a service setting. |
+| `SAGABREAKER_PROXY` | `http://127.0.0.1:8080` | Vite dev-server proxy target only. |
+| `SAGABREAKER_BIND` | `127.0.0.1:8080` | Compose only: host bind for the published port. |
+
+Paid-feature gates default **OFF** (`deploy/.env.example`:
+`SAGABREAKER_LIVE_QUESTIONS=false`, no key, no rates). With no
+admission configured, paid POSTs answer `503 disabled` while
+stored reads, uploads and erasure keep working.
+
+Secrets live only in the operator's environment / `deploy/.env`
+(git-ignored; `.env.example` holds placeholders). Check before
+committing: no `sk-…` keys or real passcodes in tracked files.
+
+## Run (Compose + Traefik)
+
+```sh
+cp deploy/.env.example deploy/.env    # edit privately
+docker compose -f deploy/docker-compose.yml up -d --build
+curl http://127.0.0.1:8080/healthz    # {"status":"ok","provider":"disabled"|"fixture"|"configured"}
+```
+
+Compose runs one service (`env_file` is `required: false`, so the
+zero-config loopback defaults above run with no `.env` at all —
+copy `.env.example` only to change gates/secrets): loopback host
+bind by default, `sagabreaker-data` volume at `/data`, read-only rootfs (only
+`/data` and a small `/tmp` tmpfs are writable), all capabilities
+dropped, `no-new-privileges`, healthcheck, modest CPU/memory
+limits, `restart: unless-stopped`. For public exposure put
+Traefik in front — the service carries the reference labels
+(commented) in `deploy/docker-compose.yml`: host rule,
+`websecure` entrypoint, letsencrypt certresolver, port 8080;
+join Traefik's network and drop the host `ports:` mapping
+accordingly. Traefik itself is configured outside this repo.
+
+Reload (browser) needs nothing: sessions and analyses are
+server-side rows keyed by the `saga_reader` HttpOnly cookie; the
+embedded UI is served from the binary with immutable caching
+under `/assets/`.
+
+## Health
+
+| Route | Behaviour |
+|---|---|
+| `GET /healthz` | `200 {"status":"ok","provider":"disabled\|fixture\|configured"}` — provider is an enum only; no key, address or data path is exposed. Unauthenticated by design; safe for probes. |
+| `GET /readyz` | Same as `/healthz`, except `503 draining` once shutdown begins (in-flight requests drain first, up to 10s). Docker/compose healthchecks probe this route. Unmatched API paths (`/works/{missing}`, `/healthz/`, …) answer the JSON `404 not_found`, never the SPA shell. |
+
+A broken database fails startup before serving (the service
+refuses to report healthy without usable persistence).
+
+## Corpus import and precompute (operator flow)
+
+`scripts/corpus` (also `sagabreaker-corpus` in the image) imports
+**verified** editions from `corpus/manifest.json` as public works
+and can precompute their whole-work overview so the atlas is
+served from storage with no provider call.
+
+```sh
+# 1. Dry run (default: validates manifest + SHA-256 of local files,
+#    prints provenance and a byte-based upper-bound estimate,
+#    writes nothing, calls nobody):
+go run ./scripts/corpus
+SAGABREAKER_RATES_NANOS=10,2,30 go run ./scripts/corpus   # priced upper bounds
+# in-container equivalents:
+docker compose --profile corpus run --rm corpus -root /opt/corpus-root -data-dir /data
+
+# 2a. Import only (no budget needed; makes no provider call):
+go run ./scripts/corpus -execute -edition the-bell-book
+
+# 2b. Import + fixture precompute (offline; only the-bell-book has
+#     a fixture story spec, other editions fail the stage visibly):
+docker compose --profile corpus run --rm corpus \
+  -root /opt/corpus-root -data-dir /data -edition the-bell-book \
+  -fixture -execute -precompute -budget-nanos 100000000
+
+# 2c. Import + live precompute (explicit operator spend):
+SUBQ_API_KEY=… SAGABREAKER_RATES_NANOS=input,cached,output \
+  go run ./scripts/corpus -execute -precompute -budget-nanos <N>
+```
+
+Contract:
+
+- **Verified only.** Manifest validation mirrors `corpus.Load`;
+  a SHA-256 mismatch against `testdata/stories/<id>.txt` is a hard
+  refusal, an unverified edition selected explicitly is refused,
+  and unselected unverified editions are skipped.
+- **Budget gate.** `-precompute` requires `-execute` **and**
+  `-budget-nanos > 0`, checked before any write. The dry-run
+  estimate prices `savant.Estimate`'s byte bound (whole-work
+  overview request, 8192-token output cap) at
+  `max(input,cached)` per input token + output cap — the same
+  upper bound `ReserveCharge` reserves. The priced upper bound
+  is checked against the budget **before importing that
+  edition**: an over-budget (or un-estimable/oversize) edition
+  is refused unwritten — no work row, no ledger entry, no
+  provider call. Editions are atomic per step within a run:
+  earlier editions already done remain done when a later one is
+  refused (the run then exits non-zero listing the failures).
+  If **every** selected edition is refused, a preflight (from
+  files + rates + ledger only) exits before the store is even
+  opened, so the run literally writes nothing — no database
+  skeleton, no ledger file (the ledger is also only saved when
+  mutated). A dry run likewise writes nothing.
+  The budget is the store's per-UTC-day public pool ceiling for
+  the run, so charges already settled/held that day count toward
+  it. Without a rate card a dry run reports `estimate_nanos=unpriced`
+  and a live precompute is refused — prices are never invented.
+  (Fixture runs price at the e2e fixture rates 10/2/30 and are
+  labelled computed-fixture, not live charges.)
+- **Resumable.** `<data-dir>/corpus-ledger.json` (mode 0600, in
+  the data directory so backups carry it) records per edition:
+  SHA-256, provenance/title, owner, work/analysis/session IDs,
+  precompute state and errors. Re-runs skip imported editions
+  whose ledger checksum matches and whose work still exists, and
+  skip precomputed editions whose analysis still has a committed
+  stage. A changed checksum or a different `-owner` is a hard
+  refusal (no silent duplicate public copies). If the ledger
+  file itself is lost, the next run looks the edition up by
+  SHA-256 (`store.PublicEditionByHash`) and **adopts** the
+  existing public work into a fresh ledger entry instead of
+  creating a duplicate (a different `-owner` still refuses).
+  The remaining narrow crash window is only inside a single
+  edition step (work row created, ledger not yet written); the
+  adoption lookup closes it on the next run.
+- **Concurrency.** Stop the main service before running corpus
+  against its data directory (`docker compose stop sagabreaker`
+  first, as in the compose `corpus` profile comments and the
+  smoke test): corpus opens the same SQLite database, and
+  stop-first is the tested/documented mode. The compose `corpus`
+  service has the same hardening as the main service
+  (read-only rootfs, dropped capabilities, tmpfs `/tmp`,
+  `no-new-privileges`); only `/data` is writable.
+- **Provider modes.** `-fixture` (or `SAGABREAKER_FIXTURE=true`)
+  constructs no network transport and ignores any key, exactly
+  like the service. Live mode requires `SUBQ_API_KEY` in the
+  environment (never printed) plus a priced rate card or the
+  explicit `free` card.
+- **Stored atlas sharing.** Precompute runs the whole-work
+  overview as the publisher owner; for public editions the stage
+  is shared (`OwnerScopeFor` → `public`), so another reader's
+  overview run for their own analysis replays it from the stage
+  cache with **no provider call** (`cache_hit=true`). Caveat
+  (pre-existing, `docs/atlas-api.md`): analysis provisioning is
+  not an HTTP operation yet, so HTTP atlas reads need a
+  caller-owned analysis. The smoke test provisions the demo
+  analysis under the demo reader's cookie-derived owner
+  (`reader-<sha256(cookie)>`, see `deploy/smoke.sh`) and then
+  serves the stored atlas over HTTP across restarts/restores.
+  Removing a public edition itself is an operator action on the
+  data volume; `DELETE /works/{id}` only erases the caller's
+  footprint on it (next section).
+
+## Provider outage and budget exhaustion
+
+Observed behaviour (from `internal/savant`, `internal/analysis`,
+`internal/store/charges.go`; see also `docs/provider.md`):
+
+- **HTTP 429 (rate limited).** Documented as uncharged. Admission
+  resolves the reservation at zero (no pending hold is left) and
+  the stage fails as retryable `failed` — no automatic replay
+  (the app/corpus admission forces provider retries to 0; the
+  `savant` client's ≤2 retries exist only up to that layer and
+  only for uncharged 429s). Wait and retry deliberately with a
+  fresh idempotency key; a retried POST after a 429 that created
+  nothing still owns its key.
+- **HTTP 5xx / transport loss / malformed or usage-less reply.**
+  The outcome is unconfirmed: a charge row is kept **pending**
+  (request/response IDs recorded when available), the stage is
+  reported `uncertain`, and it is **never silently replayed** —
+  re-dispatching could double-charge. Reconcile against provider
+  usage records first; only then resolve the pending charge.
+  A capped output can still have incurred charges; narrower
+  follow-ups reserve separately.
+- **Budget exhaustion.** `ReserveCharge` checks the day pool
+  (public/reader/work/admin limits) and the priced upper bound
+  *before* dispatch and refuses with `ErrOverBudget` — no
+  provider call is made and no charge row is inserted for the
+  refused attempt. Paid POSTs then fail (stages `failed`,
+  questions unavailable/busy) while all stored reads — atlas,
+  recap snapshots, source, questions already answered — keep
+  serving with zero inference. Raising the daily limit or
+  waiting for the next UTC day restores paid work; stored links
+  are unaffected either way.
+- **Provider down entirely.** Same split: new paid work fails
+  or goes `uncertain` as above; browsing stored atlases,
+  opening public editions and fixture mode are unaffected.
+  `/healthz` keeps answering (it makes no provider call).
+
+## Backup and restore
+
+Back up the **whole data directory as one set** — database, WAL
+sidecars (`sagabreaker.db-wal`/`-shm` when present), originals,
+erase ledger state and `corpus-ledger.json`:
+
+```sh
+deploy/backup.sh [archive.tgz]          # stop → tar to temp → atomic mv → start
+deploy/restore.sh [--force] archive.tgz # preflight → stop → staged swap → start
+```
+
+The scripts stop the service first so the copy is a frozen,
+consistent set (never copy a live `.db` without its sidecars;
+the image has no `sqlite3` CLI — stop-copy-start is the
+supported mechanism), and a trap restarts the service on every
+exit path after it stops. `backup.sh` writes its tarball to a
+temp file in the target directory and atomically `mv`s it into
+place only on success — a failed backup never truncates an
+existing archive. `restore.sh` preflights **before touching the
+volume or service**: the archive must pass `tar tzf`, every
+entry must live under the top-level `data/` tree, a staged
+extraction must contain `data/sagabreaker/sagabreaker.db`, and a
+non-empty current volume requires explicit `--force` (otherwise
+it refuses with the service untouched). The swap then
+re-extracts into an in-volume staging directory, re-verifies
+the database marker, and only then replaces the old contents —
+so a corrupt or wrong-layout archive never destroys live data,
+and file modes/ownership are restored faithfully (e.g.
+`data/sagabreaker/` mode 0700, which the store requires).
+Restore preserves every public work/analysis ID in the backup —
+public links survive reload, restart and restore unchanged.
+Manual equivalent: stop, tar the mounted volume directory,
+start; restore by unpacking into an empty `/data` (mode 0700,
+owned by uid 10001) while stopped.
+
+Treat backups as sensitive as the live volume (they contain
+private originals). **An erase is undone by restoring a
+pre-erase backup** — expire old backups on the same schedule you
+would the data itself.
+
+## Upgrade
+
+1. Back up (above).
+2. `docker compose up -d --build` (or rebuild the bare binary).
+3. Migrations run automatically at startup
+   (`sqlite.Migrate` in `store.Open`); check `/readyz`.
+
+Downgrades are not migration-safe by construction: restore the
+pre-upgrade backup instead of running an older binary against a
+newer schema.
+
+## Erasure interaction
+
+`DELETE /works/{work}` (owner cookie only) erases a private book
+whole, or only the caller's footprint on a public edition —
+analyses, sessions, questions and caller-scoped cache keys —
+while the edition and other readers remain (`docs/privacy-erase.md`).
+Erasure is resumable across restarts (persisted ledger; startup
+replays incomplete operations before serving) and access stays
+revoked throughout. Corpus precompute artifacts for a public
+edition are shared corpus data and survive a caller's erase, by
+design. Provider-side retention is out of scope (provider
+policy).
+
+## Verification evidence (T6.3)
+
+All steps below were executed in the development container on
+2026-12-13; **no live provider call was made and no credential
+was used** (`SUBQ_API_KEY` unset throughout; fixture transport
+has no network path). IDs are per-run random; shapes and codes
+are the reproducible part.
+
+1. **Unit/integration tests** — `go test ./...` passes, including
+   new `internal/app` static-serving tests (app shell, SPA
+   fallback, missing-asset 404, health/API precedence, and
+   `TestAPIPathsNeverFallBackToShell`: `/works/{missing}`,
+   `/healthz/`, `/jobs/…` all answer JSON `404 not_found`, never
+   the shell), `internal/store` `PublicEditionByHash`, and
+   `scripts/corpus` tests (dry-run unpriced/priced writes
+   nothing, SHA-256 mismatch refusal, unverified refusal,
+   budget/live-gate refusals before any write, **budget=1
+   precompute leaves no work row and no ledger entry**, mixed
+   two-edition run where Bell completes and over-budget Scarlet
+   is refused unwritten, **ledger-loss adoption reuses the same
+   work ID** and refuses under a different owner, import resume,
+   fixture precompute + resume skipping). `go vet ./...` clean;
+   web `npm run check` (0 errors), `npm test` (143 passed),
+   `npm run build` pass. (Remediation re-run 2026-12-13.)
+2. **Dry-run estimates** (`go run ./scripts/corpus`, rates
+   `10,2,30`): Bell Book `input_upper_bound_tokens=8432
+   estimate_nanos=330080`; A Study in Scarlet
+   `input_upper_bound_tokens=259401 estimate_nanos=2839770`;
+   total `3169850` nanos upper bound for one whole-work overview
+   per edition at those illustrative rates. Unpriced without
+   rates: `estimate_nanos=unpriced`, no files written.
+3. **Binary smoke** (`deploy/smoke.sh <binary>`, binary built
+   with real `web/dist` copied into `internal/app/dist/`, run
+   from an empty temp directory with no `web/` and no key):
+   `GET /healthz → {"provider":"fixture","status":"ok"}`,
+   embedded `assets/index-*.js` served, private upload as
+   reader A, corpus fixture precompute
+   (`imported work_id=…`, `precomputed … characters=3
+   provider_mode=fixture`), stored atlas `GET` returns Mina,
+   reader B gets `404` on A's private book and A's analysis
+   but opens the public edition, second restart and
+   restore-from-stopped-copy both serve the same
+   work/analysis IDs. Ends `SMOKE OK`. Remediation hardening:
+   the script spawns the binary via subshell `exec` (so `$!` is
+   the binary pid), verifies `/proc/<pid>/cmdline` and the
+   `ss -ltnp` listener owner at start, refuses a busy port
+   before start, and `stop()` asserts the pid is dead **and**
+   the port closed (loud failure otherwise, trap cleanup on any
+   exit). Corrected full run 2026-12-13 printed
+   `stopped pid … (dead, port 18084 closed)` at every stop and
+   `SMOKE OK`; post-run `ps` showed no `sagabreaker-smoke`
+   orphan and `ss` showed no listener on the port.
+4. **Docker image** — `docker build` succeeds (digest-pinned
+   `node:22-alpine`, `golang:1.27-alpine`, `alpine:3.22`);
+   container reports `(healthy)` under the `/readyz`
+   healthcheck, `uid=10001(sagabreaker)`, serves `/healthz` +
+   `/readyz`, embedded UI and uploads. In-image corpus:
+   `sagabreaker-corpus … -fixture -execute -precompute` against
+   the container volume, then the restarted container serves
+   the stored atlas (`"name":"Mina"`, whole-work) over HTTP.
+5. **Compose + backup/restore (remediation re-run, unique
+   project `t63remed1`, port 18083, no `.env`)** —
+   `docker compose config -q` passes with zero-config defaults
+   (`env_file required: false`); `up -d` serves
+   `{"provider":"disabled","status":"ok"}` on `/readyz`.
+   `backup.sh` produced a tarball containing `data/…` (db +
+   originals, modes `700 data/sagabreaker`, `755 originals`
+   preserved). After uploading a second book: restore without
+   `--force` refused (`current volume is non-empty…`, exit 1,
+   second book still opens `200`, service untouched); restore
+   `--force` rolled the volume back (pre-backup work `200`,
+   post-backup work `404`, `/data` modes `700/700/755` as
+   archived). Corrupt garbage, truncated, wrong-layout
+   (`file.txt` at top level) and no-database (`data/junk.txt`)
+   archives were each refused at preflight with the live work
+   still opening `200` afterwards. Backup atomicity: with a
+   `docker` shim injecting a tar failure, the pre-existing
+   target archive kept its sentinel content byte-for-byte, no
+   temp file remained, and the trap restarted the service
+   (`/readyz` ok immediately after). The hardened compose
+   `corpus` profile (read-only rootfs et al.) was also run
+   stop-first against its volume: fixture import + precompute
+   succeeded (`characters=3`) and the restarted service
+   answered `/readyz` ok.
+6. **CI** — `.github/workflows/ci.yml` runs `go vet`/`go test`,
+   web check/test/build (node cache) and a no-push `docker
+   build` on push/PR. (Workflow execution itself is GitHub-side;
+   every step's commands were run locally above.)
+
+Not verified here: live precompute and live questions (require
+an owner-supplied key, rates and budget approval), and Traefik
+routing with a real Traefik instance (labels are reference
+configuration; compose config validation only).
+
+## Limitations
+
+- Analysis provisioning is not an HTTP operation (see
+  `docs/atlas-api.md`); a judge browsing a clean deployment uses
+  the bundled fixture books and uploads today, while precomputed
+  public stages are shared and replayed with no provider call
+  once an analysis exists for the reader.
+- Fixture precompute covers only `the-bell-book` (the e2e story
+  spec); other editions need live precompute or a real stage run.
+- The corpus ledger crash window (work created, ledger not yet
+  written within one edition step) is closed on the next run by
+  SHA-256 adoption (`PublicEditionByHash`); the ledger-owner and
+  checksum guards make the remaining paths refuse loudly
+  instead of duplicating.
+- One process owns the data directory at a time (single SQLite
+  service); scale-out is out of scope for this deployment shape.

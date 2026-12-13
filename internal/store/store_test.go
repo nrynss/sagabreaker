@@ -261,3 +261,23 @@ func TestFailedInsertCleansUpBlob(t *testing.T) {
 		t.Fatal("orphaned original")
 	}
 }
+
+func TestPublicEditionByHash(t *testing.T) {
+	s := library(t, t.TempDir())
+	ctx := t.Context()
+	source := []byte("Chapter 1. Start\nPublic text.\n")
+	pub, err := s.CreatePublicEdition(ctx, "publisher", "Pub", source)
+	check(t, err)
+	// A private copy of the same bytes must never match.
+	if _, err := s.CreateWork(ctx, "alice", "Priv", source); err != nil {
+		t.Fatal(err)
+	}
+	got, owner, err := s.PublicEditionByHash(ctx, pub.EditionHash)
+	check(t, err)
+	if got.ID != pub.ID || !got.Public || owner != "publisher" {
+		t.Fatalf("lookup = %+v owner=%q, want public work %s owned by publisher", got, owner, pub.ID)
+	}
+	if _, _, err := s.PublicEditionByHash(ctx, "0000000000000000000000000000000000000000000000000000000000000000"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown hash err = %v, want ErrNotFound", err)
+	}
+}

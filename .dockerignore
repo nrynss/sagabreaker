@@ -1,0 +1,12 @@
+.git
+.github
+.env
+**/.env
+data
+deploy/.env
+*.tgz
+deploy/*.tgz
+web/node_modules
+web/dist
+web/coverage
+internal/app/dist/assets
