@@ -46,7 +46,8 @@ func (s *Store) IndexWork(ctx context.Context, owner, workID string) (*ingest.Do
 	defer tx.Rollback()
 	var indexed bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chapters WHERE work_id=works.id)
- FROM works WHERE id=? AND owner=? AND edition_hash=?`, workID, owner, d.EditionHash).Scan(&indexed); err != nil {
+ FROM works WHERE id=? AND owner=? AND edition_hash=? AND erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=works.owner AND eo.work_id=works.id AND eo.state<>'done')`, workID, owner, d.EditionHash).Scan(&indexed); err != nil {
 		return nil, err
 	}
 	if indexed {
@@ -72,7 +73,8 @@ func (s *Store) IndexWork(ctx context.Context, owner, workID string) (*ingest.Do
 
 func (s *Store) Chapters(ctx context.Context, owner, workID string) ([]ingest.Chapter, error) {
 	rows, err := s.db.Reader().QueryContext(ctx, `SELECT c.ordinal,c.volume,c.title,c.start_byte,c.end_byte,c.uncertain
- FROM chapters c JOIN works w ON w.id=c.work_id WHERE w.id=? AND (w.owner=? OR w.public=1) ORDER BY c.ordinal`, workID, owner)
+ FROM chapters c JOIN works w ON w.id=c.work_id WHERE w.id=? AND (w.owner=? OR w.public=1) AND w.erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=? AND eo.work_id=w.id AND eo.state<>'done') ORDER BY c.ordinal`, workID, owner, owner)
 	if err != nil {
 		return nil, err
 	}

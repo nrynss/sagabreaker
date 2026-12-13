@@ -592,6 +592,29 @@ func (s *DetailService) Cancel(ctx context.Context, owner, ref string) error {
 	return nil
 }
 
+// CancelWork cancels every non-terminal detail job of one owner on
+// one work. It is the erasure path's hook (T6.1): the runner contexts
+// are cancelled so in-flight provider work stops, and the jobs'
+// snapshots read as missing afterwards because their session scope no
+// longer resolves. Other owners' jobs on the same (public) work are
+// untouched.
+func (s *DetailService) CancelWork(owner, workID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	var cancels []context.CancelFunc
+	for _, job := range s.byID {
+		if job.owner == owner && job.WorkID == workID && !DetailTerminal(job.Status) && job.cancel != nil {
+			cancels = append(cancels, job.cancel)
+		}
+	}
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
 // StageStatus is one stage's published state at a limit. Status is
 // the store stage status, with two normalizations: any committed row
 // (revision > 0) reads "committed" regardless of the stored status

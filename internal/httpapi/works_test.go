@@ -28,16 +28,18 @@ func (s *spy) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("offline")
 }
 
-func setup(t *testing.T) (*store.Store, *http.ServeMux) {
+func setup(t *testing.T) (*store.Store, http.Handler) {
 	t.Helper()
 	db, err := store.Open(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	mux := http.NewServeMux()
-	Register(mux, db)
-	return db, mux
+	handler, err := Register(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return db, handler
 }
 
 func send(t *testing.T, mux http.Handler, cookie *http.Cookie, method, path, kind, body string, status int) *httptest.ResponseRecorder {
@@ -218,8 +220,10 @@ func TestFailedImportCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	mux := http.NewServeMux()
-	Register(mux, db)
+	mux, err := Register(db)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const text = "Chapter I\nPrivate text"
 	checkEmpty := func() {
 		t.Helper()

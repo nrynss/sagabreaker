@@ -294,6 +294,12 @@ type RecapService struct {
 	inflight map[string]*recapCall
 	keys     map[string]string
 	keyOrder []string
+	// stageCommitHook, when set, runs in stageGenerate right after
+	// the projection stage commits and before the published result
+	// is read-modelled. Test seam only (nil in production): it lets
+	// a test erase mid-flight in exactly the window where the final
+	// Generate view check must refuse the committed result.
+	stageCommitHook func()
 }
 
 // NewRecapService builds a recap service over one reader's views.
@@ -305,6 +311,14 @@ func NewRecapService(rd *Reader, stages *analysis.Stages, admission *analysis.Ad
 	return &RecapService{
 		db: db, reader: rd, stages: stages, admission: admission, atlas: atlas,
 		inflight: make(map[string]*recapCall), keys: make(map[string]string),
+	}
+}
+
+// SetStageCommitHookForTest installs the stage-commit test seam
+// (see stageCommitHook). Test-only; call before Generate.
+func (s *RecapService) SetStageCommitHookForTest(fn func()) {
+	if s != nil {
+		s.stageCommitHook = fn
 	}
 }
 
@@ -1621,6 +1635,16 @@ func (s *RecapService) Generate(ctx context.Context, owner, analysisID, sessionI
 		s.mu.Unlock()
 		select {
 		case <-call.done:
+			// The waiter re-checks its OWN view before accepting
+			// the leader's result: an erasure (or limit change)
+			// that revoked this waiter's view while the leader
+			// generated must refuse the shared result too, even
+			// when the generation committed before the revoke.
+			if call.err == nil {
+				if cerr := v.Check(); cerr != nil {
+					return RecapResult{}, cerr
+				}
+			}
 			return call.res, call.err
 		case <-ctx.Done():
 			return RecapResult{}, ctx.Err()
@@ -1639,6 +1663,16 @@ func (s *RecapService) Generate(ctx context.Context, owner, analysisID, sessionI
 		}()
 		return s.generateOnce(v, owner, analysisID, scope, snap)
 	}()
+	if err == nil {
+		// Final liveness check before the result is published to
+		// the leader's caller or stored for waiters: a generation
+		// that committed before an erasure revoked this view must
+		// still be refused here, so no caller receives a recap for
+		// a work that no longer exists.
+		if cerr := v.Check(); cerr != nil {
+			res, err = RecapResult{}, cerr
+		}
+	}
 	s.mu.Lock()
 	call.res = res
 	call.err = err
@@ -1776,6 +1810,9 @@ func (s *RecapService) stageGenerate(v *View, owner, analysisID string, scope Sc
 	outcome, err := s.runProjectionStage(v, owner, analysisID, scope, reg, doc, effective, throughResolved, mode, committedBefore, nil)
 	if err != nil {
 		return RecapResult{}, err
+	}
+	if s.stageCommitHook != nil {
+		s.stageCommitHook()
 	}
 	recap, err := s.recapFromPublished(v.Context(), owner, analysisID, scope, effective, throughResolved, lastSaved, outcome.pub, outcome.parsed, reg, chapters)
 	if err != nil {

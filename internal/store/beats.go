@@ -1046,7 +1046,8 @@ func (s *Store) Detail(ctx context.Context, owner, analysisID string, through in
 	}
 	defer tx.Rollback()
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses WHERE id=? AND owner=?)`,
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses a JOIN works w ON w.id=a.work_id WHERE a.id=? AND a.owner=? AND w.erasing=0
+		AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done'))`,
 		analysisID, owner).Scan(&exists); err != nil {
 		return StoredDetail{}, err
 	}
@@ -1421,7 +1422,8 @@ func (s *Store) StageProjections(ctx context.Context, owner, analysisID, stage s
 	}
 	defer tx.Rollback()
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses WHERE id=? AND owner=?)`,
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses a JOIN works w ON w.id=a.work_id WHERE a.id=? AND a.owner=? AND w.erasing=0
+		AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done'))`,
 		analysisID, owner).Scan(&exists); err != nil {
 		return nil, err
 	}

@@ -45,7 +45,8 @@ func (s *Store) CreateSession(ctx context.Context, owner, workID string) (string
 		return "", err
 	}
 	err = s.insertOwned(ctx, `INSERT INTO reading_sessions(id,work_id,owner)
- SELECT ?,id,? FROM works WHERE id=? AND (owner=? OR public=1)`, key, owner, workID, owner)
+ SELECT ?,id,? FROM works WHERE id=? AND (owner=? OR public=1) AND erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=? AND eo.work_id=works.id AND eo.state<>'done')`, key, owner, workID, owner, owner)
 	if err != nil {
 		return "", err
 	}
@@ -54,7 +55,8 @@ func (s *Store) CreateSession(ctx context.Context, owner, workID string) (string
 
 const currentScope = `SELECT s.owner,s.id,s.work_id,w.edition_hash,s.through_chapter,s.scope_revision
  FROM reading_sessions s JOIN works w ON w.id=s.work_id
- WHERE s.owner=? AND s.id=? AND (w.owner=s.owner OR w.public=1)`
+ WHERE s.owner=? AND s.id=? AND (w.owner=s.owner OR w.public=1) AND w.erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=s.owner AND eo.work_id=s.work_id AND eo.state<>'done')`
 
 func scanScope(row *sql.Row) (ReadingScope, error) {
 	var v ReadingScope
@@ -129,7 +131,8 @@ func (s *Store) AppendScopedMessage(ctx context.Context, v ReadingScope, m Messa
 	err := s.insertOwned(ctx, `INSERT INTO messages(session_id,scope_revision,role,body)
  SELECT s.id,s.scope_revision,?,? FROM reading_sessions s JOIN works w ON w.id=s.work_id
  WHERE s.owner=? AND s.id=? AND s.work_id=? AND w.edition_hash=?
- AND s.through_chapter=? AND s.scope_revision=? AND (w.owner=s.owner OR w.public=1)`,
+ AND s.through_chapter=? AND s.scope_revision=? AND (w.owner=s.owner OR w.public=1) AND w.erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=s.owner AND eo.work_id=s.work_id AND eo.state<>'done')`,
 		m.Role, m.Body, v.Owner, v.ID, v.WorkID, v.EditionHash, v.Through, v.Revision)
 	if errors.Is(err, ErrNotFound) {
 		return ErrStaleScope

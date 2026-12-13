@@ -31,6 +31,10 @@ var (
 type Store struct {
 	db    *sqlite.DB
 	media *mediastore.Store
+	// eraseBlobHook, when set, runs before a blob deletion during
+	// erasure and may refuse it. Test seam only (nil in production):
+	// it lets a test prove a failed blob delete is retried on resume.
+	eraseBlobHook func(ctx context.Context, blobID string) error
 }
 
 // privateDir protects SQLite (including its sidecars) and media together,

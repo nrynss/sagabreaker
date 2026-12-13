@@ -166,6 +166,14 @@ func NewStages(db *store.Store, admission *Admission, c *keelcache.Cache, runner
 // database. The stage kind is non-idempotent with one attempt, so
 // startup interrupts unfinished stages rather than resuming paid work.
 func OpenRunner(ctx context.Context, db *store.Store, broker *stream.Broker, limit int) (*job.Runner, error) {
+	return OpenRunnerWithKinds(ctx, db, broker, limit, nil)
+}
+
+// OpenRunnerWithKinds is OpenRunner plus caller-registered extra job
+// kinds (for example the Keel erase kind, whose resume work rebuilds
+// deletion targets from the store's persisted erasure ledger). Extra
+// kinds may not replace the stage kind.
+func OpenRunnerWithKinds(ctx context.Context, db *store.Store, broker *stream.Broker, limit int, extra map[string]job.Kind) (*job.Runner, error) {
 	js, err := jobsql.Open(ctx, jobsql.Config{DB: db.DB()})
 	if err != nil {
 		return nil, err
@@ -173,13 +181,19 @@ func OpenRunner(ctx context.Context, db *store.Store, broker *stream.Broker, lim
 	if limit <= 0 {
 		limit = 4
 	}
+	kinds := map[string]job.Kind{
+		StageKind: {Limit: limit, Idempotent: false, MaxAttempts: 1},
+	}
+	for name, kind := range extra {
+		if name != StageKind {
+			kinds[name] = kind
+		}
+	}
 	return job.Open(ctx, job.Config{
 		Broker:         broker,
 		Store:          js,
 		MaxResultBytes: savant.MaxResponseBytes,
-		Kinds: map[string]job.Kind{
-			StageKind: {Limit: limit, Idempotent: false, MaxAttempts: 1},
-		},
+		Kinds:          kinds,
 	})
 }
 
@@ -345,7 +359,32 @@ func (s *Stages) prepare(ctx context.Context, in Spec) (prepared, error) {
 			}
 		}
 	}
+	if err := s.checkNotErased(ctx, owner, spec.Scope.WorkID); err != nil {
+		return prepared{}, err
+	}
 	return prepared{spec: spec, job: row, key: key}, nil
+}
+
+// checkNotErased is the maker/publish erasure gate (T6.1): once an
+// erasure for this owner+work has begun, no maker may start, persist a
+// validated projection, or publish -- even one that was already inside
+// the provider when the erasure began. The refusal is ErrNotFound
+// (wrapped with ErrErased) so erased works stay indistinguishable from
+// missing ones. Commit-time enforcement is layered: this check, the
+// store's erasure-guarded writes, and CommitStageScoped's in-
+// transaction scope re-read (the scope query itself refuses erased
+// works), so a maker racing BeginErase either commits entirely before
+// revocation (and is then invalidated and deleted by the erasure) or
+// fails closed and can never resurrect the work.
+func (s *Stages) checkNotErased(ctx context.Context, owner, workID string) error {
+	blocked, err := s.db.EraseBlocked(ctx, owner, workID)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return errors.Join(store.ErrNotFound, store.ErrErased)
+	}
+	return nil
 }
 
 // Run executes one stage synchronously through the coalescing cache and
@@ -436,6 +475,9 @@ func (s *Stages) chargePending(ctx context.Context, ref string) (bool, error) {
 func (s *Stages) make(ctx context.Context, p prepared) (keelcache.Result, error) {
 	spec := p.spec
 	owner := spec.Scope.Owner
+	if err := s.checkNotErased(ctx, owner, spec.Scope.WorkID); err != nil {
+		return keelcache.Result{}, err
+	}
 	row, err := s.db.StageJobByID(ctx, owner, p.job.ID)
 	if err != nil {
 		return keelcache.Result{}, err
@@ -467,6 +509,9 @@ func (s *Stages) make(ctx context.Context, p prepared) (keelcache.Result, error)
 
 	lo, hi := spec.RangeLo, spec.RangeHi
 	for attempt := 1; attempt <= spec.MaxAttempts; attempt++ {
+		if err := s.checkNotErased(ctx, owner, spec.Scope.WorkID); err != nil {
+			return keelcache.Result{}, err
+		}
 		callID, err := s.db.StartCall(ctx, owner, row.ID, spec.Model)
 		if err != nil {
 			return keelcache.Result{}, err
@@ -493,6 +538,12 @@ func (s *Stages) make(ctx context.Context, p prepared) (keelcache.Result, error)
 			if err := s.validateLocal(spec, transformed); err != nil {
 				s.saveReply(ctx, owner, callID, result.Raw)
 				s.failOrUncertain(ctx, owner, row.ID, callID, err)
+				return keelcache.Result{}, err
+			}
+			// Commit-time gate: an erasure that began while the
+			// provider ran refuses the validated write, so this
+			// maker returns an error and the cache stores nothing.
+			if err := s.checkNotErased(ctx, owner, spec.Scope.WorkID); err != nil {
 				return keelcache.Result{}, err
 			}
 			if err := s.setValidated(ctx, owner, row.ID, transformed); err != nil {
@@ -606,6 +657,9 @@ func (s *Stages) checkScope(ctx context.Context, spec Spec) error {
 func (s *Stages) publish(ctx context.Context, p prepared, payload []byte) (int64, []byte, error) {
 	spec := p.spec
 	owner := spec.Scope.Owner
+	if err := s.checkNotErased(ctx, owner, spec.Scope.WorkID); err != nil {
+		return 0, nil, err
+	}
 	row, err := s.db.StageJobByID(ctx, owner, p.job.ID)
 	if err != nil {
 		return 0, nil, err
