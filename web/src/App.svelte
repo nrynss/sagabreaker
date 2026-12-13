@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { ShortcutDispatcher, ShortcutRegistry } from '@nrynss/chaaya/shortcuts'
   import { theme, themeToggleLabel } from '@nrynss/chaaya/theme'
   import {
@@ -20,13 +20,19 @@
   } from '@lucide/svelte'
   import Atlas from './lib/Atlas.svelte'
   import {
+    AtlasApiError,
     createAtlasStorylineSource,
     provisionAnalysis,
     storylineMatchForTarget,
     type StorylineData,
   } from './lib/atlas/storyline/api'
   import { createExplorerStore, scopeKeyFor } from './lib/atlas/explorer/store.svelte'
-  import { overviewCastCharacters, resolveMentionsLocal } from './lib/atlas/explorer/api'
+  import {
+    fetchRelations,
+    overviewCastCharacters,
+    resolveMentionsLocal,
+    type RelationTransition,
+  } from './lib/atlas/explorer/api'
   import {
     fixtureExplorerData,
     fixtureExplorerThreads,
@@ -151,9 +157,14 @@
           ? fixtureCast.restricted
           : fixtureCast.whole,
   )
+  // Persisted relationship transitions for the remote scope (T8.7
+  // F2), fetched below from the relations endpoint once a cast
+  // exists. Empty until that lands — and honestly empty when the
+  // scenes stage has not run for this edition, never fixture data.
+  let remoteTransitions = $state<RelationTransition[]>([])
   let remoteExplorerData = $derived.by((): ExplorerData | undefined => {
     if (!remote || !storylineData) return undefined
-    return { ...storylineData, threads: storylineData.threads ?? [], transitions: [] }
+    return { ...storylineData, threads: storylineData.threads ?? [], transitions: remoteTransitions }
   })
   // Legacy focus paragraph thread derives from the explorer store
   // (sole truth): map store thread id → title → fixture thread entry.
@@ -188,18 +199,51 @@
   const urlAnalysisId = recapAnalysisIdFromSearch(location.search)
   let remoteAnalysisId = $state(urlAnalysisId)
   let provisionedFor = ''
+  // Reader passcode shared by every gate-protected POST (T8.7 F1):
+  // provision, question creation, recap generation, detail
+  // promotion. On a passcode-configured deployment the first
+  // provision attempt answers 403 passcode_required; the status
+  // area then shows the unlock prompt (same password field shape
+  // as the question panel's) and Unlock retries provisioning with
+  // the entered passcode instead of dead-ending on the generic
+  // unavailable error. `provisionRetry` is the explicit retry
+  // trigger so typing the passcode never spams attempts; the
+  // passcode itself is read untracked for the same reason.
+  let passcode = $state('')
+  let passcodeNeeded = $state(false)
+  let passcodeRejected = $state(false)
+  let provisionRetry = $state(0)
+  function needsPasscode(error: unknown): boolean {
+    return (
+      error instanceof AtlasApiError &&
+      error.status === 403 &&
+      (error.code === 'passcode_required' || error.code === undefined)
+    )
+  }
+  function unlockAtlas() {
+    provisionRetry++
+  }
   $effect(() => {
     const work = remote
+    void provisionRetry
     if (!work) {
       remoteOpenAttempted = false
       provisionExtraction = ''
       remoteAnalysisId = urlAnalysisId
+      passcodeNeeded = false
+      passcodeRejected = false
       return
     }
     const key = work.id + ':' + work.session
     remoteOpenAttempted = true
     if (urlAnalysisId) {
       remoteAnalysisId = urlAnalysisId
+      // Host-supplied analysis: provisioning never runs here, so an
+      // Unlock click (provisionRetry) is the only prompt-clearing
+      // signal available — a recap 403 will re-show it if the
+      // entered passcode is still wrong.
+      passcodeNeeded = false
+      passcodeRejected = false
       return
     }
     if (provisionedFor !== key) {
@@ -208,19 +252,39 @@
       // another work's analysis_id.
       remoteAnalysisId = ''
       provisionExtraction = ''
+      passcodeNeeded = false
+      passcodeRejected = false
     }
-    if (provisionedFor === key && remoteAnalysisId) return
+    if (provisionedFor === key && remoteAnalysisId) {
+      // Already provisioned (the passcode was accepted then): an
+      // Unlock retry landing here must not leave a stale prompt.
+      passcodeNeeded = false
+      passcodeRejected = false
+      return
+    }
     const controller = new AbortController()
     provisionError = ''
-    provisionAnalysis(work, { start: true, signal: controller.signal })
+    const attemptPasscode = untrack(() => passcode)
+    provisionAnalysis(work, { start: true, signal: controller.signal, passcode: attemptPasscode })
       .then((provisioned) => {
         if (controller.signal.aborted) return
         provisionExtraction = provisioned.extraction ?? ''
         provisionedFor = key
         remoteAnalysisId = provisioned.analysis_id
+        passcodeNeeded = false
+        passcodeRejected = false
       })
-      .catch(() => {
-        if (!controller.signal.aborted) provisionError = 'Atlas preparation unavailable.'
+      .catch((error) => {
+        if (controller.signal.aborted) return
+        if (needsPasscode(error)) {
+          // Expected first-visit state on a passcode-configured
+          // deployment: prompt (and retry from there), never the
+          // permanent unavailable error.
+          passcodeNeeded = true
+          passcodeRejected = attemptPasscode !== ''
+        } else {
+          provisionError = 'Atlas preparation unavailable.'
+        }
       })
     return () => controller.abort()
   })
@@ -298,6 +362,33 @@
     })()
     return () => controller.abort()
   })
+  // Relationship transitions for the remote scope (T8.7 F2): one
+  // stored GET of the current fold (never a POST, never inference)
+  // once the overview cast exists; the Relationships slider scrubs
+  // these transitions client-side. A 404 (no cast recorded yet) or
+  // an empty fold (scenes stage not run for this edition) stays
+  // honestly empty — the sequence+scope guard mirrors the
+  // storyline load so a stale scope can never resurrect its edges.
+  let relationsSeq = 0
+  $effect(() => {
+    const work = remote
+    const analysisId = remoteAnalysisId
+    const hasCast = !!storylineData?.characters?.length
+    remoteTransitions = []
+    if (!work || !analysisId || !hasCast) return
+    const controller = new AbortController()
+    const seq = ++relationsSeq
+    const scope = explorerScopeKey
+    fetchRelations(work, analysisId, {}, controller.signal)
+      .then((view) => {
+        if (!controller.signal.aborted && seq === relationsSeq && scope === explorerScopeKey)
+          remoteTransitions = view.transitions
+      })
+      .catch(() => {
+        // No persisted relations at this limit yet: empty is honest.
+      })
+    return () => controller.abort()
+  })
   let recapData = $state<Recap | null>(null)
   let recapBusy = $state(false)
   let recapError = $state('')
@@ -370,8 +461,20 @@
           remoteAnalysisId,
           work.revision,
           'recap-' + work.session + '-' + work.revision,
+          undefined,
+          undefined,
+          passcode,
         )
-        if (recapRequestCurrent(token)) recapData = generated
+        if (recapRequestCurrent(token)) {
+          recapData = generated
+          // A gated POST just accepted the entered passcode, so
+          // the unlock prompt has done its job. Clear it here
+          // because the provision effect early-returns in
+          // host-analysis / already-provisioned modes and would
+          // otherwise never clear a recap-triggered prompt.
+          passcodeNeeded = false
+          passcodeRejected = false
+        }
       } else if (recapRequestCurrent(token)) {
         if (remote && remoteOpenAttempted) {
           // No analysis for this real book: empty + error, never the
@@ -382,10 +485,18 @@
           recapData = remote ? fixtureRecapForThrough(remote.through) : fixtureRecap('entire_work')
         }
       }
-    } catch {
+    } catch (error) {
       if (recapRequestCurrent(token)) {
         recapData = null
         recapError = 'Recap unavailable.'
+        // A passcode-less generate on a gated deployment must not
+        // dead-end here: surface the same unlock prompt as
+        // provisioning; after unlocking, the panel's Retry replays
+        // this identical idempotency key with the passcode sent.
+        if (needsPasscode(error)) {
+          passcodeNeeded = true
+          passcodeRejected = passcode !== ''
+        }
       }
     }
     if (recapRequestCurrent(token)) recapBusy = false
@@ -749,6 +860,27 @@
           {#if provisionError}<br /><span role="alert">{provisionError}</span>{/if}
           {#if storylineError}<br /><span role="alert">{storylineError}</span>{/if}
         </p>
+        {#if passcodeNeeded}
+          <form
+            class="unlock"
+            onsubmit={(event) => {
+              event.preventDefault()
+              unlockAtlas()
+            }}
+          >
+            <label>
+              Reader passcode
+              <input
+                type="password"
+                aria-label="Reader passcode"
+                autocomplete="off"
+                bind:value={passcode}
+              />
+            </label>
+            <button type="submit">Unlock atlas</button>
+            {#if passcodeRejected}<span role="alert">Passcode not accepted — try again.</span>{/if}
+          </form>
+        {/if}
       {:else if states[analysis]}<p class="status" role="status">{states[analysis]}</p>{/if}
       {#if mapped}
         <Atlas
@@ -854,6 +986,7 @@
         />
         <Questions
           bind:this={questions}
+          bind:passcode
           work={remote}
           {chapter}
           {read}

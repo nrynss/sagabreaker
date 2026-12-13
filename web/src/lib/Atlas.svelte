@@ -118,10 +118,11 @@
 </div>
 <!--
   With provisioned remote data (T8.2) the explorer renders the real
-  scoped picture; without it the fixture demo remains. Detail
-  promotion (onRequestDetail via explorer/api requestChapterDetail)
-  and relations transitions (fetchRelations) stay explicit future
-  wiring — never automatic on mount, scroll or slider movement.
+  scoped picture; without it the fixture demo remains. Relations
+  transitions arrive via the host app's stored GET (App fetches
+  fetchRelations once a cast exists — T8.7 F2). Detail promotion
+  (onRequestDetail via explorer/api requestChapterDetail) remains
+  explicit user-action wiring with no App caller yet.
 -->
 <Explorer
   data={data}

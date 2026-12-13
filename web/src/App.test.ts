@@ -997,3 +997,367 @@ it('does not resurrect a broader recap from a refetch that resolves after the sc
     globalThis.fetch = originalFetch
   }
 })
+
+it('unlocks provisioning after a passcode_required refusal and retries with the header (T8.7 F1)', async () => {
+  window.history.replaceState({}, '', '/')
+  const user = userEvent.setup()
+  const workPayload = {
+    id: 'w-unlock',
+    title: 'Unlock tale',
+    session: 's-unlock',
+    revision: 1,
+    through: 0,
+    ready: true,
+    chapters: [{ ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false }],
+  }
+  const storedRecap = {
+    mode: 'entire_work',
+    through_chapter: 0,
+    through_resolved_chapter: 1,
+    last_saved_chapter: 1,
+    recent_events: [],
+    last_appearances: [],
+    open_threads: [],
+    suggestions: [],
+    provenance: {},
+  }
+  const provisionPasscodes: (string | null)[] = []
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/analyses')) {
+      const header = new Headers(init?.headers).get('X-Passcode')
+      provisionPasscodes.push(header)
+      if (header !== 's3cret') {
+        return Response.json(
+          { error: { code: 'passcode_required', message: 'a shared passcode is required' } },
+          { status: 403 },
+        )
+      }
+      return Response.json({
+        analysis_id: 'ana-unlock',
+        work_id: 'w-unlock',
+        session_id: 's-unlock',
+        created: true,
+        extraction: 'committed',
+      })
+    }
+    if (url.includes('/atlas/relations')) return Response.json({ transitions: [], edges: [] })
+    if (url.includes('/atlas')) {
+      return Response.json({
+        work_id: 'w-unlock',
+        analysis_id: 'ana-unlock',
+        session_id: 's-unlock',
+        scope_revision: 1,
+        through_chapter: 0,
+        through_resolved_chapter: 1,
+        revision: 1,
+        partial: false,
+        overview: {
+          through_chapter: 0,
+          characters: [{ id: 'mina-unlock', name: 'Unlocked Mina', aliases: [] }],
+          beats: [],
+          threads: [],
+        },
+        detail_beats: [],
+        scenes: [],
+        stages: [{ stage: 'overview', status: 'committed', through_chapter: 0 }],
+      })
+    }
+    if (url.includes('/continuity')) return Response.json({ findings: [] })
+    if (url.includes('/recap')) return Response.json(storedRecap)
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.startsWith('/works') && init?.method === 'POST') return Response.json(workPayload)
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.showModal = () => {
+        d.open = true
+      }
+      d.close = () => {
+        d.open = false
+      }
+    })
+    await user.click(screen.getByRole('button', { name: 'Open book' }))
+    await user.type(screen.getByLabelText('Title'), 'Unlock tale')
+    await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
+    await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    // First-visit refusal prompts instead of the permanent error.
+    const passInput = await screen.findByLabelText('Reader passcode')
+    expect(await screen.findByRole('button', { name: 'Unlock atlas' })).toBeTruthy()
+    expect(screen.queryByText('Atlas preparation unavailable.')).toBeNull()
+    expect(passInput.getAttribute('type')).toBe('password')
+    // A wrong passcode is refused again, with an honest hint.
+    await user.type(passInput, 'wrong')
+    await user.click(screen.getByRole('button', { name: 'Unlock atlas' }))
+    expect(await screen.findByText('Passcode not accepted — try again.')).toBeTruthy()
+    // The correct passcode retries provisioning with the header and
+    // the provisioned atlas loads. (Re-query: the retry re-rendered
+    // the prompt, so the first reference may be detached.)
+    const retryInput = await screen.findByLabelText('Reader passcode')
+    await user.clear(retryInput)
+    await user.type(retryInput, 's3cret')
+    await user.click(screen.getByRole('button', { name: 'Unlock atlas' }))
+    expect(await screen.findByText('Overview stage: committed')).toBeTruthy()
+    expect(provisionPasscodes).toEqual([null, 'wrong', 's3cret'])
+    expect(screen.queryByText('Atlas preparation unavailable.')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Unlock atlas' })).toBeNull()
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+it('feeds fetched relationship transitions into the remote explorer slider (T8.7 F2)', async () => {
+  window.history.replaceState({}, '', '/')
+  const user = userEvent.setup()
+  const workPayload = {
+    id: 'w-rel',
+    title: 'Relations tale',
+    session: 's-rel',
+    revision: 1,
+    through: 0,
+    ready: true,
+    chapters: [
+      { ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false },
+      { ordinal: 2, title: 'Chapter 2', start: 20, end: 40, uncertain: false },
+    ],
+  }
+  let relationsGets = 0
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/analyses')) {
+      return Response.json({
+        analysis_id: 'ana-rel',
+        work_id: 'w-rel',
+        session_id: 's-rel',
+        created: true,
+        extraction: 'committed',
+      })
+    }
+    if (url.includes('/atlas/relations')) {
+      relationsGets++
+      return Response.json({
+        through_chapter: 0,
+        transitions: [
+          {
+            id: 'rel-1',
+            from_character_id: 'mina-rel',
+            from_name: 'Relations Mina',
+            to_character_id: 'wren-rel',
+            to_name: 'Relations Wren',
+            kind: 'ally',
+            direction: 'mutual',
+            chapter: 1,
+            quote: 'Stored text.',
+          },
+          {
+            id: 'rel-2',
+            from_character_id: 'mina-rel',
+            from_name: 'Relations Mina',
+            to_character_id: 'teo-rel',
+            to_name: 'Relations Teo',
+            kind: 'ally',
+            direction: 'mutual',
+            chapter: 2,
+            quote: 'Stored text.',
+          },
+        ],
+        edges: [],
+      })
+    }
+    if (url.includes('/atlas')) {
+      return Response.json({
+        work_id: 'w-rel',
+        analysis_id: 'ana-rel',
+        session_id: 's-rel',
+        scope_revision: 1,
+        through_chapter: 0,
+        through_resolved_chapter: 2,
+        revision: 1,
+        partial: false,
+        overview: {
+          through_chapter: 0,
+          characters: [
+            { id: 'mina-rel', name: 'Relations Mina', aliases: [] },
+            { id: 'wren-rel', name: 'Relations Wren', aliases: [] },
+            { id: 'teo-rel', name: 'Relations Teo', aliases: [] },
+          ],
+          beats: [],
+          threads: [],
+        },
+        detail_beats: [],
+        scenes: [],
+        stages: [{ stage: 'overview', status: 'committed', through_chapter: 0 }],
+      })
+    }
+    if (url.includes('/continuity')) return Response.json({ findings: [] })
+    if (url.includes('/recap')) return Response.json({ error: { message: 'not found' } }, { status: 404 })
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.startsWith('/works') && init?.method === 'POST') return Response.json(workPayload)
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.showModal = () => {
+        d.open = true
+      }
+      d.close = () => {
+        d.open = false
+      }
+    })
+    await user.click(screen.getByRole('button', { name: 'Open book' }))
+    await user.type(screen.getByLabelText('Title'), 'Relations tale')
+    await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
+    await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    // The fetched transitions (not the hard-wired []) drive the
+    // slider: both edges at the end, scrubbing back drops them.
+    const slider = (await screen.findByRole('slider', {
+      name: 'Relationship time',
+    })) as HTMLInputElement
+    await vi.waitFor(() => expect(relationsGets).toBeGreaterThan(0))
+    const expectEdges = async (re: RegExp) =>
+      vi.waitFor(() => expect(screen.getAllByText(re).length).toBeGreaterThan(0))
+    await expectEdges(/2 edges/)
+    expect(screen.queryByText(/No relationships recorded yet/)).toBeNull()
+    slider.focus()
+    await user.keyboard('{Home}')
+    await expectEdges(/0 edges/)
+    await user.keyboard('{ArrowRight}')
+    await expectEdges(/1 edge\b/)
+    await user.keyboard('{End}')
+    await expectEdges(/2 edges/)
+    // Remote data only: the fetched transitions drive the edge list,
+    // and no bell-book fixture recap/cast copy leaks in. (The legacy
+    // top chart legend is fixture-labelled by design in Atlas.svelte;
+    // that pre-existing surface is outside this wiring.)
+    const body = document.body.textContent ?? ''
+    expect(body).toContain('Relations Mina')
+    expect(body).toContain('ally · mutual — Relations Wren · Chapter 1')
+    expect(body).toContain('ally · mutual — Relations Teo · Chapter 2')
+    expect(body).not.toContain('green coat set down a brass token')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+it('clears a recap-triggered unlock prompt in host analysis mode after unlock and successful retry (T8.7 round 3)', async () => {
+  window.history.replaceState({}, '', '/?analysis_id=ana1')
+  const user = userEvent.setup()
+  const workPayload = {
+    id: 'w-host',
+    title: 'Host tale',
+    session: 's-host',
+    revision: 1,
+    through: 0,
+    ready: true,
+    chapters: [{ ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false }],
+  }
+  const unlockedRecap = {
+    mode: 'entire_work',
+    through_chapter: 0,
+    through_resolved_chapter: 1,
+    last_saved_chapter: 1,
+    recent_events: [
+      {
+        text: 'Unlocked recap statement.',
+        chapter: 1,
+        quote: 'Stored text.',
+        character_ids: [],
+        thread_ids: [],
+        beat_ids: [],
+        passage: {
+          chapter: 1,
+          original: { Start: 5, End: 17 },
+          normalized: { Start: 5, End: 17 },
+          before: '',
+          highlight: 'Stored text.',
+          after: '',
+        },
+      },
+    ],
+    last_appearances: [],
+    open_threads: [],
+    suggestions: [],
+    provenance: { recent_events: 'fallback_qa', last_appearances: 'fallback_qa', open_threads: 'fallback_qa' },
+  }
+  const recapPasscodes: (string | null)[] = []
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/recap') && init?.method === 'POST') {
+      const header = new Headers(init?.headers).get('X-Passcode')
+      recapPasscodes.push(header)
+      if (header !== 's3cret') {
+        return Response.json(
+          { error: { code: 'passcode_required', message: 'a shared passcode is required' } },
+          { status: 403 },
+        )
+      }
+      return Response.json(unlockedRecap)
+    }
+    if (url.includes('/recap')) {
+      return Response.json({ error: { message: 'not found' } }, { status: 404 })
+    }
+    if (url.includes('/atlas')) {
+      return Response.json({
+        work_id: 'w-host',
+        analysis_id: 'ana1',
+        session_id: 's-host',
+        scope_revision: 1,
+        through_chapter: 0,
+        through_resolved_chapter: 1,
+        revision: 1,
+        partial: false,
+        overview: { through_chapter: 0, characters: [], beats: [], threads: [] },
+        detail_beats: [],
+        scenes: [],
+        stages: [{ stage: 'overview', status: 'committed', through_chapter: 0 }],
+      })
+    }
+    if (url.includes('/continuity')) return Response.json({ findings: [] })
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.startsWith('/works') && init?.method === 'POST') return Response.json(workPayload)
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.showModal = () => {
+        d.open = true
+      }
+      d.close = () => {
+        d.open = false
+      }
+    })
+    await user.click(screen.getByRole('button', { name: 'Open book' }))
+    await user.type(screen.getByLabelText('Title'), 'Host tale')
+    await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
+    await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    // Host-analysis mode: stored recap GET 404s to the empty state;
+    // Generate without a passcode is refused by the gate.
+    await user.click(await screen.findByRole('button', { name: 'Generate recap' }))
+    expect(await screen.findByText('Recap unavailable.')).toBeTruthy()
+    const passInput = await screen.findByLabelText('Reader passcode')
+    expect(await screen.findByRole('button', { name: 'Unlock atlas' })).toBeTruthy()
+    // Unlock with the correct passcode: in host mode the provision
+    // effect early-returns, yet the prompt must clear (round-3 fix).
+    await user.type(passInput, 's3cret')
+    await user.click(screen.getByRole('button', { name: 'Unlock atlas' }))
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Unlock atlas' })).toBeNull())
+    // The panel Retry replays the generate with the passcode sent;
+    // the recap lands and the prompt stays gone.
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Unlocked recap statement.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Unlock atlas' })).toBeNull()
+    expect(recapPasscodes).toEqual([null, 's3cret'])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

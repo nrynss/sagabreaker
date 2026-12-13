@@ -1,5 +1,5 @@
 import type { Match, Work } from '../ingest/client'
-import { AtlasApiError, type FetchLike } from '../atlas/storyline/api'
+import { AtlasApiError, apiErrorCode, type FetchLike } from '../atlas/storyline/api'
 
 /**
  * Typed client for the T5.3 recap routes
@@ -87,7 +87,7 @@ async function getJson<T>(
       data && typeof data === 'object' && 'error' in data
         ? (((data as { error?: { message?: string } }).error?.message) ?? undefined)
         : undefined
-    throw new AtlasApiError(message ?? 'Recap unavailable.', response.status)
+    throw new AtlasApiError(message ?? 'Recap unavailable.', response.status, apiErrorCode(data))
   }
   if (data === null || data === undefined) throw new AtlasApiError('Recap unavailable.', response.status)
   return data as T
@@ -120,6 +120,7 @@ export async function generateRecap(
   idempotencyKey: string,
   signal?: AbortSignal,
   fetchFn?: FetchLike,
+  passcode = '',
 ): Promise<Recap> {
   const key = typeof idempotencyKey === 'string' ? idempotencyKey.trim() : ''
   if (!key || key.length > 256) throw new AtlasApiError('Invalid idempotency key.', 400)
@@ -134,6 +135,10 @@ export async function generateRecap(
       Accept: 'application/json',
       'Content-Type': 'application/json',
       'Idempotency-Key': key,
+      // Gate-protected POST (see provisionAnalysis): send the reader
+      // passcode when the app has one, or the server answers 403
+      // passcode_required before any provider call is made.
+      ...(passcode ? { 'X-Passcode': passcode } : {}),
     },
     body: JSON.stringify({ analysis_id: analysisId, scope_revision: scopeRevision }),
   })
@@ -143,7 +148,7 @@ export async function generateRecap(
       data && typeof data === 'object' && 'error' in data
         ? (((data as { error?: { message?: string } }).error?.message) ?? undefined)
         : undefined
-    throw new AtlasApiError(message ?? 'Recap unavailable.', response.status)
+    throw new AtlasApiError(message ?? 'Recap unavailable.', response.status, apiErrorCode(data))
   }
   return normalizeRecap(data as Recap)
 }

@@ -59,6 +59,24 @@ it('detail promotion posts chapter selection with idempotency key and no through
   expect(JSON.parse(init?.body as string)).toEqual({ analysis_id: 'ana1', scope_revision: 2, chapter: 2 })
 })
 
+it('sends the reader passcode header on detail promotion only when one is set', async () => {
+  const withPass = vi.fn(async () => Response.json({ id: 'job1', status: 'queued' }, { status: 202 })) as unknown as FetchLike
+  await requestChapterDetail(work, 'ana1', 2, { chapter: 2 }, 'key-1', undefined, withPass, 's3cret')
+  expect(
+    new Headers((withPass as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1]?.headers).get(
+      'X-Passcode',
+    ),
+  ).toBe('s3cret')
+
+  const withoutPass = vi.fn(async () => Response.json({ id: 'job1', status: 'queued' }, { status: 202 })) as unknown as FetchLike
+  await requestChapterDetail(work, 'ana1', 2, { chapter: 2 }, 'key-1', undefined, withoutPass)
+  expect(
+    new Headers((withoutPass as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1]?.headers).get(
+      'X-Passcode',
+    ),
+  ).toBeNull()
+})
+
 it('detail promotion validates key and scope revision before any fetch', async () => {
   const fetchFn = vi.fn(async () => Response.json({ id: 'job1' })) as unknown as FetchLike
   await expect(requestChapterDetail(work, 'ana1', 2, { chapter: 2 }, '', undefined, fetchFn)).rejects.toMatchObject({

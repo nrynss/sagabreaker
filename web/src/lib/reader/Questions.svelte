@@ -21,6 +21,10 @@
     explorer,
     resolveMentions: resolveMentionsForAnswer,
     onSelectCharacter,
+    // Shared with the host app (T8.7 F1): the passcode entered here —
+    // or in the app's atlas-unlock prompt — is reused for provision,
+    // recap generation and detail promotion, so a reader unlocks once.
+    passcode = $bindable(''),
   }: {
     work: Work
     chapter: number
@@ -30,6 +34,7 @@
     explorer?: ExplorerStore
     resolveMentions?: (text: string) => readonly ResolvedMention[]
     onSelectCharacter?: (characterId: string) => void
+    passcode?: string
   } = $props()
 
   function openCitation(p: { chapter: number; original: NonNullable<Match['range']>; highlight: string }) {
@@ -73,7 +78,6 @@
   let active = $state.raw<{ turn: Turn }>()
   let busy = $derived(active !== undefined)
   let stopping = $state(false)
-  let passcode = $state('')
   let input: HTMLInputElement
   let history: HTMLDivElement
   let detach: (() => void) | undefined

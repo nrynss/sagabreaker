@@ -1531,3 +1531,343 @@ secret values appear here.
 - The `free`-rates caveat from round 1 stands: local USD 1 caps
   never bind at zero estimates; check provider-side usage before
   any sustained live exposure or non-free rates.
+
+## Public verification (T8.7)
+
+Done 2026-12-13 (issue #65) against the live deployment: fresh
+Playwright browser profiles (desktop 1280×800, mobile 390×844
+touch) exercised `https://sagabreaker.nryn.dev` end to end. **The
+public reader is not sign-off ready:** the top-line done-when
+fails because a fresh browser cannot load any remote atlas in the
+UI (finding F1 below). Questions, source reading, spoiler
+isolation at browse level, private isolation, mobile fixture
+tabs and restart survival were verified; one budgeted recap
+attempt additionally failed server-side and overshot the task's
+live-call cap (accounted precisely below). No production code
+was changed for T8.7 — remediation is for the orchestrator to
+schedule. No secret values, passcode, session IDs or origin
+address appear here.
+
+### Release identity (live, at verification time)
+
+- **Source commit:**
+  `f5934dc821e84c2445efa5323e22d9f5e665361e` (T8.6 remediation,
+  merged as `fefc616`, PR #74; single-commit branch identical
+  for all paths the `Dockerfile` copies).
+- **Image (from VPS `docker inspect`, re-read after the T8.7
+  restart):** `sagabreaker:local` →
+  **`sha256:0a48aa5ebf4e65af463ec4e286538ebca4b80d821c8455b6b959d3eb42a1a5e0`**
+  (the T8.6 `t86-fix` digest, superseding T8.5's `39c430e`);
+  container `sagabreaker-sagabreaker-1` `running (healthy)`.
+- **Tested URLs:** `https://sagabreaker.nryn.dev/` (fresh-profile
+  loads, health `200 {"provider":"configured","status":"ok"}`
+  via the Cloudflare edge; the workstation stub resolver still
+  negative-caches the name, so Chromium used
+  `--host-resolver-rules=MAP sagabreaker.nryn.dev 172.67.195.231`
+  — one of the two `dig @1.1.1.1` edge addresses — which still
+  exercises the full Cloudflare → Traefik → container path), and
+  the in-app API paths exercised by the UI (`/works/{id}/open`,
+  `…/sessions/{id}/analyses`, `…/atlas`, `…/source`,
+  `…/recap`, `/works/{id}/questions`, `/questions/{id}` +
+  `/events`). The public work is the T8.6 Bell Book edition
+  `1d0def1932c393e7720fde6ee2d46986`, opened the way a judge
+  must: **Open book → Book ID** (there is no works catalogue;
+  the header selector lists only the bundled fixtures plus the
+  just-opened remote work).
+
+### Ledger accounting (hard budget was ≤2 live calls)
+
+Baseline read **before any test** (host-side read-only SQLite
+query on the volume; the image has no `python3`/`sqlite3`):
+`inference_charges = 6` (matches the T8.6 final state).
+Timeline: whole-work UI browse 6 → API atlas 6 → question
+passcode-403 attempt 6 → whole-work question complete **7**
+(Δ+1) → restricted browse 7 → UI recap generate 7 → API
+restricted-recap generate **9** (Δ+2, see F3; the harness guard
+stopped all further live-risk steps at 9) → private/mobile/
+restart phases 9 → final **9**. Total Δ=+3 against a ≤2 cap —
+**the cap was exceeded by the single recap attempt** because
+that generation dispatches two provider calls (below), not one.
+After the stop, only zero-inference phases ran, each guarded to
+abort on any ledger increase; none moved (9→9). All 9 rows are
+settled at 0 nanos (`free` rates), model `subq-savant-1.4`, no
+pending/uncertain rows. The passcode was read server-side over
+SSH into the harness process environment only (length-checked,
+never printed, logged, screenshotted or committed); request
+headers were never captured.
+
+### Per-flow results
+
+| Flow | Result | Evidence |
+|---|---|---|
+| HTTPS / health / readiness | PASS | Edge `/healthz` 200 `configured`; in-container `/healthz`+`/readyz` identical; fresh Chromium loads the real UI at `/` with no Cloudflare interstitial (desktop + mobile) |
+| Fresh whole-work open → storyline cast lanes, Wren tap → beats → passage, relationships slider | **FAIL (F1/F2)** | Open succeeds and source renders, but provision answers `403` (below), status line shows `Atlas preparation unavailable.`, and no explorer/storyline/relationships DOM mounts — Mina/Wren/Teo are not reachable in the remote UI at all. Δ0 (403 precedes dispatch). The bundled-fixture Bell (default selection) renders its hand-authored storyline normally, which is fixture data, not the public edition |
+| Stored atlas served with zero inference (API level) | PASS | Passcode-carrying `POST …/analyses {start:true}` → `201 extraction=started`, then `GET …/atlas` 200: cast Mina/Wren/Teo, 13 beats, `scenes=[]`, relations present, stages `overview=committed`, `beats/scenes/continuity=pending`; ledger Δ0 before/after (public stage replay) |
+| Zero-inference browse (fresh open, source, recap empty state) | PASS | Ledger 6→6 across whole/restricted UI opens and source-dialog reads; recap panel shows the honest `No recap yet for this stopping point.` empty state (its GET never fires in UI — no `analysis_id` ever lands, F1) |
+| Live Q&A + deliberate reveal (whole work) | PASS | Submit without passcode → 403 turn `Enter the reader passcode, then retry.` with a `type=password` field (masked; verified attribute + length only); Retry with passcode → streamed answer completes, token counts in/out/reasoning 812/378/333 at 0 nanos, answer with exact citation (ch.4, bytes [1692,1766)) to the naming sentence; citation opens the ch.4 passage dialog with the quote highlighted. Ledger Δ+1 only |
+| Reconnect without duplicate charge | PASS (with caveats) | Snapshot GETs aborted mid-flight → UI `Connection lost. Reconnect to check this answer.`; clicking **Reconnect** (GET snapshot + events resubscribe, no POST) installs the completed answer; ledger stayed at exactly Δ+1 across the reconnect. Caveats: the harness's question-ID capture from the create response failed, so its mid-stream poll timed out and generation had already completed when Reconnect was clicked (server snapshot re-read afterwards: `complete`, revision 6, one exact citation — byte range above); and a full page reload does **not** restore the turn in the UI (in-memory state; reopening by Book ID creates a new session — server-side the completed answer persists and is GET-able by its owner) |
+| Restricted (through=2) spoiler isolation | PARTIAL | Status `Reading through chapter 2`, 2 chapters listed, ch.1 source dialog reads correctly; marker sweep (`Lúcia`, `Vale`, `seven`/`seventh`) over the restricted DOM **and** every API body captured in that fresh profile: **zero hits**; recap empty state marker-free. Partial only because the restricted atlas UI is blocked by F1 like the whole-work one. Restricted UI open Δ0 (the 403 also meant no through=2 overview dispatch) |
+| Restricted recap — UI Generate | **FAIL (F1)** | Clicking **Generate recap** yields the panel error `Recap unavailable.` with **zero** recap POSTs reaching the server and Δ0: with no `analysis_id` the demo wiring (correctly) refuses to fabricate the fixture recap, and the real `generateRecap` client sends no passcode in any case |
+| Restricted recap — API generate (budgeted call) | **FAIL (F3, budget overrun)** | Passcode API chain (provision `start:false` → atlas GET 200 → recap POST) answered `503 {"code":"unavailable","message":"The recap could not be prepared from the visible text."}`; stored GET still 404. Server-side accounting: **one** `recap` stage job (`through_chapter=2`, status `failed`, error `recap fallback provider call failed`) made **two** provider calls — input/output 582/1482, then 578/4096 (truncated at the cap) — i.e. the scoped-Q&A fallback path (no committed overview to project from) spends ≥2 calls before failing. This is where Δ went 7→9 |
+| Private isolation | PASS | Disposable two-chapter private work created by profile A (via the same `POST /works` endpoint the UI uses, deliberately not the UI open flow, whose auto-provision would dispatch extraction): A re-opens own work 200; fresh profile B gets `404 {"code":"not_found","message":"Book or session unavailable."}` by fetch **and** the same alert via the real Book-ID dialog; A `DELETE` → 204, re-open 404. Ledger Δ0; the disposable work was deleted and no screenshot shows its marker text |
+| Mobile (390×844 touch) | PARTIAL | Tablist Contents/Atlas/Ask present; on the bundled fixture, tapping sidebar Wren selects it (`Lúcia Vale selected` — the fixture's own whole-work alias), Ask tab shows the question input, returning to Atlas preserves the selection exactly; no horizontal overflow (`scrollWidth=clientWidth=390`). Remote-work mobile open hits the same F1 provision 403 |
+| Restart survival | PASS | One planned `docker compose restart sagabreaker` (prod files): healthy again, `/healthz` `configured`; fresh profile reopens the same public work ID, ch.1 source dialog serves post-restart, and the API atlas (passcode provision replay) serves the same cast/13 beats — all Δ0. The F1 UI error persists unchanged, i.e. pre-existing, not a restart regression |
+| Secrets scan | PASS | Every screenshot below was viewed: no passcode/key/input values visible anywhere (the passcode field is `type=password` and was never screenshotted filled); no disposable-marker text; fixture screenshots contain only the checked-in fixture book's own text |
+
+### Failures (verbatim, sanitized)
+
+- **F1 (blocking) — remote atlas never loads in the live UI.**
+  Fresh whole-work (and restricted, private, mobile) opens POST
+  `…/analyses` and receive, verbatim:
+  `403 {"error":{"code":"passcode_required","message":"a shared passcode is required"}}`.
+  The status line then renders `Atlas preparation unavailable.`
+  and no `analysis_id` ever reaches the app. Root cause, traced
+  in code: the provision route is wrapped by the shared gate
+  (`internal/httpapi/atlas.go`, `atlas-provision`
+  `ProtectFunc`; gate built with the configured passcode in
+  `internal/httpapi/questions.go`), and the keel gate requires
+  the passcode on **every** protected route when one is set
+  (`X-Passcode` header or `passcode` cookie). The web provision
+  client (`web/src/lib/atlas/storyline/api.ts`,
+  `provisionAnalysis`) sends neither — nor do `generateRecap`
+  (`web/src/lib/recap/api.ts`) or `requestChapterDetail`
+  (`web/src/lib/atlas/explorer/api.ts`); only question creation
+  (`web/src/lib/reader/Questions.svelte`) sends `X-Passcode`,
+  after its own 403 prompt. Tests never caught this because
+  they run passcode-less (gate nil/empty), and T8.6 verified
+  provisioning with passcode-carrying API scripts. Fix
+  direction is an orchestrator decision (thread a passcode
+  through those three clients + the auto-provision effect, or
+  un-gate provision while keeping its rate limit); not changed
+  here.
+- **F2 (layered, would remain after F1) — overview-only public
+  atlas has no scenes/transitions for the UI.** The API atlas
+  above carries `scenes=[]` (scenes stage pending; only the
+  publisher overview was precomputed) and the web layer drops
+  the payload's `relations` (`normalizeOverview`) while
+  `App.svelte` hard-wires remote `transitions: []`. So even
+  with provisioning fixed, the live Storyline (scenes-driven)
+  would render its empty state and the Relationships slider
+  would stay inert (cast nodes only, 0 edges) for this edition
+  until beats/scenes stages are precomputed or the UI derives
+  lanes/edges from overview beats. The fixture storyline in
+  the screenshots is hand-authored, not evidence otherwise.
+- **F3 — restricted recap generation fails and costs 2 calls.**
+  Verbatim: HTTP `503` code `unavailable`, message above;
+  stage error `recap fallback provider call failed`; second
+  fallback call truncated at 4096 output tokens. Consequences:
+  (a) task budget Δ3 > ≤2 (disclosed above, stopped at 9);
+  (b) a recap POST is not a 1-call worst case when no committed
+  overview exists to project from (three scoped-Q&A fallback
+  questions run sequentially). A through=2 recap therefore
+  remains ungenerated (stored GET 404) until this is addressed.
+- **F4 (design limitation, observed) — reload loses question
+  history in the UI.** Turns live in memory; reopening after
+  reload creates a new session, so there is no UI path to
+  reattach to a pre-reload question ID (the designed
+  **Reconnect** button covers connection loss within a page
+  session, verified above). Server-side completed answers
+  persist and are owner-GET-able.
+
+### Screenshot inventory (`docs/assets/t8.7/`, 353,616 bytes total)
+
+Downscaled to ≤1152px wide palette PNGs, each viewed after
+capture (no secrets or private text in any frame; fixture
+frames show only the checked-in fixture book):
+
+| File | Shows | SHA-256 |
+|---|---|---|
+| `desktop-home.png` | Fresh profile landing (bundled fixture Bell + hand-authored atlas) | `db025766836dc1e2bf37837d6cbdaab4cbdc8a499e46955e3e5d1a46e68d5ab3` |
+| `desktop-atlas.png` | Public whole-work open with F1 status line (`Atlas preparation unavailable.`) | `d58a98b0d1c03f80011b9ce137c8f5015f8107ddc33ec855cfce3aa42fce65eb` |
+| `desktop-citation.png` | Deliberate-reveal citation: ch.4 passage dialog, naming sentence highlighted | `ed1dcf40021dff20ec08b62241d8a2dca78a39bfc6a3734b529fcfbf1afdef5a` |
+| `desktop-restricted.png` | Through-chapter-2 restricted open (2 chapters, empty recap state, no later-chapter material) | `77aed28c3955dc50b10f8400e90d47d270473c2ec1600a1e9af092508b5d2d77` |
+| `mobile-atlas-fixture.png` | Mobile fixture atlas with Wren selection preserved across tabs | `09efa87bd89e2f25824382c0900f656c5c1e80f1188a4b77da1152607716eedf` |
+| `mobile-remote.png` | Mobile remote open showing the same F1 status line | `e270f868f778af56fe3016bef1784eea188ffa79ef2b3948ac060cb30bd3ad31` |
+
+(Full-size originals were kept only in the operator's
+`/tmp/opencode/t87-shots/`; the completed question panel
+itself scrolled above the viewport in its capture — the
+citation dialog frame above plus the server snapshot are the
+evidence for the answer.)
+
+### Final host state
+
+- Container `sagabreaker-sagabreaker-1` Up (healthy) on the
+  digest above after the one planned T8.7 restart;
+  `provider=configured`; siblings untouched.
+- Charge ledger **9 rows** (Δ+3 this task: 1 question + 2
+  recap-fallback calls), all settled at 0 nanos, none pending.
+- The disposable private work was deleted (`204`, re-open
+  404). Reading sessions/analyses/questions created by the
+  verification profiles are ordinary caller rows. No other
+  host, DNS or Traefik state was changed; no code was changed.
+
+### Sign-off status
+
+The done-when (“a fresh session browses without inference.
+Reconnects do not duplicate charges. Private uploads are
+isolated, spoilers remain hidden, and stable links survive
+restart. No secret or private text appears in public assets.”)
+is met **except** the atlas browsing it presumes: a fresh
+session *can* browse source text and ask questions with zero
+inference, reconnects do not duplicate charges, private
+isolation / spoiler sweeps / restart link stability / secret
+scan all pass — but storyline, relationships, recap and
+continuity for any remote book are unreachable in the live UI
+(F1), the public edition's UI storyline would still be empty
+after F1 (F2), and restricted recap generation fails (F3).
+**Do not sign off the public demo task (#65, blocking #67)
+until F1 (and preferably F2/F3) are remediated and re-verified
+from a fresh browser.**
+
+### Remediation (T8.7 fix round, same day)
+
+The FAIL rows above are history; this subsection supersedes
+them where the rerun says so. Fixes were made on
+`codex/t8-7-verify-public` (uncommitted at time of writing, for
+orchestrator review), redeployed, and re-verified from fresh
+browser profiles. No secret values appear here.
+
+**F1 — passcode propagation + unlock flow (fixed, verified).**
+The gate-protected web POSTs now send `X-Passcode` when the app
+holds one: `provisionAnalysis`
+(`web/src/lib/atlas/storyline/api.ts`), `generateRecap`
+(`web/src/lib/recap/api.ts`) and `requestChapterDetail`
+(`web/src/lib/atlas/explorer/api.ts` — API-unit-verified only:
+the app passes no `onRequestDetail`, so detail promotion has no
+production caller yet), mirroring question creation. `AtlasApiError` gained a `code` field parsed from
+`error.code` so clients can match `passcode_required`
+precisely. In `App.svelte` the passcode became shared app
+state (bound into `Questions`, which previously owned a private
+copy): a first provision attempt that answers 403
+`passcode_required` now shows an unlock prompt in the status
+area (password field + **Unlock atlas**, with an honest
+`Passcode not accepted — try again.` hint after a wrong entry)
+and retries provisioning on submit — the permanent
+`Atlas preparation unavailable.` now appears only for
+non-passcode failures. A 403 from recap generation surfaces
+the same prompt (the panel Retry then replays the identical
+idempotency key with the passcode sent). The 503-disabled
+receipt handling is unchanged.
+
+**F2 — relations wiring (fixed; live Bell data honestly empty).**
+`App.svelte` no longer hard-wires `transitions: []`: once the
+overview cast exists it fetches the current relations fold
+(`GET …/atlas/relations`, stored read, sequence+scope guarded)
+and feeds those transitions to the explorer, so the
+Relationships slider scrubs real transitions when they exist.
+Verified in tests with a mock relations payload (edges render,
+Home/ArrowRight/End scrub 0→1→2 edges). Live against the
+public Bell edition the endpoint answers 200 with
+`transitions=[] edges=[]` — the scenes stage has never run for
+this edition (no HTTP route exists to run it) — so the panel
+renders the cast nodes (Mina/Wren/Teo) with the slider
+disabled at `0 edges`, and Storyline keeps its honest
+“still building · Scene stage: pending” empty state while
+cast/beats render via Relationships and Story chronology.
+Populating live edges needs a scenes precompute decision
+(above), not more wiring.
+
+**F3 — recap fallback truncation (fixed, verified live).**
+Diagnosis confirmed the cap: `internal/reader/ask.go`
+`askRequest` (used by both streamed questions and the recap
+fallback Q&A) capped output at 4096; the failed T8.7 second
+fallback call recorded reasoning=output=4096 (budget spent
+reasoning, JSON never emitted). Raised to **16384** (the recap
+stage cap; claim-JSON reply bounds unchanged: ≤32768-byte text,
+≤3 claims, ≤2048-char answer spans). New Go test
+`TestAskRequestOutputCap` asserts the wire `max_output_tokens`
+is 16384 on a live question-shaped request.
+
+**Tests:** `gofmt` clean, `go vet ./...` clean,
+`go test -race ./internal/reader/` pass, full
+`go test ./... -count=1` pass; web `npm run check` 0 errors,
+`npm test` 250 passed (incl. new header/code client tests, the
+shared-passcode Questions test, an App test driving
+403 → prompt → wrong passcode → Unlock → header retry → atlas,
+and an App test driving fetched transitions through the
+slider), `npm run build` chunks sane (`index` 481,548 B /
+gzip 175 KB; the 742 KB three.js chunk is the pre-existing lazy
+constellation chunk).
+
+**Redeploy.** Image built locally:
+`sha256:9951dc72a944c377fa0dfa6d6468163a4e20df1e33757b45ab4c78f2f12132b0`
+(tags `sagabreaker:t87-fix` + `sagabreaker:local`; local smoke
+in fixture mode served the new bundle with the unlock UI).
+Pre-deploy backup
+`sagabreaker-backup-pre-t87fix-20261213.tgz` (213,754 bytes,
+sha256
+`65c53d70a030145ff901b15cf1b920a7df371acea48c19c7d3bf714a0d9014ae`).
+Transferred and digest-verified identical on foleyflow, retagged
+`:local`, `docker compose … up -d --force-recreate sagabreaker`
+(prod override). Rollback retained:
+`sagabreaker:t86-fix` = `sha256:0a48aa5e…` on the host (retag to
+`:local` + force-recreate, as in T8.5). Post-deploy: container
+`(healthy)`, in-container and edge `/healthz`+`/readyz`
+`configured`, new bundle `assets/index-BMKlGwVj.js` served,
+all seven app-sibling containers + Traefik (eight others total)
+untouched.
+
+**Re-verification (fresh profiles; round ledger 9 → 13, Δ+4,
+the authorized round cap; composition below).**
+
+| Rerun flow | Result | Evidence |
+|---|---|---|
+| Whole-work unlock → atlas | PASS | Provision sequence `[403, 201]`; unlock prompt field verified `type=password` (filled value never logged/screenshotted); Relationships nodes Mina/Wren/Teo render, stages `Overview: committed` (others pending, honest), Storyline empty-state is the scenes-pending message; Wren node selects; chronology beat → **Open selected passage** → ch.1 dialog with highlight (77 chars). Ledger Δ0 across the whole flow (public replay) |
+| Relationships slider (live Bell) | PARTIAL (data absent, F2) | Panel renders cast nodes, slider disabled at `Before the first recorded change · 0 edges`; relations GET 200 `transitions=[]` (above). Scrub behaviour itself is test-proven with transition-bearing payloads |
+| Restricted (through=2) unlock + recap Generate | PASS | Unlock retry provisioned `start:true` at through=2: **+1 call** (restricted overview dispatch; interim UI stage read `uncertain` while the charge was pending; the job then **committed** and settled — input/output/reasoning 1051/5442/4097, actual 0). UI **Generate recap** then succeeded first try (POST 200, ~40 s): **+3 calls**, the fallback Q&A trio (582/726/646, 578/541/487, 580/1178/1061; all settled 0) under one **committed** recap job. Panel shows through-chapter-2 sections with `From a fresh answer` provenance; marker sweep (Lúcia/Vale/seven) over restricted DOM + API bodies: **zero hits**. No retry loop was needed or attempted |
+| Mobile (390×844) | PASS | Tablist present; unlock prompt usable (password field + Unlock); cast nodes render, Wren tap selects, no horizontal overflow (390=390). Ledger Δ0 |
+| Zero-inference browse | PASS | Whole-work and mobile flows Δ0 end-to-end (ledger stable at each checkpoint); the only round spend is the restricted overview (1) + recap (3) accounted above |
+| Restart survival | carried | Not repeated this round per instructions; T8.7 restart evidence above stands (same volume/image lineage, redeploy itself was a force-recreate that preserved all IDs) |
+
+Ledger timeline (appended): 9 (round start) → whole unlock 9 →
+restricted unlock **10** (overview reserve) → restricted settle
+10 → recap generate **13** → mobile 13 → final **13** (Δ+4;
+13 rows total, none pending after the overview settled).
+
+Remediation screenshots were reviewed (empty password field
+only; no secrets/private text) and kept outside the tracked
+assets budget above at `/tmp/opencode/t87-evidence/` (1152px
+palette PNGs): `fixed-unlock-prompt.png`
+sha256 `be7084c4d7d3739d4d5a4c50a75006e0664453531c310856421615a11bc8cfb5`,
+`fixed-atlas.png`
+`7e82de829287d1e2fb552100bf9cf9156a44b543394d12eac2b995ddea669f85`,
+`fixed-passage.png`
+`55b469cf3134b77587aa7b62c8efa0f60a5441d7db2fdf1cf4d3b004def2e293`,
+`fixed-restricted-recap.png`
+`1617b976e28101212fd8a73fa1625807ec03f68e274088b4ee6396d22f310fef`,
+`fixed-mobile.png`
+`8dfad25edb2883a8a45f71952c2deed2bcbee51a8d63c7870660a1fdcce5af99`.
+
+**Updated sign-off status.** F1 and F3 are fixed and
+live-verified: a fresh judge can now unlock once, browse the
+public edition's cast/beats/source with zero inference,
+ask questions, and generate a restricted recap. F2's wiring is
+fixed and test-proven, but the live Bell relationships remain
+honestly empty until a scenes precompute exists (no HTTP
+route; an operator decision with its own call budget), and
+Storyline lanes likewise stay in their scenes-pending empty
+state for this edition. Subject to that recorded data gap —
+which the UI now states honestly instead of hiding — the
+remaining #65 done-when items hold. The orchestrator decides
+whether scenes precompute blocks #67 sign-off.
+
+**Round-3 minors (web/docs only, NOT deployed).** A sticky
+unlock prompt was found by review: a recap-triggered 403 showed
+the prompt, but in host-`?analysis_id=` / already-provisioned
+modes the provision effect early-returns, so Unlock no-opped
+and even a successful recap Retry never cleared it. Fixed in
+`App.svelte`: recap success now clears `passcodeNeeded`/
+`passcodeRejected` (a gated POST accepting the passcode is the
+proof), recap 403 sets the rejected hint symmetrically, and
+both provision early-return branches clear the prompt when a
+retry lands there. Regression test: host-analysis mode,
+recap POST 403 without passcode → prompt → Unlock with the
+correct passcode → recap Retry succeeds → prompt gone. Also
+corrected the sibling count above (seven app siblings +
+Traefik) and the stale `Atlas.svelte` comment (relations are
+now wired in App; detail promotion remains caller-less,
+API-unit-verified only). **Production still runs the
+`9951dc72…` image without this minor fix**; it rides the next
+deploy whenever the reviewer schedules one. No live calls were
+made for this round (ledger unchanged).

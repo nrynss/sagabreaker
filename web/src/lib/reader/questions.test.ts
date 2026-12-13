@@ -248,6 +248,21 @@ it('stops the current generation and uses a fresh key for an explicit new attemp
   expect(fetch.mock.calls[4][1]?.headers).not.toEqual(fetch.mock.calls[0][1]?.headers)
 })
 
+it('uses a passcode supplied by the host app on the first submit, with no prompt', async () => {
+  const user = userEvent.setup()
+  const fetch = vi
+    .spyOn(window, 'fetch')
+    .mockResolvedValueOnce(Response.json({ id: 'q' }))
+    .mockResolvedValueOnce(connection().response)
+    .mockResolvedValueOnce(Response.json({ ...snapshot, state: 'complete', answer: 'Unlocked answer' }))
+  render(Questions, { work, chapter: 0, read: vi.fn(), passcode: 'shared-secret' })
+  await user.type(screen.getByRole('textbox'), 'Where?{Enter}')
+  expect(await screen.findByText('Unlocked answer')).toBeTruthy()
+  const headers = new Headers(fetch.mock.calls[0][1]?.headers)
+  expect(headers.get('X-Passcode')).toBe('shared-secret')
+  expect(screen.queryByLabelText('Reader passcode')).toBeNull()
+})
+
 it('retains the original submission when retrying after a phrase search', async () => {
   const user = userEvent.setup()
   const fetch = vi.spyOn(window, 'fetch')
