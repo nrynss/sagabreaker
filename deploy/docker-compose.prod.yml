@@ -1,0 +1,33 @@
+# Production override (T8.4). Layer over docker-compose.yml:
+#
+#   docker compose -f deploy/docker-compose.yml \
+#     -f deploy/docker-compose.prod.yml up -d --build
+#
+# Mirrors the verified sibling shape on foleyflow (docs/operations.md
+# "Production audit (T8.1)"): Traefik discovers the router from labels,
+# the service is reachable only over the external `proxy` network, and
+# no host port is published. The backend (8080) stays private to that
+# network. DNS and the letsencrypt DNS-01 certificate are handled
+# outside this repo (T8.4); Traefik itself needs no edits.
+#
+# Before starting the real service in T8.5, remove the temporary
+# maintenance container (it carries the same Host rule):
+#   docker stop sagabreaker-maintenance && docker rm sagabreaker-maintenance
+services:
+  sagabreaker:
+    # Traefik in front; `ports: !override []` drops the base file's
+    # loopback host mapping entirely.
+    ports: !override []
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.sagabreaker.rule=Host(`sagabreaker.nryn.dev`)"
+      - "traefik.http.routers.sagabreaker.entrypoints=websecure"
+      - "traefik.http.routers.sagabreaker.tls.certresolver=letsencrypt"
+      - "traefik.http.services.sagabreaker.loadbalancer.server.port=8080"
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    external: true
+    name: proxy
