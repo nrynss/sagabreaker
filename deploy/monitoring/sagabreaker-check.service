@@ -1,0 +1,11 @@
+[Unit]
+Description=Sagabreaker production monitoring check (readiness, disk, ledger, health)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=-/srv/sagabreaker/monitoring.env
+ExecStart=/srv/sagabreaker/deploy/monitoring/check.sh
+TimeoutStartSec=120s

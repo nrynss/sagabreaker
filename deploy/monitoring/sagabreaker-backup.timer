@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Sagabreaker backup at 03:15 local time
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+Persistent=true
+Unit=sagabreaker-backup.service
+
+[Install]
+WantedBy=timers.target

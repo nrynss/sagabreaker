@@ -17,3 +17,11 @@ curl http://127.0.0.1:8080/healthz
   UI, stored atlas after corpus precompute, restart and
   restore-from-copy preserve public links, cross-session privacy).
   See `../docs/operations.md` for the exact verification steps.
+- `monitoring/` — production host monitoring + scheduled backups
+  (T8.8): `check.sh` (5-minute readiness/disk/ledger/health
+  checker, log + optional webhook alerting), `run-backup.sh` +
+  `prune-backups.sh` (daily `backup.sh` to `/srv/sagabreaker/backups/`
+  with 7-file/7-day retention), and the `sagabreaker-check.*` /
+  `sagabreaker-backup.*` systemd units. See
+  `../docs/operations.md` "Monitoring, scheduled backups and
+  rollback rehearsal (T8.8)".
