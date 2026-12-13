@@ -878,3 +878,184 @@ Nothing else on the host was modified.
   separate; T8.6 must revisit the `free`
   rates decision against actual provider billing before any
   sustained live exposure.
+
+## DNS, Traefik routing and TLS (T8.4)
+
+Done 2026-12-13 (issue #62) on foleyflow: public DNS, the exact-host
+Traefik router and a trusted origin certificate now exist for
+`sagabreaker.nryn.dev`, and a temporary maintenance page answers
+HTTPS there until the real service lands in T8.5. This document
+deliberately does not record the origin address or the DNS record
+ID (see the T8.1 policy above); rollback looks the record up by
+name. No container other than the new maintenance container was
+created or restarted, no other DNS record was touched, and Traefik
+was not restarted.
+
+### DNS record
+
+- One record was created in the `nryn.dev` zone:
+  **`sagabreaker.nryn.dev` `A`, `proxied=true`, TTL Auto** —
+  matching the sibling VPS records (same origin, hidden behind
+  Cloudflare). Verified absent before creation (zone read-back: no
+  such record, 31 records total; public answer NXDOMAIN) and
+  present after (32 records total; the only addition).
+- Resolution (post-creation): `dig @1.1.1.1 +short
+  sagabreaker.nryn.dev A` returns Cloudflare anycast addresses
+  (`104.21.60.113`, `172.67.195.231` at verification time — these
+  are Cloudflare's public edge addresses, not the origin). The
+  operator workstation's stub resolver briefly served the
+  pre-creation NXDOMAIN from its negative cache, so the external
+  curls below used `--resolve` against a Cloudflare edge address
+  returned by `1.1.1.1`; that still exercises the full Cloudflare
+  → Traefik → backend path. Fresh resolvers see the record
+  immediately.
+- Zone SSL mode remains **Full** (unchanged in T8.4; Full Strict
+  is still the separate zone-wide decision from T8.1).
+
+### Maintenance response (until T8.5)
+
+- Container **`sagabreaker-maintenance`** (`nginx:alpine`), serving
+  the static file `/srv/sagabreaker/maintenance/index.html`
+  ("Sagabreaker is coming soon … under maintenance") mounted
+  read-only at `/usr/share/nginx/html`. The maintenance directory
+  is mode `0755`, the file `0644`; the parent `/srv/sagabreaker`
+  keeps its T8.3 `0750 sagabreaker:sagabreaker` mode (serving was
+  verified end-to-end as-is).
+- Attached **only** to the external `proxy` network, **no host
+  ports** (`80/tcp` container-internal only), restart policy
+  `unless-stopped` so it survives a host reboot until T8.5
+  replaces it.
+- Traefik labels (the verified sibling shape, backend port 80):
+  `traefik.enable=true`,
+  `traefik.http.routers.sagabreaker.rule=Host(\`sagabreaker.nryn.dev\`)`,
+  `…entrypoints=websecure`,
+  `…tls.certresolver=letsencrypt`,
+  `traefik.http.services.sagabreaker.loadbalancer.server.port=80`.
+  Traefik discovered the router from these labels alone
+  (`sagabreaker@docker` in its access log); no Traefik config edit
+  and no restart were needed.
+- The existing `letsencrypt` resolver issued the origin
+  certificate by Cloudflare DNS-01 within about a minute of the
+  container starting (Traefik log: DNS-01 challenge validated,
+  certificate issued for `sagabreaker.nryn.dev`). No new
+  credential was created for this; the resolver's stored
+  certificate is not copied anywhere.
+
+### Production compose shape (for T8.5)
+
+`deploy/docker-compose.prod.yml` is the production override,
+layered as
+`docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.prod.yml …`.
+Verified locally with `docker compose … config -q` (passes with
+no `deploy/.env`, zero-config defaults): the merged `sagabreaker`
+service carries the five Traefik labels above (router
+`sagabreaker`, `Host(\`sagabreaker.nryn.dev\`)`, `websecure`,
+`letsencrypt`, backend port `8080`), **no published ports**
+(`ports: !override []` drops the base loopback mapping), and is
+attached only to the external `proxy` network. The base file's
+loopback shape is unchanged for local development.
+
+**T8.5 activation sequence (order matters):** (1) create the
+`deploy/.env` symlink and run the mandatory T8.3 config/health
+verification; (2) **stop and remove the maintenance container
+first** — `docker stop sagabreaker-maintenance && docker rm
+sagabreaker-maintenance` — because it carries the same
+`Host(\`sagabreaker.nryn.dev\`)` rule (two backends on one rule
+would conflict/route unpredictably); Traefik drops its router
+automatically on removal; (3) only then start the real service
+with the prod override above and verify `/healthz` in-container
+(T8.3) plus the public HTTPS checks below against the real
+service. The `sagabreaker-maintenance` name and the
+`/srv/sagabreaker/maintenance/` directory are then inert leftovers
+and may be removed at leisure — they hold no data the service
+needs.
+
+### Verification evidence (T8.4)
+
+Executed 2026-12-13 from the operator workstation and on
+foleyflow; the only state created was the DNS record and the
+maintenance container above.
+
+- **External HTTPS (through Cloudflare):** `GET
+  https://sagabreaker.nryn.dev/` → `200`, `server: cloudflare`,
+  body is the maintenance page. (Cloudflare injects its challenge
+  script into proxied HTML responses; the page text itself is
+  served unchanged.)
+- **HTTP → HTTPS:** `GET http://sagabreaker.nryn.dev/` → `301`
+  to `https://sagabreaker.nryn.dev/` (Traefik `web` entrypoint),
+  both at the Cloudflare edge and direct at the origin.
+- **Origin certificate (trusted, exact host):** from foleyflow,
+  `curl --resolve sagabreaker.nryn.dev:443:127.0.0.1
+  https://sagabreaker.nryn.dev/` → `200` maintenance body; and
+  `openssl s_client -connect 127.0.0.1:443 -servername
+  sagabreaker.nryn.dev` presents a certificate with
+  `CN=sagabreaker.nryn.dev`, SAN `DNS:sagabreaker.nryn.dev`,
+  issuer Let's Encrypt (`CN=YR1`), valid 2026-12-13 →
+  **2027-03-13** (public certificate facts; renewal is Traefik's
+  existing ACME automation). The Cloudflare edge certificate
+  (wildcard `*.nryn.dev`, Google Trust Services) also verifies
+  cleanly (`ssl_verify_result=0`, HTTP `200`) — visitors see a
+  trusted certificate at both hops.
+- **Router active:** Traefik access log shows
+  `sagabreaker@docker` → the maintenance container on `proxy`
+  answering `200` for `/`; the ACME log lines show the DNS-01
+  validation succeeding for `sagabreaker.nryn.dev`.
+- **Unrelated routes unaffected:** `https://kindread.nryn.dev/`
+  still `200` and `https://ripple.nryn.dev/` still `401`, before
+  and after; `docker ps` shows all eight sibling containers
+  (including Traefik, uptime unchanged) running untouched, plus
+  the new maintenance container.
+- **Local compose validation:** `docker compose -f
+  deploy/docker-compose.yml -f deploy/docker-compose.prod.yml
+  config -q` passes; merged config shows the labels, `proxy`
+  external network and no `sagabreaker` port mapping (above).
+
+### Rollback (T8.4)
+
+DNS and routing only — Traefik needs no edit and no restart in
+either direction (routers come and go with container labels).
+
+1. **Remove the maintenance container** (on foleyflow, root SSH):
+
+   ```sh
+   docker stop sagabreaker-maintenance
+   docker rm sagabreaker-maintenance
+   ```
+
+   Traefik automatically drops the `sagabreaker` router when the
+   container disappears. The hostname then has no backend.
+2. **Delete the DNS record.** Look the zone and record up by name
+   so no ID needs to be stored anywhere. With a DNS-edit-capable
+   Cloudflare token in `$CF_API_TOKEN` (operator-side only; never
+   commit or log it — note the operator shell's
+   `CLOUDFLARE_API_TOKEN` may be a token scoped without DNS-record
+   access, which returns 403 here; use the DNS token and export it
+   under `$CF_API_TOKEN` explicitly):
+
+   ```sh
+   ZONE_ID=$(curl -s -H "Authorization: Bearer $CF_API_TOKEN" \
+     "https://api.cloudflare.com/client/v4/zones?name=nryn.dev" \
+     | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"][0]["id"])')
+   REC_ID=$(curl -s -H "Authorization: Bearer $CF_API_TOKEN" \
+     "https://api.cloudflare.com/client/v4/zones/$ZONE_ID/dns_records?name=sagabreaker.nryn.dev" \
+     | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"][0]["id"])')
+   curl -s -X DELETE -H "Authorization: Bearer $CF_API_TOKEN" \
+     "https://api.cloudflare.com/client/v4/zones/$ZONE_ID/dns_records/$REC_ID"
+   ```
+
+   Confirm `success: true`, then verify
+   `dig @1.1.1.1 sagabreaker.nryn.dev` answers NXDOMAIN (after any
+   local negative cache expires) and the zone is back to its
+   pre-T8.4 record count. Deleting the record does not revoke the
+   already-issued origin certificate; Traefik simply has no
+   router left to present it on, and ACME storage cleanup is
+   unnecessary for rollback.
+3. **Confirm siblings** still answer (`kindread.nryn.dev` `200`,
+   `ripple.nryn.dev` `401`) — they were never touched.
+4. To roll **forward** again, recreate the record (step “DNS
+   record” above: `A`, proxied, TTL Auto, same origin as the
+   sibling VPS records) and start the maintenance container or,
+   in T8.5, the real service with `docker-compose.prod.yml`. DNS
+   correction via Cloudflare's proxied records takes effect
+   within seconds at the edge; resolvers holding a negative
+   cache may lag until it expires.
