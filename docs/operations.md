@@ -101,6 +101,17 @@ Secrets live only in the operator's environment / `deploy/.env`
 (git-ignored; `.env.example` holds placeholders). Check before
 committing: no `sk-…` keys or real passcodes in tracked files.
 
+There are **no budget-limit environment variables** (verified against
+`internal/app.LoadSettings` and `internal/analysis`): the public
+per-UTC-day cap defaults in code to USD 1 (`cost.Dollar` when
+`Limits.Public` is unset, which is how the app constructs admission),
+the administrator allowance is unset/0 (administrator-billed calls
+are disabled), and reader/work sub-limits are unset. Changing any
+of these requires a code change and rebuild, not a `.env` edit.
+Corpus precompute budgets are a per-run CLI flag (`-budget-nanos`),
+not a service setting. The production values and rationale are in
+“Production configuration (T8.3)” below.
+
 ## Run (Compose + Traefik)
 
 ```sh
@@ -583,3 +594,287 @@ shape fits the `/srv/<app>/` precedent. Actual sibling memory use
 at audit time totaled ~0.6 GiB across all eight containers
 (largest single limit 1.5 GiB, actual ~21 MiB), i.e. comfortable
 headroom for one more 512 MiB-capped service on this host.
+
+## Production configuration (T8.3)
+
+Prepared 2026-12-13 (issue #61) on the VPS `foleyflow` (see the T8.1
+audit above; this document deliberately never records the origin
+address). This task preps the host only: **no Sagabreaker container
+runs yet** — the checkout/deploy is T8.5, DNS/Traefik routing is
+T8.4, and live validation is T8.6. No secret values appear here.
+
+### Runtime identity and operator access
+
+- `sagabreaker` — a system user (uid 995, gid 983) with home
+  `/srv/sagabreaker` and shell `/usr/sbin/nologin`. It owns the
+  checkout directory and the secrets file, and nothing else. It is
+  deliberately **not** in the `docker` group (`groups=983(sagabreaker)`
+  only): a runtime identity never needs the Docker daemon — root
+  operates Compose, and the container itself runs as the image user
+  uid 10001, a distinct identity from this host account. (A
+  `docker`-group membership added during initial provisioning was
+  removed before first deploy; do not re-add it for this account.)
+- Operator access is unchanged: SSH as root with the operator
+  workstation's Ed25519 key (`PermitRootLogin prohibit-password`).
+  **Decision vs. the T8.1 recommendation:** T8.3 deliberately did
+  *not* create a second login account. One runtime identity plus
+  the existing key-only root operator is the complete access model
+  for T8.3; creating a non-root `deploy` user (sudo + docker group)
+  and disabling SSH password authentication and root login are
+  tracked follow-ups (they need a verified key login for the new
+  account first, and must not be improvised during provisioning —
+  T8.3 changed no `sshd` settings). Until then, only root and the
+  `sagabreaker` account can read private configuration, and root
+  alone operates Compose. The host `docker` group has no members,
+  so no non-root host account has Docker access. (The future
+  `deploy` operator account, if created, is the one that would
+  receive sudo + `docker` group membership — as an operator, not
+  as the runtime identity.)
+
+### Persistent storage
+
+- `/srv/sagabreaker/` — checkout placeholder directory, owned
+  `sagabreaker:sagabreaker`, mode `0750` (stricter than the
+  root-owned `0755` sibling directories because it holds the
+  secrets file). At handoff it contains only `.env`; the repo
+  checkout lands here in T8.5.
+- Docker volume **`sagabreaker_sagabreaker-data`** (local driver),
+  pre-created with labels `project=sagabreaker`, `app=sagabreaker`.
+  Compose's project name is pinned (`name: sagabreaker` in
+  `deploy/docker-compose.yml`), so the deployed service reuses
+  exactly this volume mounted at `/data` regardless of invocation
+  directory.
+- The volume root was initialized to uid 10001 : gid 10001, mode
+  `0700`, mirroring the image's `/data` (`Dockerfile`). That makes
+  the empty volume writable by the image user on first mount and
+  satisfies the store's checks (data root must not be
+  group/other-writable; the `sagabreaker/` subdirectory is created
+  mode `0700` by the store itself). The volume survives container
+  recreation and removal; only an explicit `docker volume rm`
+  destroys it. Back it up whole and stopped via `deploy/backup.sh`
+  (see “Backup and restore”).
+
+### Secrets and settings file
+
+Canonical production file: **`/srv/sagabreaker/.env`**, owner
+`sagabreaker:sagabreaker`, mode `0600`, exactly seven lines — only
+the variables the binary actually reads
+(`internal/app.LoadSettings` / `questions.go`), enumerated here in
+full:
+
+| Variable | Production value |
+|---|---|
+| `SAGABREAKER_ADDR` | `0.0.0.0:8080` (also pinned by Compose `environment:` and the image; container-internal only — production publishes no host port, Traefik reaches it over the `proxy` network) |
+| `SAGABREAKER_DATA_DIR` | `/data` (likewise pinned by Compose/image) |
+| `SAGABREAKER_FIXTURE` | `false` |
+| `SAGABREAKER_LIVE_QUESTIONS` | `true` (**decision**, below) |
+| `SUBQ_API_KEY` | set (operator's SubQ Savant key) |
+| `SAGABREAKER_PASSCODE` | set (64 hex chars, generated on the host) |
+| `SAGABREAKER_RATES_NANOS` | `free` |
+
+Compose-only `SAGABREAKER_BIND` is intentionally **absent** from
+the production file: it is not read by the binary, and the
+production shape drops the host port mapping (T8.5). It remains in
+`deploy/.env.example` for the local loopback flow. Likewise
+`SAGABREAKER_LIVE_CHECK` (one-off test opt-in) and
+`SAGABREAKER_PROXY` (Vite dev proxy) are not service settings and
+are excluded. `deploy/.env.example` now lists all seven service
+variables plus `SAGABREAKER_BIND`, with placeholders only.
+
+**How the secrets got there (no value was printed, logged or
+committed):** the SubQ key was piped from the operator
+workstation's keyring (`secret-tool lookup service aiville key
+savant-api-key`) over SSH stdin directly into a server-side script
+that wrote the file; verification was by length (40) and SHA-256
+fingerprint-prefix match computed independently at both ends
+(values never printed). The passcode was generated on the host
+with `openssl rand -hex 32` and written server-side; only its
+length (64) is recorded anywhere. The temporary values existed
+only in the provisioning processes' memory.
+
+**Live-gate decision.** `SAGABREAKER_LIVE_QUESTIONS=true` was set
+deliberately, together with explicit `SAGABREAKER_RATES_NANOS=free`
+(SubQ Savant free-tier decision per the T3.2 design), because T8.6
+live validation is imminent and the operator (root SSH) is the
+only party who can read the passcode required on question POSTs.
+Consequences to understand before T8.5/T8.6:
+
+- `free` is accepted only as a complete set: live on **plus** key
+  **plus** passcode **plus** the literal `free` card
+  (`store.NewFreeRates` for the configured Savant model). Rates
+  without live-on are ignored; a key alone never enables dispatch.
+- With free rates the local price estimate for every reservation
+  is 0, so the hardcoded USD 1/day public cap (below) never binds:
+  pacing (6/minute, 2 admission slots) is the only local brake.
+  Watch provider-side billing/usage during T8.6.
+- **Disable immediately** if the model stops being free or live
+  behaviour is unwanted: as root, set `SAGABREAKER_LIVE_QUESTIONS=false`
+  in `/srv/sagabreaker/.env` (or remove the key/passcode/rates
+  lines), then recreate the container (`docker compose up -d
+  --force-recreate sagabreaker` from the checkout). Stored reads
+  keep working; paid POSTs answer `503 disabled`. `.env` edits
+  have no effect on a running container until recreation.
+
+**Budgets (no env vars exist).** `internal/app` constructs
+admission without limits, so `analysis.NewAdmission` defaults the
+public pool to USD 1 per UTC day (`cost.Dollar`); reader/work
+sub-limits are unset and the administrator allowance is 0, which
+`store.ReserveCharge` treats as “admin-billed calls disabled”.
+There is no `.env` knob for any of these — changing them is a code
+change plus rebuild. Corpus precompute spend is governed per run
+by the operator's `-budget-nanos` flag, not by this file.
+
+**Wiring into Compose (T8.5).** Compose resolves the service
+`env_file: .env` against `deploy/` (the project directory when
+invoked as `-f deploy/docker-compose.yml` from the checkout root;
+verified with `docker compose config`). The canonical host file
+therefore bridges as a symlink at checkout time, in absolute-path
+form (the canonical host layout; the checkout root is
+`/srv/sagabreaker`):
+
+```sh
+ln -s /srv/sagabreaker/.env /srv/sagabreaker/deploy/.env
+```
+
+(The name is git-ignored and `.dockerignore` excludes `.env`, so
+the secret cannot enter version control or the image build
+context; the Dockerfile copies only named directories.) Do not
+copy the file — a symlink keeps exactly one secret copy.
+
+**Verify the wiring before starting the service (mandatory in
+T8.5).** Because the service `env_file` is `required: false`, a
+missing or dangling `deploy/.env` symlink does **not** error:
+Compose silently supplies zero env vars and the service would run
+with `provider=disabled` — fail-closed, but misleading. After
+linking, prove the file is actually loaded, without printing
+secret values into logs (raw `docker compose config` output
+contains them; run checks in a private host terminal or mask):
+
+```sh
+# 1. The five env_file-only keys must be listed (ADDR/DATA_DIR are
+#    pinned by Compose environment: so they appear either way):
+docker compose -f deploy/docker-compose.yml config 2>/dev/null \
+  | grep -E '^[[:space:]]+(SAGABREAKER_|SUBQ_)[A-Z_]+:' \
+  | sed -E 's/^([[:space:]]*[A-Z_]+):.*/\1: <set>/'
+#    expect: SAGABREAKER_FIXTURE, SAGABREAKER_LIVE_QUESTIONS,
+#    SAGABREAKER_RATES_NANOS, SUBQ_API_KEY, SAGABREAKER_PASSCODE
+# 2. After start, health must report the key reached the container
+#    (production shape publishes no host port — check in-container):
+docker compose -f deploy/docker-compose.yml exec sagabreaker \
+  wget -qO- http://127.0.0.1:8080/healthz   # expect provider=configured
+```
+
+If both checks show `disabled`/missing keys, suspect the symlink
+first (`ls -l deploy/.env`, `readlink deploy/.env`) — a dangling
+link target looks exactly like “no configuration”, never like an
+error.
+
+### Rotating secrets
+
+All rotations are: edit `/srv/sagabreaker/.env` as root (file stays
+`0600 sagabreaker:sagabreaker`), then `docker compose up -d
+--force-recreate sagabreaker` from the checkout, then confirm
+`/healthz` still reports only the provider enum
+(`configured|fixture|disabled`) — never any value.
+
+- **SubQ key:** create the new key provider-side, update the
+  workstation keyring entry, pipe it over SSH stdin into a
+  server-side rewrite of the `SUBQ_API_KEY=` line (same method as
+  provisioning; never type/echo the value), recreate, then revoke
+  the old key provider-side.
+- **Passcode:** run on the host over SSH (value never leaves the
+  host or appears in local logs):
+  `p=$(openssl rand -hex 32); sed -i "s/^SAGABREAKER_PASSCODE=.*/SAGABREAKER_PASSCODE=$p/" /srv/sagabreaker/.env; unset p`
+  **Then assert the rotation actually happened, server-side,
+  before recreating:** `grep -c '^SAGABREAKER_PASSCODE=' /srv/sagabreaker/.env`
+  must print `1` and
+  `awk -F= '/^SAGABREAKER_PASSCODE=/{print length($2)}' /srv/sagabreaker/.env`
+  must print `64` (line count and length only — never the value).
+  Health cannot detect a no-op `sed` (e.g. a missing/renamed line
+  would leave the old passcode in force while `/healthz` still
+  reports `configured`), so this check is the rotation proof; if
+  it fails, stop and fix the file instead of recreating. Then
+  recreate and hand the new passcode to authorized callers over a
+  private channel. The old passcode stops working at recreation. To retrieve the current passcode for T8.6, root
+  reads the file on the host over SSH — operator-side only, never
+  in chat, tickets or the repo.
+- **Rates/gates:** edit the non-secret lines directly; the same
+  fail-closed rules in the next section apply.
+
+### Missing-settings behaviour (verified)
+
+Partial live configuration fails closed, never dispatches:
+
+- No key/rates/passcode (`env -i` local binary run): `/healthz`
+  and `/readyz` report `{"provider":"disabled","status":"ok"}`;
+  `POST /works/{id}/questions` answers `503` code `disabled` with
+  no provider transport constructed (admission is nil).
+- `SAGABREAKER_LIVE_QUESTIONS=true` without passcode or key:
+  startup fails (`live questions require SUBQ_API_KEY and
+  SAGABREAKER_PASSCODE`). With key+passcode but missing, invalid
+  or all-zero rates: startup fails with `ErrUnpriced` (“missing or
+  invalid Savant rate card”) before listening. Numeric
+  `0,0,0` is rejected — `free` must be the deliberate literal.
+- Key alone (live unset/false): health reports `configured`, but
+  rates/passcode are not read and questions stay disabled
+  (`TestQuestionOptIn`, `TestProbes` in `internal/app`).
+
+### Verification evidence (T8.3)
+
+Executed 2026-12-13; host changes were limited to the user, the
+`/srv/sagabreaker` directory, the volume and `/srv/sagabreaker/.env`
+listed above (remediation round 2 additionally removed the user's
+initial `docker`-group membership — net effect: no membership).
+Nothing else on the host was modified.
+
+- **Identity/permissions:** `id sagabreaker` → system uid/gid,
+  home `/srv/sagabreaker`, shell `/usr/sbin/nologin`, no
+  supplementary groups (`groups=983(sagabreaker)` only — a
+  provisioning-time `docker`-group membership was removed in
+  remediation round 2, before first deploy, and the host `docker`
+  group is empty); `stat` → directory `sagabreaker:sagabreaker 750`,
+  `.env` `sagabreaker:sagabreaker 0600` with exactly one line per
+  key above. `nologin` was honoured by proving access via
+  root/`docker exec`-style throwaway containers rather than
+  `sudo -u sagabreaker` login shells.
+- **Volume persistence:** a throwaway `alpine:3.22` container as
+  uid 10001 (the image user) wrote a probe file into
+  `sagabreaker_sagabreaker-data:/data`; a second, recreated
+  container read it back — the volume persists across recreation.
+  The probe was then deleted, leaving the volume **empty** for
+  T8.5, with root `10001:10001` mode `0700`.
+- **Secret handling:** SubQ key length 40 and SHA-256
+  fingerprint-prefix matched between the workstation keyring and
+  the host file without printing the value; passcode present with
+  length 64, generated on-host. `git check-ignore` confirms
+  `deploy/.env` is ignored and the host file lives outside the
+  repo; `.dockerignore` excludes `.env` from build contexts. A
+  scan of the tracked diff shows no keys/passcodes (placeholders
+  only in `deploy/.env.example`).
+- **Missing settings:** local binary probes and `internal/app`
+  tests as detailed in the previous section (disabled provider,
+  `503` on POST, startup failures for live-without-rates/passcode
+  and all-zero rates; focused tests pass).
+- **Blast radius:** `docker ps` before and after shows the same
+  eight sibling containers (including Traefik) untouched and
+  running; no Sagabreaker container was started, and neither
+  Traefik, DNS, `sshd` nor firewall state was changed.
+
+### Explicit follow-ups (not done in T8.3)
+
+- Non-root `deploy` operator account (sudo + docker group) with
+  the workstation key; then disable SSH password auth (and
+  consider `PermitRootLogin no`) and add fail2ban — sequence
+  matters: prove key-only login for the new account before
+  closing the others. The `sagabreaker` runtime account must not
+  receive `docker` group membership as part of this (operator and
+  runtime identities stay separate).
+- Swap on foleyflow (T8.1 watch item) and the zone-wide
+  Cloudflare Full → Full Strict decision remain untouched.
+- T8.5 must keep the production shape port-free (proxy network
+  only, Traefik labels per `deploy/docker-compose.yml`), use the
+  `.env` symlink bridge above including its mandatory
+  config/health verification, and keep runtime/operator identities
+  separate; T8.6 must revisit the `free`
+  rates decision against actual provider billing before any
+  sustained live exposure.

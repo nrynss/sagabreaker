@@ -33,6 +33,17 @@ services:
     # copy .env.example to create it). required:false keeps a
     # zero-config loopback run working with defaults alone. Paid
     # features default OFF.
+    # Production host (foleyflow, T8.3): the canonical operator file
+    # is /srv/sagabreaker/.env (0600, sagabreaker); symlink
+    # /srv/sagabreaker/deploy/.env -> /srv/sagabreaker/.env at
+    # checkout time (T8.5, absolute form; the checkout root is
+    # /srv/sagabreaker) so this relative env_file (resolved against
+    # deploy/, the project directory) picks it up. After linking,
+    # verify the env_file keys are present in masked
+    # `docker compose config` output and /healthz reports
+    # provider=configured — with required:false a dangling symlink
+    # silently yields zero env vars (disabled), it never errors.
+    # See docs/operations.md "Production configuration (T8.3)".
     env_file:
       - path: .env
         required: false
