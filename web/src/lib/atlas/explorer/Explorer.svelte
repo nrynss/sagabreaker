@@ -4,6 +4,8 @@
   import { sliceStorylineData, type StorylineData, type StorylineSourceTarget } from '../storyline/api'
   import Relationships from '../relationships/Relationships.svelte'
   import type { RelationTransition } from '../relationships/fold'
+  import Chronology from '../chronology/Chronology.svelte'
+  import RelationshipExport from '../chronology/RelationshipExport.svelte'
   import AnswerMentions from './AnswerMentions.svelte'
   import {
     overviewCastCharacters,
@@ -224,6 +226,21 @@
     if (thread) explorer.setThreadTitle(thread.title)
   }
 
+  // Chronology beat selection goes through the same store
+  // reconciliation as storyline selection (thread follows the beat).
+  function handleChronologySelect(beatId: string | null) {
+    const beat = beatId ? allBeats.find((b) => b.id === beatId) : undefined
+    const thread = beat?.thread_ids?.length
+      ? threadsList.find((t) => t.id === beat.thread_ids![0])
+      : undefined
+    explorer.selectBeat(beatId, {
+      threadTitle: thread?.title ?? null,
+      threadId: thread?.id ?? null,
+      label: beat?.title,
+    })
+    if (thread) explorer.setThreadTitle(thread.title)
+  }
+
   function handleSelectCharacter(id: string) {
     const character = scopedData.characters.find((c) => c.id === id)
     explorer.selectCharacter(id, character?.name)
@@ -376,6 +393,28 @@
         onSelectCharacter={handleSelectCharacter}
         onSliderChange={handleSlider}
         onOpenSource={handleOpen}
+      />
+
+      <!-- T7.3: chronology consumes the already-scoped beats (the
+           partial slice above is the demo limit; throughChapter
+           re-gates defensively by telling/reveal chapter) and the
+           export builds from the same scoped cast/transitions and
+           slider position the relationships panel renders. -->
+      <Chronology
+        beats={allBeats}
+        throughChapter={partial ? partialThroughChapter : 0}
+        selectedBeatId={explorer.selectedBeatId}
+        onSelectBeat={handleChronologySelect}
+        onOpenSource={handleOpen}
+        scopeKey={scopeKey}
+      />
+
+      <RelationshipExport
+        characters={visibleCast}
+        transitions={transitionsList}
+        scenes={scopedData.scenes}
+        slider={explorer.slider}
+        scopeKey={scopeKey}
       />
 
       {#if answerText}
