@@ -85,7 +85,12 @@
         ></textarea>
       </label>
     {:else}
-      <label>UTF-8 text file<input type="file" required accept=".txt,text/plain" bind:files /></label>
+      <label>UTF-8 text or EPUB file<input
+          type="file"
+          required
+          accept=".txt,.epub,text/plain,application/epub+zip"
+          bind:files
+        /></label>
     {/if}
     {#if method !== 'Book ID'}<small>
         Up to 5 MiB. Stored privately on the library server. Keep your browser cookie to access it.

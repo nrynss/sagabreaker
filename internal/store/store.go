@@ -96,7 +96,8 @@ func initialize(ctx context.Context, db *sqlite.DB, dir string) (*Store, error) 
 		return nil, err
 	}
 	media, err := mediastore.Open(ctx, mediastore.Config{
-		Dir: filepath.Join(dir, "originals"), Index: index, ContentTypes: []string{"text/plain"},
+		Dir: filepath.Join(dir, "originals"), Index: index,
+		ContentTypes: []string{"text/plain", "application/epub+zip"},
 	})
 	if err != nil {
 		return nil, err

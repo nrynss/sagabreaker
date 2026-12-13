@@ -23,6 +23,7 @@ import (
 	"github.com/nrynss/keel/wire"
 	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/ingest"
+	"github.com/nrynss/sagabreaker/internal/ingest/epub"
 	"github.com/nrynss/sagabreaker/internal/reader"
 	"github.com/nrynss/sagabreaker/internal/store"
 )
@@ -151,10 +152,13 @@ func (a *api) handler(questions *QuestionAPI, create http.Handler, atlasAPI *Atl
 func fail(w http.ResponseWriter, err error) {
 	var limit *http.MaxBytesError
 	switch {
-	case errors.Is(err, tooLarge), errors.As(err, &limit):
+	case errors.Is(err, tooLarge), errors.As(err, &limit), errors.Is(err, epub.ErrTooLarge):
 		_ = wire.WriteError(w, 413, "too_large", "Request too large. Books are limited to 5 MiB.", nil)
-	case errors.Is(err, unsupported):
-		_ = wire.WriteError(w, 415, "unsupported", "Use a UTF-8 plain text file (.txt).", nil)
+	case errors.Is(err, unsupported), errors.Is(err, epub.ErrNotEPUB),
+		errors.Is(err, epub.ErrExternal), errors.Is(err, epub.ErrProtected), errors.Is(err, epub.ErrUnsupported):
+		_ = wire.WriteError(w, 415, "unsupported", "Use a UTF-8 plain text (.txt) or EPUB file.", nil)
+	case errors.Is(err, epub.ErrMalformed):
+		_ = wire.WriteError(w, 400, "invalid_epub", "The EPUB file is malformed.", nil)
 	case errors.Is(err, store.ErrNotFound):
 		_ = wire.WriteError(w, 404, "not_found", "Book or session unavailable.", nil)
 	case errors.Is(err, store.ErrStaleScope):
@@ -220,66 +224,110 @@ func decode(data []byte, dest any) error {
 	return nil
 }
 
-func input(w http.ResponseWriter, r *http.Request) (string, []byte, error) {
+// imported is one validated upload. stored is the original kept in
+// private storage (EPUB archives stay archives); doc is preset only
+// for EPUB, whose document indexes extracted text rather than the
+// stored bytes, and nil for plain text (parsed by the caller).
+type imported struct {
+	title  string
+	stored []byte
+	doc    *ingest.Document
+}
+
+func parseEPUB(raw []byte) (*ingest.Document, string, error) {
+	res, err := epub.Parse(raw)
+	if err != nil {
+		return nil, "", err
+	}
+	return res.Document, res.Metadata.Title, nil
+}
+
+func input(w http.ResponseWriter, r *http.Request) (imported, error) {
 	kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || r.Header.Get("Content-Encoding") != "" || !validCharset(params) {
-		return "", nil, unsupported
+		return imported{}, unsupported
 	}
 	raw, err := readBody(w, r, MaxTextBytes+64*1024)
 	if err != nil {
-		return "", nil, err
+		return imported{}, err
 	}
-	title := "Untitled"
-	var text []byte
+	out := imported{title: "Untitled"}
 	switch kind {
 	case "application/json":
 		var paste struct{ Title, Text string }
 		if err := decode(raw, &paste); err != nil {
-			return "", nil, err
+			return imported{}, err
 		}
 		if strings.TrimSpace(paste.Title) != "" {
-			title = strings.TrimSpace(paste.Title)
+			out.title = strings.TrimSpace(paste.Title)
 		}
-		text = []byte(paste.Text)
+		out.stored = []byte(paste.Text)
 	case "text/plain":
-		text = raw
+		out.stored = raw
+	case "application/epub+zip":
+		doc, title, err := parseEPUB(raw)
+		if err != nil {
+			return imported{}, err
+		}
+		out.doc = doc
+		out.stored = raw
+		if title != "" {
+			out.title = title
+		}
 	case "multipart/form-data":
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 		parts, err := r.MultipartReader()
 		if err != nil {
-			return "", nil, invalid
+			return imported{}, invalid
 		}
 		file, err := parts.NextRawPart()
 		if err != nil || file.FormName() != "file" {
-			return "", nil, invalid
+			return imported{}, invalid
 		}
 		name := file.FileName()
-		typ, opts, err := mime.ParseMediaType(file.Header.Get("Content-Type"))
-		if err != nil || !validCharset(opts) || (typ != "text/plain" && typ != "application/octet-stream") ||
-			!strings.EqualFold(filepath.Ext(name), ".txt") || file.Header.Get("Content-Transfer-Encoding") != "" {
-			return "", nil, unsupported
+		typ, opts, terr := mime.ParseMediaType(file.Header.Get("Content-Type"))
+		ext := filepath.Ext(name)
+		isText := terr == nil && strings.EqualFold(ext, ".txt") && (typ == "text/plain" || typ == "application/octet-stream")
+		isEPUB := terr == nil && strings.EqualFold(ext, ".epub") && (typ == "application/epub+zip" || typ == "application/octet-stream")
+		if terr != nil || !validCharset(opts) || (!isText && !isEPUB) || file.Header.Get("Content-Transfer-Encoding") != "" {
+			return imported{}, unsupported
 		}
-		title = strings.TrimSuffix(name, filepath.Ext(name))
-		text, err = io.ReadAll(file)
+		data, err := io.ReadAll(file)
 		if err != nil {
-			return "", nil, invalid
+			return imported{}, invalid
 		}
 		if _, err = parts.NextRawPart(); err != io.EOF {
-			return "", nil, invalid
+			return imported{}, invalid
+		}
+		out.title = strings.TrimSuffix(name, ext)
+		if isEPUB {
+			doc, title, err := parseEPUB(data)
+			if err != nil {
+				return imported{}, err
+			}
+			out.doc = doc
+			out.stored = data
+			if title != "" {
+				out.title = title
+			}
+		} else {
+			out.stored = data
 		}
 	default:
-		return "", nil, unsupported
+		return imported{}, unsupported
 	}
-	if len(text) > MaxTextBytes {
-		return "", nil, tooLarge
+	if out.doc == nil {
+		if len(out.stored) > MaxTextBytes {
+			return imported{}, tooLarge
+		}
+		if bytes.IndexByte(out.stored, 0) >= 0 || bytes.HasPrefix(out.stored, []byte("%PDF-")) || bytes.HasPrefix(out.stored, []byte("PK\x03\x04")) {
+			return imported{}, unsupported
+		}
 	}
-	if len(title) > 512 || !utf8.ValidString(title) || strings.ContainsAny(title, "\r\n\x00") {
-		return "", nil, invalid
+	if utf8.RuneCountInString(out.title) > 512 || !utf8.ValidString(out.title) || strings.ContainsAny(out.title, "\r\n\x00") {
+		return imported{}, invalid
 	}
-	if bytes.IndexByte(text, 0) >= 0 || bytes.HasPrefix(text, []byte("%PDF-")) || bytes.HasPrefix(text, []byte("PK\x03\x04")) {
-		return "", nil, unsupported
-	}
-	return title, text, nil
+	return out, nil
 }
 
 func validCharset(params map[string]string) bool {
@@ -298,15 +346,19 @@ func requestedLimit(r *http.Request) (int, error) {
 }
 
 func (a *api) create(w http.ResponseWriter, r *http.Request) {
-	title, raw, err := input(w, r)
+	in, err := input(w, r)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	d, err := ingest.Parse(raw)
-	if err != nil {
-		fail(w, err)
-		return
+	title, raw := in.title, in.stored
+	d := in.doc
+	if d == nil {
+		d, err = ingest.Parse(raw)
+		if err != nil {
+			fail(w, err)
+			return
+		}
 	}
 	through, err := requestedLimit(r)
 	if err != nil || through > len(d.Chapters) || (through > 0 && d.Chapters[through-1].Uncertain) {
