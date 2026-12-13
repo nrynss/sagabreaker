@@ -37,6 +37,7 @@ type AtlasAPI struct {
 	reader *reader.Reader
 	atlas  *atlas.Service
 	detail *analysis.DetailService
+	auth   *AuthService
 	// Provisioning (T8.2): extractionEnabled is true only when a
 	// shared admission-backed Stages coordinator exists; pctx scopes
 	// the process-local overview extraction goroutines (mirroring the
@@ -100,7 +101,7 @@ func (a *AtlasAPI) Close() {
 // is the one shared Stages coordinator for the process (also used by
 // the recap service); when nil and admission is set, a local one is
 // built for compatibility.
-func newAtlasAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admission, g *gate.Gate, stages *analysis.Stages) (*AtlasAPI, http.Handler, error) {
+func newAtlasAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admission, g *gate.Gate, stages *analysis.Stages, auth *AuthService, passcode string) (*AtlasAPI, http.Handler, error) {
 	if stages == nil && admission != nil {
 		cache, err := analysis.OpenCache(context.Background(), db)
 		if err != nil {
@@ -126,13 +127,13 @@ func newAtlasAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admissi
 		}
 	}
 	pctx, pcancel := context.WithCancel(context.Background())
-	a := &AtlasAPI{db: db, reader: rd, atlas: svc, detail: analysis.NewDetailService(db, runner),
+	a := &AtlasAPI{db: db, reader: rd, atlas: svc, detail: analysis.NewDetailService(db, runner), auth: auth,
 		extractionEnabled: stages != nil, pctx: pctx, pcancel: pcancel, inflight: make(map[string]struct{})}
 	if g == nil {
 		a.provisionHandler = http.HandlerFunc(a.provisionAnalysis)
 		return a, http.HandlerFunc(a.createDetail), nil
 	}
-	create, err := g.ProtectFunc(gate.Rule{Name: "atlas-detail", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, a.createDetail)
+	create, err := protectPaid(auth, passcode, g, gate.Rule{Name: "atlas-detail", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, http.HandlerFunc(a.createDetail))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -141,7 +142,7 @@ func newAtlasAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admissi
 	// of repaying a provider attempt per POST, while the burst still
 	// admits the concurrent legit starts that coalesce onto one
 	// dispatch.
-	provision, err := g.ProtectFunc(gate.Rule{Name: "atlas-provision", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, a.provisionAnalysis)
+	provision, err := protectPaid(auth, passcode, g, gate.Rule{Name: "atlas-provision", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, http.HandlerFunc(a.provisionAnalysis))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -188,7 +189,7 @@ func (a *AtlasAPI) registerRoutes(routes *http.ServeMux, create http.Handler) {
 // authenticated cookie and the stored session. The work path segment
 // must name the session's work. No through is read from the request.
 func (a *AtlasAPI) sessionScope(w http.ResponseWriter, r *http.Request) (string, store.ReadingScope, bool) {
-	who, err := owner(w, r)
+	who, err := owner(a.auth, w, r)
 	if err != nil {
 		fail(w, err)
 		return "", store.ReadingScope{}, false

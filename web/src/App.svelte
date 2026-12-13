@@ -59,6 +59,8 @@
   } from './lib/continuity/api'
   import { fixtureContinuityForThrough } from './lib/continuity/fixtures'
   import { readChapter, type Match, type Work, type Segments } from './lib/ingest/client'
+  import Account from './lib/auth/Account.svelte'
+  import { fetchSession } from './lib/auth/api'
   import Ferry from './lib/Ferry.svelte'
   import {
     books,
@@ -213,6 +215,24 @@
   let passcodeNeeded = $state(false)
   let passcodeRejected = $state(false)
   let provisionRetry = $state(0)
+  // Email account session (T9.1): loaded once on mount from
+  // /auth/session (failure hides the sign-in UI gracefully, e.g. in
+  // fixture mode). A signed-in account satisfies the paid-route
+  // gate server-side in place of the passcode, so the passcode
+  // prompt clears on sign-in and provisioning retries account-only;
+  // the passcode state itself is untouched and the clients keep
+  // sending X-Passcode only when it is set.
+  let accountEmail = $state<string | null>(null)
+  let emailEnabled = $state(false)
+  function onAccountSignedIn(email: string) {
+    accountEmail = email
+    passcodeNeeded = false
+    passcodeRejected = false
+    provisionRetry++
+  }
+  function onAccountSignedOut() {
+    accountEmail = null
+  }
   function needsPasscode(error: unknown): boolean {
     return (
       error instanceof AtlasApiError &&
@@ -696,6 +716,18 @@
     else input?.focus()
   })
   onMount(() => {
+    fetchSession()
+      .then((session) => {
+        emailEnabled = session.email_enabled
+        accountEmail = session.account?.email ?? null
+        if (accountEmail) {
+          passcodeNeeded = false
+          passcodeRejected = false
+        }
+      })
+      .catch(() => {
+        emailEnabled = false
+      })
     const resize = () => {
       mobile = media.matches
     }
@@ -737,6 +769,7 @@
     <ChevronDown size={15} />
   </label>
   <div class="tools">
+    <Account {emailEnabled} {accountEmail} onSignedIn={onAccountSignedIn} onSignedOut={onAccountSignedOut} />
     <OpenBook
       onopen={(work) => {
         imported = work

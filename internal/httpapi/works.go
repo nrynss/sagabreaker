@@ -5,10 +5,8 @@ package httpapi
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -18,7 +16,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/nrynss/keel/id"
 	"github.com/nrynss/keel/stream"
 	"github.com/nrynss/keel/wire"
 	"github.com/nrynss/sagabreaker/internal/analysis"
@@ -29,8 +26,9 @@ import (
 )
 
 const (
-	MaxTextBytes = 5 << 20
-	ownerCookie  = "saga_reader"
+	MaxTextBytes      = 5 << 20
+	ownerCookie       = "__Host-saga_reader"
+	legacyOwnerCookie = "saga_reader"
 )
 
 var (
@@ -43,6 +41,7 @@ type api struct {
 	db     *store.Store
 	reader *reader.Reader
 	eraser *reader.Eraser
+	auth   *AuthService
 }
 
 // Register builds the works-only HTTP surface and returns its
@@ -59,7 +58,11 @@ func Register(db *store.Store) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &api{db: db, reader: rd, eraser: eraser}
+	auth, err := NewAuthService(db, nil)
+	if err != nil {
+		return nil, err
+	}
+	a := &api{db: db, reader: rd, eraser: eraser, auth: auth}
 	return a.handler(nil, nil, nil, nil, nil, nil), nil
 }
 
@@ -89,6 +92,8 @@ func (a *api) register(mux *http.ServeMux, questions *QuestionAPI, create http.H
 	handler := a.handler(questions, create, atlasAPI, atlasCreate, recapAPI, recapCreate)
 	mux.Handle("/works", handler)
 	mux.Handle("/works/", handler)
+	mux.Handle("/auth", handler)
+	mux.Handle("/auth/", handler)
 	if questions != nil {
 		mux.Handle("/questions/", handler)
 		// Exact pattern alongside the subtree: without it the mux
@@ -125,6 +130,19 @@ func (a *api) handler(questions *QuestionAPI, create http.Handler, atlasAPI *Atl
 	if recapAPI != nil {
 		recapAPI.registerRoutes(routes, recapCreate)
 	}
+	// Email sign-in (T9.1): mounted on the same inner mux, so the
+	// cross-origin protection above covers the POSTs. A nil auth
+	// (an api literal built without one) serves disabled-email
+	// responses rather than panicking.
+	auth := a.auth
+	if auth == nil {
+		auth, _ = NewAuthService(a.db, nil)
+		a.auth = auth
+	}
+	routes.HandleFunc("POST /auth/email/start", auth.start)
+	routes.HandleFunc("POST /auth/email/verify", auth.verify)
+	routes.HandleFunc("POST /auth/logout", auth.logout)
+	routes.HandleFunc("GET /auth/session", auth.session)
 	// Unmatched /works paths (including GET /works/{missing}) answer
 	// the shared JSON 404, never a plain-text mux 404 or the SPA
 	// shell. The methodless patterns are supertypes of the specific
@@ -132,6 +150,8 @@ func (a *api) handler(questions *QuestionAPI, create http.Handler, atlasAPI *Atl
 	notFound := func(w http.ResponseWriter, r *http.Request) { fail(w, store.ErrNotFound) }
 	routes.HandleFunc("/works", notFound)
 	routes.HandleFunc("/works/", notFound)
+	routes.HandleFunc("/auth", notFound)
+	routes.HandleFunc("/auth/", notFound)
 	handler := http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
@@ -181,20 +201,14 @@ func respond(w http.ResponseWriter, status int, data any) error {
 	return json.NewEncoder(w).Encode(data)
 }
 
-// The random bearer stays in an HttpOnly cookie. The database stores only a
-// one-way digest. Never take an owner ID from a request parameter.
-func owner(w http.ResponseWriter, r *http.Request) (string, error) {
-	c, err := r.Cookie(ownerCookie)
-	if err != nil || !id.Valid(c.Value) {
-		token, err := id.New()
-		if err != nil {
-			return "", err
-		}
-		c = &http.Cookie{Name: ownerCookie, Value: token, HttpOnly: true, SameSite: http.SameSiteStrictMode,
-			Path: "/", Secure: r.TLS != nil, MaxAge: 365 * 24 * 60 * 60}
-		http.SetCookie(w, c)
-	}
-	return fmt.Sprintf("reader-%x", sha256.Sum256([]byte(c.Value))), nil
+// owner resolves the caller's identity: a valid account session
+// (__Host-saga_account, legacy saga_account as fallback) wins;
+// otherwise the anonymous __Host-saga_reader bearer,
+// whose cookie is minted here when absent — the database stores only
+// a one-way digest of it. Never take an owner ID from a request
+// parameter. See accountOwner in auth.go.
+func owner(auth *AuthService, w http.ResponseWriter, r *http.Request) (string, error) {
+	return accountOwner(auth, w, r)
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, max int64) ([]byte, error) {
@@ -365,7 +379,7 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 		fail(w, invalid)
 		return
 	}
-	who, err := owner(w, r)
+	who, err := owner(a.auth, w, r)
 	if err != nil {
 		fail(w, err)
 		return
@@ -396,7 +410,7 @@ func (a *api) open(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	who, err := owner(w, r)
+	who, err := owner(a.auth, w, r)
 	if err != nil {
 		fail(w, err)
 		return
@@ -426,7 +440,7 @@ func (a *api) open(w http.ResponseWriter, r *http.Request) {
 // deleteWork erases the caller's footprint on one work (T6.1): a
 // private book whole, or only the caller's own analyses, sessions and
 // caller-scoped cache keys on a public edition (see reader.Eraser).
-// The owner comes only from the saga_reader cookie, exactly like
+// The owner comes only from the saga_reader cookies, exactly like
 // every other route; a foreign or missing book is the shared 404.
 // Erasure is synchronous and resumable: a failure leaves access
 // revoked and the operation persisted for the next attempt, so a
@@ -437,7 +451,7 @@ func (a *api) deleteWork(w http.ResponseWriter, r *http.Request) {
 		_ = wire.WriteError(w, 503, "disabled", "Book deletion is unavailable.", nil)
 		return
 	}
-	who, err := owner(w, r)
+	who, err := owner(a.auth, w, r)
 	if err != nil {
 		fail(w, err)
 		return

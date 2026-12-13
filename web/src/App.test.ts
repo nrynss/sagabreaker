@@ -1361,3 +1361,202 @@ it('clears a recap-triggered unlock prompt in host analysis mode after unlock an
     globalThis.fetch = originalFetch
   }
 })
+
+it('hides sign-in when the session endpoint reports email disabled (T9.1)', async () => {
+  const originalFetch = globalThis.fetch
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: unknown) => {
+      if (String(input).includes('/auth/session'))
+        return Response.json({ email_enabled: false, account: null })
+      return Response.json({ error: { message: 'not found' } }, { status: 404 })
+    }),
+  )
+  try {
+    render(App)
+    await tick()
+    expect(screen.queryByRole('button', { name: 'Sign in with email' })).toBeNull()
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+it('signs in by email code, shows the account chip, and signs out (T9.1)', async () => {
+  window.history.replaceState({}, '', '/')
+  const user = userEvent.setup()
+  let signedIn = false
+  const calls: { url: string; body: unknown }[] = []
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+    if (url.includes('/auth/session')) {
+      return Response.json({
+        email_enabled: true,
+        account: signedIn ? { email: 'reader@example.com' } : null,
+      })
+    }
+    if (url.includes('/auth/email/start')) return Response.json({ ok: true })
+    if (url.includes('/auth/email/verify')) {
+      signedIn = true
+      return Response.json({ email: 'reader@example.com' })
+    }
+    if (url.includes('/auth/logout')) {
+      signedIn = false
+      return Response.json({ ok: true })
+    }
+    // Any other endpoint (e.g. /works from effects) is not expected
+    // in this test; answer the shared JSON 404.
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    await user.click(await screen.findByRole('button', { name: 'Sign in with email' }))
+    await user.type(screen.getByLabelText('Email'), 'reader@example.com')
+    await user.click(screen.getByRole('button', { name: 'Send code' }))
+    await user.type(await screen.findByLabelText('Sign-in code'), '123456')
+    await user.click(screen.getByRole('button', { name: 'Verify code' }))
+    // The chip replaces the sign-in affordance.
+    expect(await screen.findByText('reader@example.com')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Sign in with email' })).toBeNull()
+    expect(
+      calls.filter((c) => c.url.includes('/auth/email/start')).map((c) => c.body),
+    ).toEqual([{ email: 'reader@example.com' }])
+    expect(
+      calls.filter((c) => c.url.includes('/auth/email/verify')).map((c) => c.body),
+    ).toEqual([{ email: 'reader@example.com', code: '123456' }])
+
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+    await vi.waitFor(() => expect(screen.queryByText('reader@example.com')).toBeNull())
+    expect(await screen.findByRole('button', { name: 'Sign in with email' })).toBeTruthy()
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+it('provisions a signed-in account reader without any passcode header (T9.1)', async () => {
+  window.history.replaceState({}, '', '/')
+  const user = userEvent.setup()
+  const workPayload = {
+    id: 'w-acct',
+    title: 'Account tale',
+    session: 's-acct',
+    revision: 1,
+    through: 0,
+    ready: true,
+    chapters: [{ ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false }],
+  }
+  const provisionPasscodes: (string | null)[] = []
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/auth/session')) {
+      return Response.json({
+        email_enabled: true,
+        account: { email: 'reader@example.com' },
+      })
+    }
+    if (url.includes('/analyses')) {
+      provisionPasscodes.push(new Headers(init?.headers).get('X-Passcode'))
+      return Response.json({
+        analysis_id: 'ana-acct',
+        work_id: 'w-acct',
+        session_id: 's-acct',
+        created: true,
+        extraction: 'committed',
+      })
+    }
+    if (url.includes('/atlas')) {
+      return Response.json({
+        work_id: 'w-acct',
+        analysis_id: 'ana-acct',
+        session_id: 's-acct',
+        scope_revision: 1,
+        through_chapter: 0,
+        through_resolved_chapter: 1,
+        revision: 1,
+        partial: false,
+        overview: {
+          through_chapter: 0,
+          characters: [{ id: 'mina-acct', name: 'Account Mina', aliases: [] }],
+          beats: [],
+          threads: [],
+        },
+        detail_beats: [],
+        scenes: [],
+        stages: [{ stage: 'overview', status: 'committed', through_chapter: 0 }],
+      })
+    }
+    if (url.includes('/continuity')) return Response.json({ findings: [] })
+    if (url.includes('/recap')) return Response.json({ error: { message: 'not found' } }, { status: 404 })
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.startsWith('/works') && init?.method === 'POST') return Response.json(workPayload)
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.showModal = () => {
+        d.open = true
+      }
+      d.close = () => {
+        d.open = false
+      }
+    })
+    // The account chip from the session load is present before any
+    // book is opened.
+    expect(await screen.findByText('reader@example.com')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Open book' }))
+    await user.type(screen.getByLabelText('Title'), 'Account tale')
+    await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
+    await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    expect(await screen.findByText('Overview stage: committed')).toBeTruthy()
+    // Provisioning ran with NO X-Passcode header at all: the account
+    // session satisfied the gate server-side, and no unlock prompt
+    // ever appeared.
+    await vi.waitFor(() => expect(provisionPasscodes.length).toBeGreaterThan(0))
+    expect(provisionPasscodes.every((p) => p === null)).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Unlock atlas' })).toBeNull()
+    expect(screen.queryByLabelText('Reader passcode')).toBeNull()
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+it('keeps the account chip and shows an error when sign-out cannot reach the server (T9.1 m4)', async () => {
+  window.history.replaceState({}, '', '/')
+  const user = userEvent.setup()
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/auth/session')) {
+      return Response.json({
+        email_enabled: true,
+        account: { email: 'reader@example.com' },
+      })
+    }
+    if (url.includes('/auth/logout')) {
+      throw new TypeError('network unreachable')
+    }
+    void init
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    expect(await screen.findByText('reader@example.com')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+    // The chip stays (the server session is still live) and the
+    // failure is shown rather than silently signing out locally.
+    expect(
+      await screen.findByText('Sign-out did not reach the server — you are still signed in.'),
+    ).toBeTruthy()
+    expect(screen.getByText('reader@example.com')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Sign in with email' })).toBeNull()
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

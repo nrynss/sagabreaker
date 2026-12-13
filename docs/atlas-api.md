@@ -18,9 +18,11 @@ Every atlas route lives under a reading session:
 /works/{work}/sessions/{session}/atlas...
 ```
 
-- **Owner** comes only from the `saga_reader` HttpOnly cookie
+- **Owner** comes only from the session cookies: a valid email
+  account session (`__Host-saga_account`, T9.1 — see Authentication below)
+  wins; otherwise the anonymous `__Host-saga_reader` HttpOnly cookie
   (hashed, as elsewhere). **Work, session and through** come only
-  from the stored reading session for that cookie. A `through`
+  from the stored reading session for that owner. A `through`
   value in a query string is never read, and a `through` field in a
   JSON body is an unknown field and rejected (400). Widening the
   limit is exclusively `POST .../limit`.
@@ -355,6 +357,73 @@ Rules (pure, deterministic, no provider call):
 - Name/alias phrases longer than **8 tokens** are ignored by the
   resolver (`maxMentionPhraseTokens`): a cast member whose name or
   alias exceeds the cap never resolves by that phrase.
+
+## Authentication (T9.1)
+
+Email sign-in with Resend one-time codes sits beside the anonymous
+cookie identity; it is not required for any read, and anonymous
+behaviour is unchanged. When no Resend key is configured the server
+reports `email_enabled:false` and the start endpoint still answers
+the generic 200 without sending.
+
+```
+GET  /auth/session                 → { "email_enabled": bool,
+                                       "account": { "email": "…" } | null }
+POST /auth/email/start  { "email": "…" }        → 200 { "ok": true }
+POST /auth/email/verify { "email": "…", "code": "123456" }
+                                              → 200 { "email": "…" } + Set-Cookie __Host-saga_account
+POST /auth/logout                             → 200 { "ok": true }
+```
+
+- **Codes** are 6 digits, 10-minute expiry, single-use, burned after
+  5 wrong attempts, and hashed at rest bound to the browser's
+  `__Host-saga_reader` flow cookie (a token is minted on start/verify when
+  absent, exactly like the works routes). A new start replaces the
+  flow's pending code. Addresses are normalised (trimmed, NFC,
+  domain lower-cased; malformed shapes are a generic `400 invalid`);
+  the account id is `em-<first 32 hex of SHA-256 of the wholly
+  lower-cased address>`, so case variants are one account.
+- **Enumeration resistance:** every valid-shaped start answers the
+  identical `200 {ok:true}` and stores a pending code — a random
+  unmatchable hash when no email goes out (rate-limited: 3 sends per
+  address per hour, 20 starts per IP per hour, 50 sends per UTC day
+  server-wide, in memory; or email disabled). The email is sent in
+  the background (15s timeout). Every verify refusal — wrong,
+  expired, burned, or suppressed — is the identical
+  `401 invalid_code`. Resend failures are logged by status only,
+  never with the key, address or body.
+- **Sessions:** a correct code sets an HttpOnly `__Host-saga_account`
+  cookie (30 days; `Secure` always + `Path=/`, as the `__Host-`
+  prefix requires; `SameSite=Lax`). Only its SHA-256 is stored.
+  Legacy unprefixed names (`saga_account`, `saga_reader`) are still
+  read as a fallback for continuity and rotated/cleared onto the
+  prefixed names. `/auth/session` reports the account or clears an
+  expired/revoked cookie (both names); `/auth/logout` deletes the
+  session row and clears both names (the anonymous cookie is
+  untouched).
+- **Client identity (rate-limit keys):** start/verify limiters are
+  keyed like the keel gate's client key — forwarded headers
+  (`CF-Connecting-IP`, else rightmost `X-Forwarded-For`) are
+  believed only from a trusted private/loopback peer (the Traefik
+  docker proxy), IPv6 collapses to its /64. Verify additionally has
+  a per-IP throttle (20/hour): over it, verify answers the same
+  generic 401 without touching the pending code's attempt budget.
+- **Migration:** on first sign-in from a browser, its anonymous
+  footprint moves to the account in one transaction — `works`,
+  `reading_sessions`, `analyses`, `questions`, `erase_operations`
+  (plus the media blob owner, `owner_scope`/`scope_key` side
+  columns); children keyed by session/analysis follow. The charge
+  ledger's hashed references are untouched. A signed-in reader
+  therefore sees the same private library from any browser signed
+  in with the same address, and erasure runs under the account
+  owner through the same paths.
+- **Paid-route gate:** a valid account session satisfies the gate on
+  provisioning, question creation, recap generation and detail
+  promotion in place of the shared passcode (validated server-side,
+  then serviced through the same gate instance, so its per-client
+  and global rate limits apply exactly once). Anonymous callers
+  still send `X-Passcode` (or the `passcode` cookie) as before;
+  clients send the header only when a passcode is set.
 
 ## Fixture mode
 
