@@ -57,10 +57,17 @@ func TestEditions(t *testing.T) {
 			if e.SourceURL == "" || e.DownloadURL == "" || e.LicenseURL == "" || e.SourceLicense == "" || !regexp.MustCompile("^[0-9a-f]{64}$").MatchString(e.SourceSHA256) {
 				t.Error("incomplete source metadata")
 			}
-		case "alice", "sherlock-adventures", "frankenstein", "dracula", "monte-cristo":
+		case "alice", "sherlock-adventures", "frankenstein", "dracula", "monte-cristo",
+			"pride-and-prejudice", "hamlet", "the-great-gatsby", "huckleberry-finn",
+			"a-christmas-carol", "the-time-machine", "treasure-island",
+			"meditations", "faraday-as-a-discoverer", "bhagavad-gita", "holy-bible":
 			wantChapters := map[string]int{
 				"alice": 12, "sherlock-adventures": 12, "frankenstein": 24,
 				"dracula": 27, "monte-cristo": 117,
+				"pride-and-prejudice": 61, "hamlet": 0, "the-great-gatsby": 0,
+				"huckleberry-finn": 86, "a-christmas-carol": 0,
+				"the-time-machine": 0, "treasure-island": 0, "meditations": 0,
+				"faraday-as-a-discoverer": 32, "bhagavad-gita": 18, "holy-bible": 0,
 			}[e.ID]
 			if len(e.ChapterStarts) != wantChapters || bytes.Contains(bytes.ToUpper(data), []byte("GUTENBERG")) || bytes.Contains(data, []byte("Project Gutenberg eBook")) {
 				t.Errorf("expected %d chapters without publisher material", wantChapters)
