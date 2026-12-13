@@ -82,6 +82,35 @@ func TestPublishWorkRefusesErasing(t *testing.T) {
 	}
 }
 
+// TestListPublicWorksIgnoresOtherOwnersEraseOps (T9.3 round 2):
+// one reader's in-progress footprint erasure on a public edition
+// must not hide the edition from the anonymous public shelf; only
+// the edition's own erasing flag (and private works) exclude it.
+func TestListPublicWorksIgnoresOtherOwnersEraseOps(t *testing.T) {
+	ctx := t.Context()
+	s := library(t, t.TempDir())
+	pub, err := s.CreatePublicEdition(ctx, "carol", "Pub", []byte("Chapter I\npublic book"))
+	check(t, err)
+	if _, err := s.IndexWork(ctx, "carol", pub.ID); err != nil {
+		t.Fatal(err)
+	}
+	priv, err := s.CreateWork(ctx, "alice", "Mine", []byte("Chapter I\nsecret"))
+	check(t, err)
+	if _, err := s.BeginErase(ctx, "dave", pub.ID); err != nil {
+		t.Fatal(err)
+	}
+	works, err := s.ListPublicWorks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(works) != 1 || works[0].ID != pub.ID || works[0].ChapterCount != 1 {
+		t.Fatalf("shelf = %+v, want only the public edition despite dave's erase op", works)
+	}
+	if priv.Public {
+		t.Fatal("fixture error: private work marked public")
+	}
+}
+
 // TestPublishThenEraseKeepsEditionForOthers (T9.2): a user-published
 // work erases exactly like a corpus public edition — the publisher's
 // footprint (analyses/sessions) goes, the works row, blob and other

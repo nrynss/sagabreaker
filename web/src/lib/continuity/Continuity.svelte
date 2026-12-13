@@ -10,6 +10,7 @@
     findings = null,
     loading = false,
     error = '',
+    stageStatus,
     onOpenPassage,
     onRetry,
   }: {
@@ -17,6 +18,15 @@
     findings?: ContinuityFinding[] | null
     loading?: boolean
     error?: string
+    /**
+     * Continuity stage status at this scope. Only a committed stage
+     * counts as "ran" for the empty copy; anything else — a pending
+     * stage, no stage row (''), or undefined when the host has not
+     * provisioned/loaded an atlas yet — means the check hasn't run
+     * for this edition (T9.3 round 2). Demo hosts with ran fixture
+     * data pass "committed".
+     */
+    stageStatus?: string
     /** Host opens a passage: (finding, which anchor, evidence). */
     onOpenPassage?: (
       finding: ContinuityFinding,
@@ -46,7 +56,11 @@
       <button class="retry" onclick={() => void onRetry()}>Retry</button>
     {/if}
   {:else if !findings || findings.length === 0}
-    <p class="empty">No tentative continuity findings at this stopping point.</p>
+    <p class="empty">
+      {stageStatus !== 'committed'
+        ? "Continuity check hasn't run for this edition."
+        : 'No tentative continuity findings at this stopping point.'}
+    </p>
   {:else}
     <ul>
       {#each findings as finding (finding.id)}

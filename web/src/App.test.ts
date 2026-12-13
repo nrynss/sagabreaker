@@ -11,12 +11,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('reads both reviewed stories and returns literal excerpts', () => {
-  expect(books.map((book) => book.chapters.length)).toEqual([4, 14])
-  expect(books[1].chapters[6].text).not.toContain('PART II.')
+it('reads the bundled demo story and returns literal excerpts', () => {
+  // Only the hand-authored Bell fixture ships bundled (T9.3); real
+  // editions such as Scarlet come from the server library shelf.
+  expect(books.map((book) => book.chapters.length)).toEqual([4])
   expect(findPassage(books[0], 0, 'Where is Teo?')?.paragraph).toContain('Reykjavík')
   expect(findPassage(books[0], 2, 'Mind the step')?.index).toBe(2)
-  expect(findPassage(books[1], 0, 'quux')).toBeUndefined()
+  expect(findPassage(books[0], 0, 'quux')).toBeUndefined()
 })
 
 it('links each suggested question to a relevant source paragraph', () => {
@@ -66,7 +67,7 @@ it('opens the passage drawer at the beat chapter from the storyline', async () =
   expect(drawer.querySelectorAll('p.highlight').length).toBeGreaterThan(0)
 })
 
-it('routes keyboard shortcuts outside the composer and clears state on work change', async () => {
+it('routes keyboard shortcuts outside the composer', async () => {
   const user = userEvent.setup()
   render(App)
   await user.keyboard(']')
@@ -75,10 +76,6 @@ it('routes keyboard shortcuts outside the composer and clears state on work chan
   expect(document.activeElement).toBe(screen.getByRole('textbox'))
   await user.keyboard(']r')
   expect(screen.getByRole('heading', { name: 'The empty chair' })).toBeTruthy()
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Select work' }), 'A Study in Scarlet')
-  expect(screen.getByRole('heading', { name: 'MR. SHERLOCK HOLMES' })).toBeTruthy()
-  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('')
-  expect(screen.queryByText('The brass token')).toBeNull()
 })
 
 it('retains selections and the question draft through mobile tabs', async () => {
@@ -347,11 +344,9 @@ it('refetches the stored recap on selector change in real-API mode, never fixtur
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
     expect(await screen.findByText('Stored recap statement.')).toBeTruthy()
     expect(recapFetches).toBeGreaterThan(0)
-    const before = recapFetches
-    const select = screen.getByRole('combobox', { name: 'Recap through chapter' }) as HTMLSelectElement
-    await user.selectOptions(select, '0')
-    await vi.waitFor(() => expect(recapFetches).toBeGreaterThan(before))
-    expect(await screen.findByText('Stored recap statement.')).toBeTruthy()
+    // Whole-work remote session: the recap selector is hidden (T9.3)
+    // because there is only one stopping point to recap through.
+    expect(screen.queryByRole('combobox', { name: 'Recap through chapter' })).toBeNull()
     expect(document.body.textContent).not.toContain('A woman in a green coat set down a brass token.')
     expect(document.body.textContent).not.toContain('Wren lifted the book')
   } finally {
@@ -584,7 +579,7 @@ it('polls the storyline while extraction runs and stops at the committed stage',
   } finally {
     globalThis.fetch = originalFetch
   }
-})
+}, 20000)
 
 it('keeps polling past the old 60s budget until a late commit lands', async () => {
   window.history.replaceState({}, '', '/')
@@ -715,7 +710,7 @@ it('keeps polling past the old 60s budget until a late commit lands', async () =
     globalThis.fetch = originalFetch
     vi.useRealTimers()
   }
-})
+}, 20000)
 
 it('never carries the previous work analysis id into a switched work requests', async () => {
   window.history.replaceState({}, '', '/')
@@ -867,11 +862,14 @@ it('shows no fixture recap, continuity or cast strings after a failed provision'
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
     expect(await screen.findByText('Atlas preparation unavailable.')).toBeTruthy()
 
-    // Generate must not manufacture the deterministic fixture recap,
-    // and no bell-book fixture surface (recap, continuity claim,
-    // fixture cast/legend) may appear anywhere for this real book.
-    await user.click(screen.getByRole('button', { name: 'Generate recap' }))
-    expect(await screen.findByText('Recap unavailable.')).toBeTruthy()
+    // Generate is gated until provisioning succeeds (T9.3): the
+    // button is disabled with the unlock label, clicking it does
+    // nothing, and no bell-book fixture surface (recap, continuity
+    // claim, fixture cast/legend) may appear for this real book.
+    const gated = screen.getByRole('button', { name: 'Unlock the atlas first' }) as HTMLButtonElement
+    expect(gated.disabled).toBe(true)
+    await user.click(gated)
+    expect(screen.queryByText('Recap unavailable.')).toBeNull()
     const body = document.body.textContent ?? ''
     expect(body).not.toContain('green coat set down a brass token')
     expect(body).not.toContain('exactly six passengers came home and exactly seven')
@@ -882,7 +880,7 @@ it('shows no fixture recap, continuity or cast strings after a failed provision'
   }
 })
 
-it('does not resurrect a broader recap from a refetch that resolves after the scope narrows', async () => {
+it('does not resurrect a broader recap from a generate that resolves after the scope narrows', async () => {
   window.history.replaceState({}, '', '/?analysis_id=ana1')
   const user = userEvent.setup()
   const storedRecap = {
@@ -931,21 +929,21 @@ it('does not resurrect a broader recap from a refetch that resolves after the sc
     chapters,
   }
   const limitedWork = { ...wholeWork, revision: 2, through: 2 }
-  let recapFetches = 0
+  let generateStarted = false
   let resolveDelayed: () => void = () => {}
   const originalFetch = globalThis.fetch
   const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
     const url = String(input)
     if (url.includes('/recap')) {
-      recapFetches++
-      if (recapFetches === 2) {
-        // The selector refetch: held open until the test releases it,
-        // after the scope has already narrowed.
+      if (init?.method === 'POST') {
+        // The generate request: held open until the test releases
+        // it, after the scope has already narrowed.
+        generateStarted = true
         return new Promise<Response>((resolve) => {
           resolveDelayed = () => resolve(Response.json(storedRecap))
         })
       }
-      if (recapFetches === 1) return Response.json(storedRecap)
+      // Stored reads: nothing generated for either scope yet.
       return Response.json({ error: { message: 'not found' } }, { status: 404 })
     }
     if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
@@ -969,25 +967,23 @@ it('does not resurrect a broader recap from a refetch that resolves after the sc
     await user.type(screen.getByLabelText('Title'), 'Remote tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
-    expect(await screen.findByText('Stored recap statement.')).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Generate recap' })).toBeTruthy()
 
-    // Selector change starts a second fetch, held pending.
-    const select = screen.getByRole('combobox', { name: 'Recap through chapter' }) as HTMLSelectElement
-    await user.selectOptions(select, '0')
-    expect(recapFetches).toBe(2)
+    // Generate starts a request that is held pending.
+    await user.click(screen.getByRole('button', { name: 'Generate recap' }))
+    await vi.waitFor(() => expect(generateStarted).toBe(true))
 
     // The session limit narrows (reopen through chapter 2) while the
-    // refetch is in flight: scope reset empties the panel and the new
-    // scope's stored read answers 404.
+    // generate is in flight: scope reset empties the panel and the
+    // new scope's stored read answers 404.
     await user.click(screen.getByRole('button', { name: 'Open book' }))
     await user.type(screen.getByLabelText('Title'), 'Remote tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.type(screen.getByLabelText(/Read through chapter/), '2')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
-    await vi.waitFor(() => expect(recapFetches).toBeGreaterThanOrEqual(3))
-    expect(screen.getByRole('button', { name: 'Generate recap' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Generate recap' })).toBeTruthy()
 
-    // The stale broader refetch now resolves late. It must be
+    // The stale broader generate now resolves late. It must be
     // discarded: the panel stays in the new scope's empty state.
     resolveDelayed()
     await tick()
@@ -1233,9 +1229,9 @@ it('feeds fetched relationship transitions into the remote explorer slider (T8.7
     await user.keyboard('{End}')
     await expectEdges(/2 edges/)
     // Remote data only: the fetched transitions drive the edge list,
-    // and no bell-book fixture recap/cast copy leaks in. (The legacy
-    // top chart legend is fixture-labelled by design in Atlas.svelte;
-    // that pre-existing surface is outside this wiring.)
+    // and no bell-book fixture recap/cast copy leaks in — including
+    // the legacy fixture chart/legend, which Atlas now renders only
+    // for the bundled demo (T9.3).
     const body = document.body.textContent ?? ''
     expect(body).toContain('Relations Mina')
     expect(body).toContain('ally · mutual — Relations Wren · Chapter 1')
@@ -1560,3 +1556,463 @@ it('keeps the account chip and shows an error when sign-out cannot reach the ser
     globalThis.fetch = originalFetch
   }
 })
+
+it('opens a shelf edition, gates recap/Ask until provisioned, and wires chapter detail (T9.3)', async () => {
+  window.history.replaceState({}, '', '/')
+  const user = userEvent.setup()
+  const shelfId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  const workPayload = {
+    id: shelfId,
+    title: 'Shelf Tale',
+    session: 's-shelf',
+    revision: 1,
+    through: 0,
+    ready: true,
+    size_bytes: 58400,
+    chapters: [
+      { ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false },
+      { ordinal: 2, title: 'Chapter 2', start: 20, end: 40, uncertain: false },
+    ],
+  }
+  const detailCalls: { passcode: string | null; key: string | null; body: unknown }[] = []
+  const provisionPasscodes: (string | null)[] = []
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url === '/works/public') {
+      return Response.json({
+        works: [{ id: shelfId, title: 'Shelf Tale', size_bytes: 58400, chapter_count: 2 }],
+      })
+    }
+    if (url.includes('/auth/session')) {
+      return Response.json({ email_enabled: true, account: null, operator: false })
+    }
+    if (url.includes('/analyses')) {
+      const header = new Headers(init?.headers).get('X-Passcode')
+      provisionPasscodes.push(header)
+      if (header !== 's3cret') {
+        return Response.json(
+          { error: { code: 'passcode_required', message: 'a shared passcode is required' } },
+          { status: 403 },
+        )
+      }
+      return Response.json({
+        analysis_id: 'ana-shelf',
+        work_id: shelfId,
+        session_id: 's-shelf',
+        created: true,
+        extraction: 'committed',
+      })
+    }
+    if (url.includes('/atlas/detail') && init?.method === 'POST') {
+      detailCalls.push({
+        passcode: new Headers(init?.headers).get('X-Passcode'),
+        key: new Headers(init?.headers).get('Idempotency-Key'),
+        body: JSON.parse(String(init?.body ?? '{}')),
+      })
+      return Response.json({ id: 'job-1', status: 'running' }, { status: 202 })
+    }
+    if (url.includes('/atlas/detail/')) {
+      return Response.json({ id: 'job-1', status: 'committed', chapter: 1 })
+    }
+    if (url.includes('/atlas/relations')) return Response.json({ transitions: [], edges: [] })
+    if (url.includes('/atlas')) {
+      return Response.json({
+        work_id: shelfId,
+        analysis_id: 'ana-shelf',
+        session_id: 's-shelf',
+        scope_revision: 1,
+        through_chapter: 0,
+        through_resolved_chapter: 2,
+        revision: 1,
+        partial: false,
+        overview: {
+          through_chapter: 0,
+          characters: [{ id: 'mina-shelf', name: 'Shelf Mina', aliases: [] }],
+          beats: [],
+          threads: [],
+        },
+        detail_beats: [],
+        scenes: [],
+        stages: [
+          { stage: 'overview', status: 'committed', through_chapter: 0 },
+          { stage: 'continuity', status: 'pending', through_chapter: 0 },
+        ],
+      })
+    }
+    if (url.includes('/continuity')) return Response.json({ findings: [] })
+    if (url.includes('/recap')) {
+      return Response.json({ error: { message: 'not found' } }, { status: 404 })
+    }
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.includes('/open')) return Response.json(workPayload)
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.showModal = () => {
+        d.open = true
+      }
+      d.close = () => {
+        d.open = false
+      }
+    })
+    // Bundled landing is labelled as the hand-authored demo (M4).
+    expect(await screen.findByText(/Bundled demo text/)).toBeTruthy()
+    // The library shelf lists the server edition; opening it goes
+    // through the Book-ID flow.
+    const shelfButton = await screen.findByRole('button', { name: /Shelf Tale/ })
+    await user.click(shelfButton)
+    expect(await screen.findByText(/58,400 bytes ≈ 58,400 tokens \(1\.5% of 4M\)/)).toBeTruthy()
+    // Fixture bleed is gone for the remote book: no demo chip, no
+    // legacy Bell chart legend.
+    await vi.waitFor(() => expect(screen.queryByText(/Bundled demo text/)).toBeNull())
+    expect(screen.queryByRole('button', { name: 'The brass token' })).toBeNull()
+    // Pre-provision gates: recap generation and Ask sends are off
+    // (with the unlock label), Find-phrase stays enabled.
+    const passInput = await screen.findByLabelText('Reader passcode')
+    expect(await screen.findByText('or sign in with email above')).toBeTruthy()
+    const gatedGenerate = screen.getByRole('button', {
+      name: 'Unlock the atlas first',
+    }) as HTMLButtonElement
+    expect(gatedGenerate.disabled).toBe(true)
+    const askInput = screen.getByLabelText('Ask a question')
+    await user.type(askInput, 'Who is Shelf Mina?')
+    const sendAsk = screen.getByRole('button', { name: 'Send question' }) as HTMLButtonElement
+    expect(sendAsk.disabled).toBe(true)
+    await user.click(screen.getByRole('button', { name: 'Find phrase' }))
+    const sendFind = screen.getByRole('button', { name: 'Find passage' }) as HTMLButtonElement
+    expect(sendFind.disabled).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+    // Unlock: provisioning retries with the passcode header.
+    await user.type(passInput, 's3cret')
+    await user.click(screen.getByRole('button', { name: 'Unlock atlas' }))
+    expect(await screen.findByText(/Continuity stage: pending/)).toBeTruthy()
+    expect(screen.getByText(/Continuity check hasn't run for this edition/)).toBeTruthy()
+    expect(screen.getByText(/Scene extraction hasn't run for this edition yet/)).toBeTruthy()
+    expect(screen.getByText("Relationship extraction hasn't run for this edition yet.")).toBeTruthy()
+    expect(screen.queryByRole('slider', { name: 'Relationship time' })).toBeNull()
+    expect(provisionPasscodes).toEqual([null, 's3cret'])
+    // Chapter detail is wired: explicit click POSTs with the
+    // passcode, scope revision and a stable idempotency key.
+    await user.click(await screen.findByRole('button', { name: 'Request chapter detail' }))
+    await vi.waitFor(() => expect(detailCalls).toHaveLength(1))
+    expect(detailCalls[0].passcode).toBe('s3cret')
+    expect(detailCalls[0].key).toMatch(/^detail-/)
+    expect(detailCalls[0].body).toMatchObject({
+      analysis_id: 'ana-shelf',
+      scope_revision: 1,
+      chapter: 1,
+    })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+it('polls the detail job to committed and surfaces detail beats without remount (T9.3 r2)', async () => {
+  window.history.replaceState({}, '', '/?analysis_id=ana-det')
+  const user = userEvent.setup()
+  const workPayload = {
+    id: 'w-det',
+    title: 'Detail tale',
+    session: 's-det',
+    revision: 1,
+    through: 0,
+    ready: true,
+    size_bytes: 2000,
+    chapters: [
+      { ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false },
+      { ordinal: 2, title: 'Chapter 2', start: 20, end: 40, uncertain: false },
+    ],
+  }
+  const detailBeat = {
+    id: 'detail-1',
+    source: 'detail',
+    title: 'Detail beat appears',
+    kind: 'turning_point',
+    chapter: 1,
+    reveal_chapter: 1,
+    character_ids: ['mina-det'],
+    thread_ids: [],
+    quote: 'Stored text.',
+    passage: {
+      chapter: 1,
+      original: { Start: 0, End: 12 },
+      normalized: { Start: 0, End: 12 },
+      before: '',
+      highlight: 'Stored text.',
+      after: '',
+    },
+  }
+  let detailAvailable = false
+  let detailPosts = 0
+  let jobGets = 0
+  let atlasGets = 0
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/atlas/detail') && init?.method === 'POST') {
+      detailPosts++
+      return Response.json({ id: 'job-1', status: 'running', chapter: 1 }, { status: 202 })
+    }
+    if (url.includes('/atlas/detail/job-1')) {
+      jobGets++
+      if (jobGets === 1) return Response.json({ id: 'job-1', status: 'running', chapter: 1 })
+      detailAvailable = true
+      return Response.json({ id: 'job-1', status: 'committed', chapter: 1 })
+    }
+    if (url.includes('/atlas/relations')) return Response.json({ transitions: [], edges: [] })
+    if (url.includes('/atlas')) {
+      atlasGets++
+      return Response.json({
+        work_id: 'w-det',
+        analysis_id: 'ana-det',
+        session_id: 's-det',
+        scope_revision: 1,
+        through_chapter: 0,
+        through_resolved_chapter: 2,
+        revision: 1,
+        partial: false,
+        overview: {
+          through_chapter: 0,
+          characters: [{ id: 'mina-det', name: 'Remote Mina', aliases: [] }],
+          beats: [],
+          threads: [],
+        },
+        detail_beats: detailAvailable ? [detailBeat] : [],
+        scenes: [],
+        stages: [{ stage: 'overview', status: 'committed', through_chapter: 0 }],
+      })
+    }
+    if (url.includes('/continuity')) return Response.json({ findings: [] })
+    if (url.includes('/recap')) {
+      return Response.json({ error: { message: 'not found' } }, { status: 404 })
+    }
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.startsWith('/works') && init?.method === 'POST') return Response.json(workPayload)
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.showModal = () => {
+        d.open = true
+      }
+      d.close = () => {
+        d.open = false
+      }
+    })
+    await user.click(screen.getByRole('button', { name: 'Open book' }))
+    await user.type(screen.getByLabelText('Title'), 'Detail tale')
+    await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
+    await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    expect(await screen.findByText(/Overview stage: committed/)).toBeTruthy()
+    expect(screen.queryByText('Detail beat appears')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Request chapter detail' }))
+    // Busy while the job polls (1s, then 2s backoff).
+    expect(await screen.findByRole('button', { name: /Requesting detail/ })).toBeTruthy()
+    // Committed detail beats surface with no remount/reload.
+    expect(
+      await screen.findByText('Detail beat appears', undefined, { timeout: 10000 }),
+    ).toBeTruthy()
+    await vi.waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'Request chapter detail' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    )
+    expect(detailPosts).toBe(1)
+    expect(jobGets).toBeGreaterThanOrEqual(2)
+    // Terminal: polling stops for good. Sample until the counts
+    // settle (a reload-triggered refetch may still be landing),
+    // then prove they stay stopped across a full backoff window.
+    let settledJobs = jobGets
+    let settledAtlas = atlasGets
+    for (let i = 0; i < 20; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      if (jobGets === settledJobs && atlasGets === settledAtlas) break
+      settledJobs = jobGets
+      settledAtlas = atlasGets
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2600))
+    expect(jobGets).toBe(settledJobs)
+    expect(atlasGets).toBe(settledAtlas)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}, 20000)
+
+it('discards detail polling after a work switch (T9.3 r2)', async () => {
+  window.history.replaceState({}, '', '/?analysis_id=ana-det2')
+  const user = userEvent.setup()
+  const workPayload = {
+    id: 'w-det2',
+    title: 'Detail tale',
+    session: 's-det2',
+    revision: 1,
+    through: 0,
+    ready: true,
+    size_bytes: 2000,
+    chapters: [{ ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false }],
+  }
+  let jobGets = 0
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/atlas/detail') && init?.method === 'POST') {
+      return Response.json({ id: 'job-1', status: 'running', chapter: 1 }, { status: 202 })
+    }
+    if (url.includes('/atlas/detail/job-1')) {
+      jobGets++
+      return Response.json({ id: 'job-1', status: 'running', chapter: 1 })
+    }
+    if (url.includes('/atlas/relations')) return Response.json({ transitions: [], edges: [] })
+    if (url.includes('/atlas')) {
+      return Response.json({
+        work_id: 'w-det2',
+        analysis_id: 'ana-det2',
+        session_id: 's-det2',
+        scope_revision: 1,
+        through_chapter: 0,
+        through_resolved_chapter: 1,
+        revision: 1,
+        partial: false,
+        overview: {
+          through_chapter: 0,
+          characters: [{ id: 'mina-det2', name: 'Remote Mina', aliases: [] }],
+          beats: [],
+          threads: [],
+        },
+        detail_beats: [],
+        scenes: [],
+        stages: [{ stage: 'overview', status: 'committed', through_chapter: 0 }],
+      })
+    }
+    if (url.includes('/continuity')) return Response.json({ findings: [] })
+    if (url.includes('/recap')) {
+      return Response.json({ error: { message: 'not found' } }, { status: 404 })
+    }
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.startsWith('/works') && init?.method === 'POST') return Response.json(workPayload)
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.showModal = () => {
+        d.open = true
+      }
+      d.close = () => {
+        d.open = false
+      }
+    })
+    await user.click(screen.getByRole('button', { name: 'Open book' }))
+    await user.type(screen.getByLabelText('Title'), 'Detail tale')
+    await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
+    await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    expect(await screen.findByText(/Overview stage: committed/)).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Request chapter detail' }))
+    expect(await screen.findByRole('button', { name: /Requesting detail/ })).toBeTruthy()
+    await vi.waitFor(() => expect(jobGets).toBeGreaterThanOrEqual(1))
+
+    // Switch back to the bundled demo while the job is running.
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Select work' }), 'The Bell Book')
+    expect(await screen.findByText(/Bundled demo text/)).toBeTruthy()
+    const settledJobs = jobGets
+    // Past the next backoff tick: the stale poll must not fire again.
+    await new Promise((resolve) => setTimeout(resolve, 3200))
+    expect(jobGets).toBe(settledJobs)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}, 20000)
+
+it('stops detail polling on unmount (T9.3 r3)', async () => {
+  window.history.replaceState({}, '', '/?analysis_id=ana-det3')
+  const user = userEvent.setup()
+  const workPayload = {
+    id: 'w-det3',
+    title: 'Detail tale',
+    session: 's-det3',
+    revision: 1,
+    through: 0,
+    ready: true,
+    size_bytes: 2000,
+    chapters: [{ ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false }],
+  }
+  let jobGets = 0
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/atlas/detail') && init?.method === 'POST') {
+      return Response.json({ id: 'job-1', status: 'running', chapter: 1 }, { status: 202 })
+    }
+    if (url.includes('/atlas/detail/job-1')) {
+      jobGets++
+      return Response.json({ id: 'job-1', status: 'running', chapter: 1 })
+    }
+    if (url.includes('/atlas/relations')) return Response.json({ transitions: [], edges: [] })
+    if (url.includes('/atlas')) {
+      return Response.json({
+        work_id: 'w-det3',
+        analysis_id: 'ana-det3',
+        session_id: 's-det3',
+        scope_revision: 1,
+        through_chapter: 0,
+        through_resolved_chapter: 1,
+        revision: 1,
+        partial: false,
+        overview: {
+          through_chapter: 0,
+          characters: [{ id: 'mina-det3', name: 'Remote Mina', aliases: [] }],
+          beats: [],
+          threads: [],
+        },
+        detail_beats: [],
+        scenes: [],
+        stages: [{ stage: 'overview', status: 'committed', through_chapter: 0 }],
+      })
+    }
+    if (url.includes('/continuity')) return Response.json({ findings: [] })
+    if (url.includes('/recap')) {
+      return Response.json({ error: { message: 'not found' } }, { status: 404 })
+    }
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.startsWith('/works') && init?.method === 'POST') return Response.json(workPayload)
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    const view = render(App)
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.showModal = () => {
+        d.open = true
+      }
+      d.close = () => {
+        d.open = false
+      }
+    })
+    await user.click(screen.getByRole('button', { name: 'Open book' }))
+    await user.type(screen.getByLabelText('Title'), 'Detail tale')
+    await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
+    await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    expect(await screen.findByText(/Overview stage: committed/)).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Request chapter detail' }))
+    expect(await screen.findByRole('button', { name: /Requesting detail/ })).toBeTruthy()
+    await vi.waitFor(() => expect(jobGets).toBeGreaterThanOrEqual(1))
+
+    view.unmount()
+    const settled = jobGets
+    // Past the next backoff tick: the aborted poll must not fire
+    // another job GET into this (or a later test's) fetch surface.
+    await new Promise((resolve) => setTimeout(resolve, 3200))
+    expect(jobGets).toBe(settled)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}, 20000)

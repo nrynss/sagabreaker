@@ -31,7 +31,10 @@ export default defineConfig({
       ],
     },
   ],
-  define: { __BOOKS__: JSON.stringify(['the-bell-book', 'a-study-in-scarlet'].map(loadBook)) },
+  // Only the hand-authored Bell fixture ships bundled (labelled as a
+  // demo in the UI); every real edition, Scarlet included, comes from
+  // the server-side public library shelf (T9.3).
+  define: { __BOOKS__: JSON.stringify(['the-bell-book'].map(loadBook)) },
   resolve: { conditions: process.env.VITEST ? ['browser'] : undefined },
   test: { environment: 'jsdom', setupFiles: ['./src/setup.ts'] },
 })

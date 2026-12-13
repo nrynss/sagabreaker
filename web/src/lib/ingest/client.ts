@@ -5,7 +5,52 @@ export interface Work {
   revision: number
   through: number
   ready: boolean
+  /** Stored source size in bytes (server-echoed on index/open). */
+  size_bytes?: number
   chapters: { ordinal: number; title: string; start: number; end: number; uncertain: boolean }[]
+}
+
+/** One public-library shelf row (`GET /works/public`, T9.3). */
+export interface PublicWork {
+  id: string
+  title: string
+  size_bytes: number
+  chapter_count: number
+}
+
+/** Savant's context size the upload estimates are percentages of. */
+export const SAVANT_CONTEXT_TOKENS = 4_000_000
+/** Token estimate at/above which uploads get the oversize warning. */
+export const OVERSIZE_TOKEN_ESTIMATE = 3_900_000
+
+const numberFormat = new Intl.NumberFormat('en-US')
+
+/** Whole-number rendering for byte/token counts in estimate copy. */
+export function formatCount(n: number): string {
+  return numberFormat.format(Math.round(n))
+}
+
+/** Upper-bound token estimate for a byte count: 1 token ≈ 1 byte. */
+export function estimateTokens(bytes: number): number {
+  return Math.max(0, Math.round(bytes))
+}
+
+/** Percentage of Savant's 4M-token context a byte estimate implies. */
+export function tokenContextPercent(bytes: number): number {
+  return (bytes / SAVANT_CONTEXT_TOKENS) * 100
+}
+
+/**
+ * Compact percent-of-4M for estimate copy, shared by the upload
+ * estimate, post-import status line and library shelf: below 0.1%
+ * renders `<0.1%`, under 10% one decimal (`1.5%`, `9.96 → 10.0%`),
+ * at/above 10% an integer (`65%`, `130%`).
+ */
+export function formatTokenPercent(bytes: number): string {
+  const pct = tokenContextPercent(bytes)
+  if (pct < 0.1) return '<0.1%'
+  if (pct < 10) return `${pct.toFixed(1)}%`
+  return `${Math.round(pct)}%`
 }
 export interface Segments {
   before: string
@@ -60,6 +105,19 @@ export function openWork(source: ImportSource, through: number, signal: AbortSig
     body.set('file', file)
   }
   return request<Work>(path + '?through=' + through, { method: 'POST', body, signal })
+}
+
+/** Public library shelf (T9.3): live public editions, title-ordered. */
+export async function fetchPublicWorks(
+  signal?: AbortSignal,
+  fetchFn?: PublishFetch,
+): Promise<PublicWork[]> {
+  const data = await request<{ works?: PublicWork[] }>(
+    '/works/public',
+    { method: 'GET', headers: { Accept: 'application/json' }, signal },
+    fetchFn,
+  )
+  return Array.isArray(data.works) ? data.works : []
 }
 
 function session(work: Work) {

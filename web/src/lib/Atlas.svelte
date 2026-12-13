@@ -14,6 +14,8 @@
     partial,
     select,
     openSource,
+    onRequestDetail,
+    relationsLoading = false,
     explorer,
     data,
     scopeKey = 'fixture-atlas',
@@ -21,14 +23,17 @@
     chapter: number
     // Real scoped atlas data (already limited server-side by the
     // reading session). When supplied, the explorer renders it
-    // instead of the fixture picture; scope slicing must already be
-    // off (partial=false) because the server scope governs.
+    // instead of the fixture picture and the legacy fixture
+    // chart/legend below are hidden entirely (T9.3: fixture data
+    // must never bleed into a real book); scope slicing must
+    // already be off (partial=false) because the server scope
+    // governs. Absent `data` means the bundled demo.
     data?: ExplorerData
-    // Legacy props retained harmlessly for existing callers: the
-    // explorer store is the sole truth for legend/panel thread
-    // state, so these are accepted and ignored.
-    thread?: number
-    focusThread?: (index: number) => void
+    // Explicit chapter-detail promotion (App wires the real,
+    // passcode-gated client; the fixture demo passes nothing).
+    onRequestDetail?: (request: { chapter: number; scopeKey: string }) => void | Promise<void>
+    /** Host relations fetch in flight (remote scopes). */
+    relationsLoading?: boolean
     partial: boolean
     select: (index: number) => void
     openSource?: (target: StorylineSourceTarget) => void
@@ -70,6 +75,8 @@
     .curve(curveBumpX)
 </script>
 
+{#if !data}
+  <p class="fixture-chip">Bundled demo text — hand-authored atlas (not extracted)</p>
 <div class="chart">
   <svg aria-hidden="true" viewBox="0 0 600 176" preserveAspectRatio="none">
     {#each threads as route, i}
@@ -116,13 +123,15 @@
     </button>
   {/each}
 </div>
+{/if}
 <!--
   With provisioned remote data (T8.2) the explorer renders the real
   scoped picture; without it the fixture demo remains. Relations
   transitions arrive via the host app's stored GET (App fetches
   fetchRelations once a cast exists — T8.7 F2). Detail promotion
-  (onRequestDetail via explorer/api requestChapterDetail) remains
-  explicit user-action wiring with no App caller yet.
+  is explicit user-action wiring: App passes onRequestDetail
+  (explorer/api requestChapterDetail, passcode-gated) for remote
+  books only.
 -->
 <Explorer
   data={data}
@@ -130,6 +139,8 @@
   {scopeKey}
   {chapter}
   {partial}
+  {onRequestDetail}
+  {relationsLoading}
   onOpenSource={(target) => {
     if (target.chapter < 1) return
     if (openSource) openSource(target)
@@ -138,6 +149,17 @@
 />
 
 <style>
+  .fixture-chip {
+    display: inline-block;
+    margin: 0 0 12px;
+    padding: 3px 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--dim);
+    background: var(--sunken);
+  }
   .chart {
     display: flex;
     position: relative;

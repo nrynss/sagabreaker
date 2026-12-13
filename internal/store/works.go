@@ -160,6 +160,49 @@ func (s *Store) PublicEditionByHash(ctx context.Context, editionHash string) (Wo
 	return w, owner, err
 }
 
+// PublicWork is one row of the public library shelf (T9.3): a live
+// public edition's id/title/size plus its indexed chapter count.
+type PublicWork struct {
+	ID           string
+	Title        string
+	SizeBytes    int
+	ChapterCount int
+}
+
+// ListPublicWorks returns every non-erasing public edition ordered by
+// title (then id), with its chapter count from the chapters table.
+// Only the edition's own erasing flag excludes it: another reader's
+// in-progress footprint erasure (an erase_operations row for their
+// owner) never hides a public edition from the anonymous shelf —
+// matching Work's visibility for a caller with no footprint here.
+// Private works never appear. No owner is required: the shelf is
+// public catalogue data.
+func (s *Store) ListPublicWorks(ctx context.Context) ([]PublicWork, error) {
+	rows, err := s.db.Reader().QueryContext(ctx, `SELECT w.id,w.title,w.size_bytes,
+	(SELECT COUNT(*) FROM chapters c WHERE c.work_id=w.id)
+	FROM works w WHERE w.public=1 AND w.erasing=0
+	ORDER BY w.title,w.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PublicWork
+	for rows.Next() {
+		var w PublicWork
+		if err := rows.Scan(&w.ID, &w.Title, &w.SizeBytes, &w.ChapterCount); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = []PublicWork{}
+	}
+	return out, nil
+}
+
 func (s *Store) Work(ctx context.Context, owner, key string) (Work, error) {
 	var w Work
 	err := s.db.Reader().QueryRowContext(ctx, `SELECT id,title,edition_hash,size_bytes,public FROM works

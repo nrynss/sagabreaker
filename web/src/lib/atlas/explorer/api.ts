@@ -144,6 +144,7 @@ export interface DetailJobSnapshot {
   range_lo?: number
   range_hi?: number
   status?: string
+  failure_code?: string
   revision?: number
   [key: string]: unknown
 }
@@ -201,6 +202,25 @@ export async function requestChapterDetail(
     throw new AtlasApiError(message ?? 'Detail request unavailable.', response.status, apiErrorCode(data))
   }
   return (data ?? {}) as DetailJobSnapshot
+}
+
+/**
+ * GET one detail job snapshot (T9.3 round 2): a stored read of the
+ * promotion job's status (`queued|running|committed|failed|uncertain`),
+ * used to poll a POSTed detail request to completion. Never a POST,
+ * never inference.
+ */
+export function fetchDetailJob(
+  work: Pick<Work, 'id' | 'session'>,
+  jobId: string,
+  signal?: AbortSignal,
+  fetchFn?: FetchLike,
+): Promise<DetailJobSnapshot> {
+  return getJson<DetailJobSnapshot>(
+    atlasBase(work) + '/detail/' + encodeURIComponent(jobId),
+    signal,
+    fetchFn,
+  )
 }
 
 /** POST resolve-mentions: unambiguous visible-cast matches only (server contract). */

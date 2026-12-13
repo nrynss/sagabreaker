@@ -330,7 +330,11 @@ func detailFingerprint(owner string, scope store.ReadingScope, analysisID string
 // no concurrent twin) coalesces onto the existing job while it is
 // retained. The runner, when it runs, runs exactly once per semantic
 // request in this process — and the stage machinery beneath it
-// coalesces again per stage row across processes and retries.
+// coalesces again per stage row across processes and retries. One
+// exception: a same-key retry landing on a terminally *failed* job
+// mints a fresh job (and replaces the key mapping) instead of
+// replaying the failure forever; committed, queued/running and
+// uncertain jobs still replay identically.
 func (s *DetailService) Promote(ctx context.Context, owner string, scope store.ReadingScope, req SelectedDetailRequest, key string) (DetailJob, bool, error) {
 	if s == nil || s.db == nil || s.runner == nil {
 		return DetailJob{}, false, store.ErrInvalid
@@ -385,9 +389,21 @@ func (s *DetailService) Promote(ctx context.Context, owner string, scope store.R
 			s.mu.Unlock()
 			return DetailJob{}, false, ErrDetailConflict
 		}
-		out := detailSnapshot(existing)
-		s.mu.Unlock()
-		return out, false, nil
+		if existing.Status != DetailFailed {
+			// Committed, queued/running and uncertain jobs replay
+			// identically under their key (an uncertain outcome is
+			// never replayed into a new dispatch).
+			out := detailSnapshot(existing)
+			s.mu.Unlock()
+			return out, false, nil
+		}
+		// Terminal failed: fall through and mint a fresh job,
+		// replacing this key's mapping at creation below (T9.3 r3).
+		// A deterministic client key (session+revision+chapter)
+		// must be able to retry after a failure instead of trapping
+		// on the failed job forever — the same semantics a new key
+		// already had via the byWork branch below. The failed job
+		// stays reachable by its own id until eviction.
 	}
 	lo, hi, err := validatePromotionRange(req, resolved)
 	if err != nil {

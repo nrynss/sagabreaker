@@ -177,10 +177,12 @@ func TestExportBlankFallbackGoTrimSpaceSemantics(t *testing.T) {
 	if got := nodeLineLabel(t, out, "n_sana"); got != "sana" {
 		t.Fatalf("U+00A0-only label fallback = %q, want ID", got)
 	}
-	if got := nodeLineLabel(t, out, "n_wren"); got != "\uFEFF" {
+	// Wren's FEFF-only label slugs to nothing, so its alias is the
+	// hash fallback n_<sha256("wren")[:8]>.
+	if got := nodeLineLabel(t, out, "n_b1e3c2ec"); got != "\uFEFF" {
 		t.Fatalf("U+FEFF-only label = %q, want the FEFF itself", got)
 	}
-	if !strings.Contains(out, "  n_mina --- n_wren\n") {
+	if !strings.Contains(out, "  n_mina --- n_b1e3c2ec\n") {
 		t.Fatalf("NBSP-only kind should render unlabelled:\n%s", out)
 	}
 	if !strings.Contains(out, "  n_sana -->|\"\uFEFFx\"| n_mina\n") {
@@ -200,10 +202,10 @@ func TestExportBidiStrippedAndZWJPreserved(t *testing.T) {
 	if strings.Contains(out, "\u202E") {
 		t.Fatalf("bidi override survived export:\n%q", out)
 	}
-	if got := nodeLineLabel(t, out, "n_mina"); got != "eviltxet" {
+	if got := nodeLineLabel(t, out, "n_evil_txet"); got != "eviltxet" {
 		t.Fatalf("bidi label = %q, want %q", got, "eviltxet")
 	}
-	if got := nodeLineLabel(t, out, "n_wren"); got != "crew 👨\u200d👩\u200d👧" {
+	if got := nodeLineLabel(t, out, "n_crew"); got != "crew 👨\u200d👩\u200d👧" {
 		t.Fatalf("ZWJ emoji label = %q", got)
 	}
 }
@@ -227,10 +229,10 @@ func TestExportDedupeNULBearingIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "n_a ---|\"ally\"| n_b_00c") {
+	if !strings.Contains(out, "n_a ---|\"ally\"| n_bc") {
 		t.Fatalf("first NUL edge missing:\n%s", out)
 	}
-	if !strings.Contains(out, "n_a_00b ---|\"ally\"| n_c") {
+	if !strings.Contains(out, "n_ab ---|\"ally\"| n_c") {
 		t.Fatalf("second NUL edge missing:\n%s", out)
 	}
 }
@@ -257,7 +259,15 @@ func TestExportEscapingBattery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := nodeLineLabel(t, out, "n_mina"); got != tc.escaped {
+			// The alias is now the slug of the (attack) label itself,
+			// so extract the single quoted label from the node line
+			// whatever alias it carries.
+			lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+			m := quotedLabelRe.FindStringSubmatch(lines[1])
+			if m == nil {
+				t.Fatalf("node line %q is not a single quoted label:\n%s", lines[1], out)
+			}
+			if got := m[1]; got != tc.escaped {
 				t.Fatalf("label:\n got %q\nwant %q\nfull:\n%s", got, tc.escaped, out)
 			}
 			// No directive, comment or statement breakout anywhere:
@@ -315,38 +325,74 @@ func TestExportLabelFallbackAndDuplicateLabels(t *testing.T) {
 	if got := nodeLineLabel(t, out, "n_rue"); got != "rue" {
 		t.Fatalf("empty label fallback = %q, want ID", got)
 	}
-	if got := nodeLineLabel(t, out, "n_wren"); got != "Same Name" {
+	// Duplicate labels slug identically; sorted-ID order (sana
+	// before wren) assigns the base alias to sana and "_2" to wren.
+	if got := nodeLineLabel(t, out, "n_same_name_2"); got != "Same Name" {
 		t.Fatalf("duplicate label wren = %q", got)
 	}
-	if got := nodeLineLabel(t, out, "n_sana"); got != "Same Name" {
+	if got := nodeLineLabel(t, out, "n_same_name"); got != "Same Name" {
 		t.Fatalf("duplicate label sana = %q", got)
 	}
 }
 
 func TestNodeIDSanitization(t *testing.T) {
-	cases := map[string]string{
-		"mina":    "n_mina",
-		"a-b":     "n_a_2db",
-		"a_b":     "n_a__b",
-		"a_2db":   "n_a__2db",
-		"123":     "n_123",
-		"a b":     "n_a_20b",
-		"üser":    "n__c3_bcser",
-		"char_ab": "n_char__ab",
+	// Slug from label (blank label falls back to the stable ID);
+	// empty slug falls back to n_<sha256(id)[:8]>.
+	cases := []struct{ id, label, want string }{
+		{"mina", "Mina", "n_mina"},
+		{"c1", "Ana Ruiz", "n_ana_ruiz"},
+		{"c2", "  --Hello,   World!-- ", "n_hello_world"},
+		{"a-b", "", "n_a_b"},
+		{"üser", "", "n_ser"},
+		{"!!!", "!!!", "n_e84c538e"},
+		{"�", "�", "n_83d544cc"},
+		{"char_ab", "char_ab", "n_char_ab"},
 	}
 	seen := map[string]string{}
-	for id, want := range cases {
-		got := NodeID(id)
-		if got != want {
-			t.Fatalf("NodeID(%q) = %q, want %q", id, got, want)
+	for _, tc := range cases {
+		got := NodeID(tc.id, tc.label)
+		if got != tc.want {
+			t.Fatalf("NodeID(%q, %q) = %q, want %q", tc.id, tc.label, got, tc.want)
 		}
 		if prev, dup := seen[got]; dup {
-			t.Fatalf("alias collision: %q and %q both map to %q", prev, id, got)
+			t.Fatalf("alias collision: %q and %q both map to %q", prev, tc.id, got)
 		}
-		seen[got] = id
+		seen[got] = tc.id
 		if !regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`).MatchString(got) {
 			t.Fatalf("alias %q is not a safe Mermaid identifier", got)
 		}
+	}
+}
+
+func TestExportSlugCollisionSuffixes(t *testing.T) {
+	// Sorted stable-ID order assigns the base slug first; later
+	// collisions take "_2", "_3", … deterministically.
+	g := Graph{Nodes: []Node{
+		{ID: "b-id", Label: "Same Name"},
+		{ID: "a-id", Label: "Same Name"},
+		{ID: "c-id", Label: "Same Name"},
+		{ID: "d-id", Label: "Same Name 2"},
+	}}
+	out, err := ExportMermaid(g, []string{"a-id", "b-id", "c-id", "d-id"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"n_same_name[\"Same Name\"]",
+		"n_same_name_2[\"Same Name\"]",
+		"n_same_name_3[\"Same Name\"]",
+		"n_same_name_2_2[\"Same Name 2\"]",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("export missing %q:\n%s", want, out)
+		}
+	}
+	again, err := ExportMermaid(g, []string{"d-id", "c-id", "b-id", "a-id"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != out {
+		t.Fatalf("collision suffixes not deterministic:\n%s\nvs\n%s", again, out)
 	}
 }
 

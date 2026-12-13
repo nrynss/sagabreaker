@@ -38,7 +38,7 @@ func TestEditions(t *testing.T) {
 		if !utf8.Valid(data) || bytes.Contains(data, []byte("\r")) {
 			t.Errorf("%s: require UTF-8 and LF", e.ID)
 		}
-		for pattern, want := range map[string][]int{"(?m)^(Chapter|CHAPTER) ": e.ChapterStarts, "(?m)^PART ": e.PartStarts} {
+		for pattern, want := range map[string][]int{"(?m)^[ \t]*(Chapter|CHAPTER) ": e.ChapterStarts, "(?m)^[ \t]*(PART|VOLUME) ": e.PartStarts} {
 			var got []int
 			for _, m := range regexp.MustCompile(pattern).FindAllIndex(data, -1) {
 				got = append(got, m[0])
@@ -57,9 +57,23 @@ func TestEditions(t *testing.T) {
 			if e.SourceURL == "" || e.DownloadURL == "" || e.LicenseURL == "" || e.SourceLicense == "" || !regexp.MustCompile("^[0-9a-f]{64}$").MatchString(e.SourceSHA256) {
 				t.Error("incomplete source metadata")
 			}
+		case "alice", "sherlock-adventures", "frankenstein", "dracula", "monte-cristo":
+			wantChapters := map[string]int{
+				"alice": 12, "sherlock-adventures": 12, "frankenstein": 24,
+				"dracula": 27, "monte-cristo": 117,
+			}[e.ID]
+			if len(e.ChapterStarts) != wantChapters || bytes.Contains(bytes.ToUpper(data), []byte("GUTENBERG")) || bytes.Contains(data, []byte("Project Gutenberg eBook")) {
+				t.Errorf("expected %d chapters without publisher material", wantChapters)
+			}
+			if e.ID == "monte-cristo" && len(e.PartStarts) != 5 {
+				t.Error("expected five volumes")
+			}
+			if e.SourceURL == "" || e.DownloadURL == "" || e.LicenseURL == "" || e.SourceLicense == "" || !regexp.MustCompile("^[0-9a-f]{64}$").MatchString(e.SourceSHA256) {
+				t.Error("incomplete source metadata")
+			}
 		}
 	}
-	for _, id := range []string{"the-bell-book", "a-study-in-scarlet"} {
+	for _, id := range []string{"the-bell-book", "a-study-in-scarlet", "alice", "sherlock-adventures", "frankenstein", "dracula", "monte-cristo"} {
 		if len(books[id]) == 0 {
 			t.Errorf("missing %s", id)
 		}

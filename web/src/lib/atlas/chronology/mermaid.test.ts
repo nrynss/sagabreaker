@@ -73,7 +73,7 @@ it('labels cannot inject directives, edges or subgraphs', () => {
     expect(lines).toHaveLength(2)
     // The only raw quote pair on the node line is the label's own
     // delimiters; the inner text holds no quote that could break out.
-    const match = lines[1].match(/^ {2}n_mina\["(.*)"\]$/)
+    const match = lines[1].match(/^ {2}n_[A-Za-z0-9_]+\["(.*)"\]$/)
     expect(match, label).toBeTruthy()
     expect(match![1]).not.toContain('"')
   }
@@ -98,16 +98,40 @@ it('edge kinds are escaped and directed/mutual render distinctly', () => {
   expect(out).not.toContain('%%')
 })
 
-it('sanitises node IDs injectively and independently of labels', () => {
-  expect(mermaidNodeId('mina')).toBe('n_mina')
-  expect(mermaidNodeId('a-b')).toBe('n_a_2db')
-  expect(mermaidNodeId('a_b')).toBe('n_a__b')
-  expect(mermaidNodeId('a_2db')).toBe('n_a__2db')
-  expect(mermaidNodeId('üser')).toBe('n__c3_bcser')
-  const ids = ['mina', 'a-b', 'a_b', 'a_2db', '123', 'a b', 'üser', 'char_ab']
-  const aliases = ids.map(mermaidNodeId)
-  expect(new Set(aliases).size).toBe(ids.length)
+it('slugs node labels into aliases with a hash fallback', () => {
+  expect(mermaidNodeId('mina', 'Mina')).toBe('n_mina')
+  expect(mermaidNodeId('c1', 'Ana Ruiz')).toBe('n_ana_ruiz')
+  expect(mermaidNodeId('c2', '  --Hello,   World!-- ')).toBe('n_hello_world')
+  expect(mermaidNodeId('a-b', '')).toBe('n_a_b')
+  expect(mermaidNodeId('üser', '')).toBe('n_ser')
+  expect(mermaidNodeId('!!!', '!!!')).toBe('n_e84c538e')
+  expect(mermaidNodeId('�', '�')).toBe('n_83d544cc')
+  const aliases = [
+    mermaidNodeId('mina', 'Mina'),
+    mermaidNodeId('a-b', ''),
+    mermaidNodeId('c3', '123'),
+    mermaidNodeId('char_ab', 'char_ab'),
+  ]
   for (const alias of aliases) expect(alias).toMatch(/^[A-Za-z][A-Za-z0-9_]*$/)
+})
+
+it('assigns slug collision suffixes in sorted stable-ID order', () => {
+  const out = exportMermaid(
+    {
+      nodes: [
+        { id: 'b-id', label: 'Same Name' },
+        { id: 'a-id', label: 'Same Name' },
+        { id: 'c-id', label: 'Same Name' },
+        { id: 'd-id', label: 'Same Name 2' },
+      ],
+      edges: [],
+    },
+    ['a-id', 'b-id', 'c-id', 'd-id'],
+  )
+  expect(out).toContain('n_same_name["Same Name"]')
+  expect(out).toContain('n_same_name_2["Same Name"]')
+  expect(out).toContain('n_same_name_3["Same Name"]')
+  expect(out).toContain('n_same_name_2_2["Same Name 2"]')
 })
 
 it('falls back to the ID for blank labels and keeps duplicate labels distinct', () => {
@@ -123,8 +147,10 @@ it('falls back to the ID for blank labels and keeps duplicate labels distinct', 
     visible,
   )
   expect(out).toContain('n_mina["mina"]')
-  expect(out).toContain('n_wren["Same Name"]')
-  expect(out).toContain('n_sana["Same Name"]')
+  // Duplicate labels slug identically; sorted-ID order (sana before
+  // wren) assigns the base alias to sana and "_2" to wren.
+  expect(out).toContain('n_same_name_2["Same Name"]')
+  expect(out).toContain('n_same_name["Same Name"]')
 })
 
 it('refuses hidden nodes and edge endpoints (code unknown-node)', () => {
@@ -329,9 +355,11 @@ it('escapes shared parity cases (C1, U+0085, U+FEFF, bidi, ZWJ) identically to G
     expect(escapeMermaidLabel(label), JSON.stringify(label)).toBe(escaped)
   }
   // Lone surrogates become U+FFFD, matching Go's invalid-UTF-8
-  // replacement; TextEncoder likewise maps them for node aliases.
+  // replacement; TextEncoder likewise maps them for node aliases
+  // (the slug is empty, so the hash fallback hashes the UTF-8
+  // replacement bytes EF BF BD, exactly as Go hashes U+FFFD).
   expect(escapeMermaidLabel('A\ud800B\udfffC')).toBe('A\ufffdB\ufffdC')
-  expect(mermaidNodeId('\ud800')).toBe('n__ef_bf_bd')
+  expect(mermaidNodeId('\ud800', '\ud800')).toBe('n_83d544cc')
 })
 
 it('blank checks use Go TrimSpace semantics, not JS trim (FEFF is not blank)', () => {
@@ -357,12 +385,13 @@ it('blank checks use Go TrimSpace semantics, not JS trim (FEFF is not blank)', (
     },
     visible,
   )
-  // U+0085 / U+00A0-only labels fall back to IDs; U+FEFF-only does not.
+  // U+0085 / U+00A0-only labels fall back to IDs; U+FEFF-only does not
+  // (its slug is empty, so wren's alias is the hash fallback).
   expect(out).toContain('n_mina["mina"]')
   expect(out).toContain('n_sana["sana"]')
-  expect(out).toContain('n_wren["\uFEFF"]')
+  expect(out).toContain('n_b1e3c2ec["\uFEFF"]')
   // NBSP-only kind is blank (unlabelled); FEFF+x kind is labelled.
-  expect(out).toContain('  n_mina --- n_wren\n')
+  expect(out).toContain('  n_mina --- n_b1e3c2ec\n')
   expect(out).toContain('  n_sana -->|"\uFEFFx"| n_mina\n')
 })
 
@@ -378,7 +407,7 @@ it('bidi override in a label cannot spoof the exported text; ZWJ emoji survives'
     ['mina', 'wren'],
   )
   expect(out).not.toContain('\u202E')
-  expect(out).toContain('n_mina["eviltxet"]')
+  expect(out).toContain('n_evil_txet["eviltxet"]')
   expect(out).toContain('👨\u200d👩\u200d👧')
 })
 
@@ -399,8 +428,9 @@ it('dedupe keys cannot collide across NUL-bearing IDs', () => {
     ['a', 'c', 'b\u0000c', 'a\u0000b'],
   )
   // With a NUL-joined key these two edges would collide into one.
-  expect(out).toContain('n_a ---|"ally"| n_b_00c')
-  expect(out).toContain('n_a_00b ---|"ally"| n_c')
+  // (Aliases are label slugs here: A, BC, AB, C.)
+  expect(out).toContain('n_a ---|"ally"| n_bc')
+  expect(out).toContain('n_ab ---|"ally"| n_c')
 })
 
 it('buildRelationshipGraph reports refusal instead of throwing when over the cap', () => {

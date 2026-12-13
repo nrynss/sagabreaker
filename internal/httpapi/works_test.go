@@ -195,6 +195,60 @@ func TestPublicEdition(t *testing.T) {
 	source := "/works/" + a.ID + "/sessions/" + a.Session + "/source?revision=2&chapter=1"
 	send(t, mux, one.Result().Cookies()[0], "GET", source, "", "", 200)
 	send(t, mux, two.Result().Cookies()[0], "GET", source, "", "", 404)
+	// The index/open response echoes the stored size for the
+	// token estimate line (T9.3).
+	if want := len("Chapter I\nHello.\nChapter II. SENTINEL\nWorld."); a.SizeBytes != want {
+		t.Fatalf("size_bytes = %d, want %d", a.SizeBytes, want)
+	}
+}
+
+func TestPublicWorksShelf(t *testing.T) {
+	db, mux := setup(t)
+	ctx := t.Context()
+	// Created out of title order on purpose: the shelf is
+	// title-ordered regardless of insertion order.
+	zebra, err := db.CreatePublicEdition(ctx, "publisher", "Zebra", []byte("Chapter I\nZ.\nChapter II\nZ2."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alphaText := []byte("Chapter I\nA.")
+	alpha, err := db.CreatePublicEdition(ctx, "publisher", "Alpha", alphaText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []store.Work{zebra, alpha} {
+		if _, err := db.IndexWork(ctx, "publisher", w.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	private, err := db.CreateWork(ctx, "someone", "Private diary", []byte("Chapter I\nSecret."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.IndexWork(ctx, "someone", private.ID); err != nil {
+		t.Fatal(err)
+	}
+	// No cookie required or minted for the catalogue read.
+	w := send(t, mux, nil, "GET", "/works/public", "", "", 200)
+	var shelf struct {
+		Works []publicWork `json:"works"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &shelf); err != nil {
+		t.Fatal(err)
+	}
+	if len(shelf.Works) != 2 {
+		t.Fatalf("shelf = %+v, want the two public editions only", shelf.Works)
+	}
+	if shelf.Works[0].ID != alpha.ID || shelf.Works[0].Title != "Alpha" ||
+		shelf.Works[0].SizeBytes != len(alphaText) || shelf.Works[0].ChapterCount != 1 {
+		t.Fatalf("first shelf row = %+v", shelf.Works[0])
+	}
+	if shelf.Works[1].ID != zebra.ID || shelf.Works[1].ChapterCount != 2 {
+		t.Fatalf("second shelf row = %+v", shelf.Works[1])
+	}
+	if strings.Contains(w.Body.String(), "Private diary") || strings.Contains(w.Body.String(), private.ID) {
+		t.Fatal("private work leaked into the public shelf")
+	}
 }
 
 type disconnected struct {

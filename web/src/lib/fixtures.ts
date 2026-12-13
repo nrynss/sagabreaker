@@ -107,11 +107,6 @@ export const examples: Record<string, Record<string, string>> = {
     'What is in the bell book?': 'each crossing signed',
     'Where is Teo?': 'Teo is still in Reykjavík',
   },
-  'a-study-in-scarlet': {
-    'What is Holmes’s profession?': 'I’m a consulting detective',
-    'Where do the two men live?': '221B, Baker Street, of which',
-    'What did Watson study?': 'degree of Doctor of Medicine',
-  },
 }
 
 // Fixture answers are literal excerpts. No generated claims or network requests.

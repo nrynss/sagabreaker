@@ -190,6 +190,10 @@
         type="button"
         class="tool"
         aria-pressed={mode === 'chronology'}
+        disabled={comparison.chronological.length === 0}
+        title={comparison.chronological.length === 0
+          ? 'Unavailable — no beats have an asserted story-time chapter'
+          : undefined}
         onclick={() => (mode = 'chronology')}
       >Story chronology</button>
     </div>
@@ -198,6 +202,12 @@
     Telling order is where the book tells each beat; story chronology uses only beats with an
     asserted story-time chapter. Order unknown beats are listed separately, never placed by guess.
   </p>
+  {#if comparison.telling.length > 0 && comparison.chronological.length === 0}
+    <p class="note">
+      Story chronology is unavailable for this scope — no beats have an asserted story-time
+      chapter.
+    </p>
+  {/if}
 
   {#if comparison.telling.length === 0}
     <p class="muted">No beats in this scope yet.</p>
@@ -229,7 +239,7 @@
               {#if movementLabel(entry)}
                 <span class="moved">{movementLabel(entry)}</span>
               {/if}
-              {#if !entry.known}
+              {#if !entry.known && mode !== 'chronology'}
                 <span class="tag">order unknown</span>
               {/if}
             </button>

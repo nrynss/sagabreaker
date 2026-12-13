@@ -269,7 +269,11 @@
     </div>
 
     {#if visibleEdges.length === 0}
-      <p class="muted">No relationships recorded yet at this point.</p>
+      <p class="muted">
+        {maxIndex === 0 && !edgesOnly
+          ? "Relationship extraction hasn't run for this edition yet."
+          : 'No relationships recorded yet at this point.'}
+      </p>
     {:else}
       <ul class="edge-list" aria-label="Visible relationships">
         {#each visibleEdges as edge (describeEdge(edge, names))}

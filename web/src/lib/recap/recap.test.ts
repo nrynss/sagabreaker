@@ -41,10 +41,9 @@ it('renders restricted sections with mode, provenance and evidence buttons, and 
   expect(onSuggestion.mock.calls[0][0]).not.toContain('Lúcia')
 })
 
-it('labels entire-work recaps and offers the entire-work selector only there', async () => {
-  const user = userEvent.setup()
+it('labels entire-work recaps and hides the selector for whole-work sessions', async () => {
   const onSelectThrough = vi.fn()
-  render(Recap, {
+  const view = render(Recap, {
     recap: fixtureRecap('entire_work'),
     lastSavedChapter: 4,
     totalChapters: 4,
@@ -54,10 +53,23 @@ it('labels entire-work recaps and offers the entire-work selector only there', a
   expect(screen.getAllByText('Entire work').length).toBeGreaterThan(0)
   expect(document.querySelector('[data-mode="entire_work"]')?.textContent).toBe('Entire work')
   expect(screen.getAllByText('My name is Lúcia Vale.').length).toBeGreaterThan(0)
+  // lastSavedChapter === totalChapters: nothing to choose, no selector.
+  expect(screen.queryByRole('combobox', { name: 'Recap through chapter' })).toBeNull()
+  expect(onSelectThrough).not.toHaveBeenCalled()
+  view.unmount()
+
+  // A restricted stopping point keeps the selector, with spaced
+  // "(2 of 4)" option copy.
+  render(Recap, {
+    recap: fixtureRecap('restricted'),
+    lastSavedChapter: 2,
+    totalChapters: 4,
+    canEntireWork: false,
+    onSelectThrough,
+  })
   const select = screen.getByRole('combobox', { name: 'Recap through chapter' }) as HTMLSelectElement
-  expect(select.value).toBe('4')
-  await user.selectOptions(select, '0')
-  expect(onSelectThrough).toHaveBeenCalledWith(0)
+  expect(select.value).toBe('2')
+  expect(select.options[0].textContent).toBe('Last saved chapter (2 of 4)')
 })
 
 it('shows the empty state and generates on explicit request', async () => {

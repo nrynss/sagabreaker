@@ -13,6 +13,7 @@
     onSelectThrough,
     onGenerate,
     onRetry,
+    generateDisabled = false,
     onOpenPassage,
     onSuggestion,
   }: {
@@ -29,6 +30,8 @@
     onSelectThrough?: (through: number) => void
     onGenerate?: () => void | Promise<void>
     onRetry?: () => void | Promise<void>
+    /** Gate generation until the host atlas is provisioned (T9.3). */
+    generateDisabled?: boolean
     onOpenPassage?: (statement: RecapStatement) => void
     onSuggestion?: (suggestion: string) => void
   } = $props()
@@ -39,8 +42,14 @@
   const effectiveThrough = $derived(
     selectedThrough ?? internalThrough ?? lastSavedChapter ?? recap?.through_resolved_chapter ?? 0,
   )
+  // Whole-work sessions (last saved chapter is the final chapter)
+  // have nothing to choose between, so the selector is hidden (T9.3).
   const hasSelector = $derived(
-    (lastSavedChapter !== undefined && lastSavedChapter > 0) || canEntireWork,
+    !(
+      lastSavedChapter !== undefined &&
+      totalChapters !== undefined &&
+      lastSavedChapter === totalChapters
+    ) && ((lastSavedChapter !== undefined && lastSavedChapter > 0) || canEntireWork),
   )
   const modeLabel = $derived(
     recap ? recapModeLabel(recap) : effectiveThrough === 0 ? 'Entire work' : 'Through chapter ' + effectiveThrough,
@@ -84,7 +93,9 @@
       <select aria-label="Recap through chapter" value={effectiveThrough} onchange={choose}>
         {#if lastSavedChapter !== undefined && lastSavedChapter > 0}
           <option value={lastSavedChapter}>
-            Last saved chapter ({lastSavedChapter}{#if totalChapters} of {totalChapters}{/if})
+            {totalChapters
+              ? `Last saved chapter (${lastSavedChapter} of ${totalChapters})`
+              : `Last saved chapter (${lastSavedChapter})`}
           </option>
         {/if}
         {#if canEntireWork}
@@ -98,12 +109,24 @@
   {:else if error}
     <p role="alert">{error}</p>
     {#if retry}
-      <button class="generate" onclick={() => void retry()}>Retry</button>
+      <button
+        class="generate"
+        disabled={generateDisabled}
+        title={generateDisabled ? 'Unlock the atlas first' : undefined}
+        onclick={() => void retry()}>Retry</button
+      >
     {/if}
   {:else if !recap}
     <p class="empty">No recap yet for this stopping point.</p>
     {#if onGenerate}
-      <button class="generate" onclick={() => void onGenerate()}>Generate recap</button>
+      <button
+        class="generate"
+        disabled={generateDisabled}
+        title={generateDisabled ? 'Unlock the atlas first' : undefined}
+        onclick={() => void onGenerate()}
+      >
+        {generateDisabled ? 'Unlock the atlas first' : 'Generate recap'}
+      </button>
     {/if}
   {:else}
     {#each sections as section}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { ShortcutDispatcher, ShortcutRegistry } from '@nrynss/chaaya/shortcuts'
   import { theme, themeToggleLabel } from '@nrynss/chaaya/theme'
   import {
@@ -28,8 +28,10 @@
   } from './lib/atlas/storyline/api'
   import { createExplorerStore, scopeKeyFor } from './lib/atlas/explorer/store.svelte'
   import {
+    fetchDetailJob,
     fetchRelations,
     overviewCastCharacters,
+    requestChapterDetail,
     resolveMentionsLocal,
     type RelationTransition,
   } from './lib/atlas/explorer/api'
@@ -59,7 +61,18 @@
     type ContinuityFinding,
   } from './lib/continuity/api'
   import { fixtureContinuityForThrough } from './lib/continuity/fixtures'
-  import { readChapter, type Match, type Work, type Segments } from './lib/ingest/client'
+  import {
+    estimateTokens,
+    fetchPublicWorks,
+    formatCount,
+    formatTokenPercent,
+    openWork,
+    readChapter,
+    type Match,
+    type PublicWork,
+    type Work,
+    type Segments,
+  } from './lib/ingest/client'
   import Account from './lib/auth/Account.svelte'
   import { fetchSession } from './lib/auth/api'
   import Ferry from './lib/Ferry.svelte'
@@ -88,6 +101,31 @@
   const mode = fixtureState(new URLSearchParams(location.search).get('state'))
   let selection = $state({ work: 0, chapter: 0, character: -1, thread: -1 })
   let imported = $state<Work>()
+  // True when the currently imported work arrived as an EPUB upload
+  // this session: its size_bytes are compressed archive bytes, so
+  // the status line labels them instead of estimating tokens (T9.3 r2).
+  let importedEpub = $state(false)
+  // Public library shelf (T9.3): editions listed by the server at
+  // GET /works/public (no hardcoded ids in the web bundle). Opening
+  // one goes through the existing Book-ID flow (openWork by id).
+  let publicWorks = $state<PublicWork[]>([])
+  let shelfBusyId = $state('')
+  let shelfError = $state('')
+  async function openPublicWork(work: PublicWork) {
+    if (shelfBusyId) return
+    shelfBusyId = work.id
+    shelfError = ''
+    try {
+      const opened = await openWork({ id: work.id }, 0, new AbortController().signal)
+      imported = opened
+      importedEpub = false
+      switchWork(books.length)
+    } catch (error) {
+      shelfError = error instanceof Error ? error.message : 'This edition could not be opened.'
+    } finally {
+      shelfBusyId = ''
+    }
+  }
   let remote = $derived(selection.work === books.length ? imported : undefined)
   let book = $derived(remote ?? books[selection.work])
   let parts = $state<Segments>()
@@ -165,6 +203,9 @@
   // exists. Empty until that lands — and honestly empty when the
   // scenes stage has not run for this edition, never fixture data.
   let remoteTransitions = $state<RelationTransition[]>([])
+  // True while the relations GET above is in flight for this scope,
+  // so the explorer shows loading copy instead of hasn't-run (T9.3 r2).
+  let relationsLoading = $state(false)
   let remoteExplorerData = $derived.by((): ExplorerData | undefined => {
     if (!remote || !storylineData) return undefined
     return { ...storylineData, threads: storylineData.threads ?? [], transitions: remoteTransitions }
@@ -256,6 +297,104 @@
   }
   function unlockAtlas() {
     provisionRetry++
+  }
+  // Chapter-detail promotion (T9.3): wired through Atlas → Explorer
+  // "Request chapter detail" for remote books. Explicit user action
+  // only, passcode-gated like provisioning/recap; a passcode refusal
+  // surfaces the same unlock prompt instead of a dead end. On
+  // acceptance the stored atlas is refetched (storylineReload).
+  let storylineReload = $state(0)
+  let detailSeq = 0
+  // Hoisted detail-poll abort controller (T9.3 r3): unmount bumps
+  // the sequence and aborts, so a poll in flight can never tick
+  // into a later mount's fetch surface.
+  const detailPollCtl = new AbortController()
+  onDestroy(() => {
+    detailSeq++
+    detailPollCtl.abort()
+  })
+  async function handleRequestDetail(request: { chapter: number; scopeKey: string }) {
+    const work = remote
+    const analysisId = remoteAnalysisId
+    if (!work || !analysisId) throw new Error('Unlock the atlas first.')
+    const seq = ++detailSeq
+    const scopeAtStart = explorerScopeKey
+    const current = () =>
+      seq === detailSeq &&
+      scopeAtStart === explorerScopeKey &&
+      remote?.id === work.id &&
+      remote?.session === work.session
+    let job
+    try {
+      job = await requestChapterDetail(
+        work,
+        analysisId,
+        work.revision,
+        { chapter: request.chapter },
+        `detail-${work.session}-${work.revision}-${request.chapter}`,
+        undefined,
+        undefined,
+        passcode,
+      )
+    } catch (error) {
+      if (needsPasscode(error)) {
+        passcodeNeeded = true
+        passcodeRejected = passcode !== ''
+      }
+      throw error
+    }
+    passcodeNeeded = false
+    passcodeRejected = false
+    if (!current()) return
+    const terminalError = (status: string, failureCode?: string) =>
+      status === 'uncertain'
+        ? new Error('Detail outcome is uncertain — reopen the chapter before retrying.')
+        : new Error(
+            failureCode ? `Detail request failed (${failureCode}).` : 'Detail request failed.',
+          )
+    if (job.status === 'committed') {
+      storylineReload++
+      return
+    }
+    if (job.status === 'failed' || job.status === 'uncertain') {
+      throw terminalError(job.status, job.failure_code)
+    }
+    if (!job.id) {
+      // No job id to poll: one refetch is all we can do.
+      storylineReload++
+      return
+    }
+    // Poll the job snapshot (stored GET, no inference) with bounded
+    // backoff until it terminates; the Explorer button stays busy
+    // because this handler does not resolve until then. A scope or
+    // work switch discards the poll via the seq+scope guard, and
+    // unmount aborts it promptly via detailPollCtl.
+    let delay = 1000
+    let fetchErrors = 0
+    for (;;) {
+      const slept = await abortableSleep(delay, detailPollCtl.signal)
+      if (!slept || !current()) return
+      delay = delay >= 5000 ? 5000 : delay === 1000 ? 2000 : 5000
+      let snapshot
+      try {
+        snapshot = await fetchDetailJob(work, job.id, detailPollCtl.signal)
+        fetchErrors = 0
+      } catch (error) {
+        if (!current()) return
+        if (error instanceof AtlasApiError && error.status === 404) return
+        fetchErrors++
+        if (fetchErrors >= 3) throw error
+        continue
+      }
+      if (!current()) return
+      if (snapshot.status === 'committed') {
+        storylineReload++
+        return
+      }
+      if (snapshot.status === 'failed' || snapshot.status === 'uncertain') {
+        throw terminalError(snapshot.status, snapshot.failure_code)
+      }
+    }
   }
   $effect(() => {
     const work = remote
@@ -353,6 +492,7 @@
     })
   }
   $effect(() => {
+    void storylineReload
     const work = remote
     const analysisId = remoteAnalysisId
     const extraction = provisionExtraction
@@ -409,17 +549,23 @@
     const analysisId = remoteAnalysisId
     const hasCast = !!storylineData?.characters?.length
     remoteTransitions = []
+    relationsLoading = false
     if (!work || !analysisId || !hasCast) return
     const controller = new AbortController()
     const seq = ++relationsSeq
     const scope = explorerScopeKey
+    relationsLoading = true
     fetchRelations(work, analysisId, {}, controller.signal)
       .then((view) => {
-        if (!controller.signal.aborted && seq === relationsSeq && scope === explorerScopeKey)
+        if (!controller.signal.aborted && seq === relationsSeq && scope === explorerScopeKey) {
           remoteTransitions = view.transitions
+          relationsLoading = false
+        }
       })
       .catch(() => {
         // No persisted relations at this limit yet: empty is honest.
+        if (!controller.signal.aborted && seq === relationsSeq && scope === explorerScopeKey)
+          relationsLoading = false
       })
     return () => controller.abort()
   })
@@ -434,6 +580,14 @@
   let continuityFindings = $state<ContinuityFinding[] | null>(null)
   let continuityBusy = $state(false)
   let continuityError = $state('')
+  // Continuity stage status from the already-fetched atlas stages
+  // ('' = loaded but no continuity row reported), so the panel can
+  // distinguish "hasn't run" from "ran, no findings" (T9.3).
+  let continuityStageStatus = $derived.by(() =>
+    remote && storylineData
+      ? (storylineData.stages.find((s) => s.stage === 'continuity')?.status ?? '')
+      : undefined,
+  )
   function openContinuityPassage(
     _finding: ContinuityFinding,
     _which: 'a' | 'b' | 'alternative',
@@ -483,6 +637,10 @@
   })
   async function generateRecapDemo() {
     if (recapBusy) return
+    // Pre-provision gate (T9.3): remote generation stays off until
+    // provisioning lands an analysis id (the panel button is also
+    // disabled with the same label).
+    if (remote && !remoteAnalysisId) return
     const token = recapRequestToken()
     recapBusy = true
     recapError = ''
@@ -730,6 +888,13 @@
     else input?.focus()
   })
   onMount(() => {
+    fetchPublicWorks()
+      .then((works) => {
+        publicWorks = works
+      })
+      .catch(() => {
+        publicWorks = []
+      })
     fetchSession()
       .then((session) => {
         emailEnabled = session.email_enabled
@@ -789,8 +954,9 @@
       <PublishButton workId={remote?.id ?? null} operator={accountOperator} />
     {/key}
     <OpenBook
-      onopen={(work) => {
+      onopen={(work, format) => {
         imported = work
+        importedEpub = format === 'epub'
         switchWork(books.length)
       }}
     />
@@ -907,7 +1073,12 @@
           )
             ? 'Uncertain chapter boundaries. Unnumbered sections are shown in full.'
             : 'Ready to read'}
-          <br />Book ID <code>{remote.id}</code>
+          <br />Book ID <code>{remote.id}</code>{#if remote.size_bytes}{#if importedEpub}
+              · {formatCount(remote.size_bytes)} bytes (archive bytes){:else} · {formatCount(
+                remote.size_bytes,
+              )} bytes ≈ {formatCount(estimateTokens(remote.size_bytes))} tokens ({formatTokenPercent(
+                remote.size_bytes,
+              )} of 4M){/if}{/if}
           {#if provisionError}<br /><span role="alert">{provisionError}</span>{/if}
           {#if storylineError}<br /><span role="alert">{storylineError}</span>{/if}
         </p>
@@ -929,10 +1100,34 @@
               />
             </label>
             <button type="submit">Unlock atlas</button>
+            {#if emailEnabled}<small>or sign in with email above</small>{/if}
             {#if passcodeRejected}<span role="alert">Passcode not accepted — try again.</span>{/if}
           </form>
         {/if}
       {:else if states[analysis]}<p class="status" role="status">{states[analysis]}</p>{/if}
+      {#if !remote && publicWorks.length}
+        <section class="library" aria-label="Library">
+          <h2>Library</h2>
+          <div class="shelf">
+            {#each publicWorks as work (work.id)}
+              <button
+                class="shelf-book"
+                disabled={shelfBusyId !== ''}
+                onclick={() => void openPublicWork(work)}
+              >
+                <span class="shelf-title">{work.title}</span>
+                <span class="shelf-meta">
+                  {work.chapter_count}
+                  {work.chapter_count === 1 ? 'chapter' : 'chapters'} · {formatCount(work.size_bytes)} bytes · ~{formatCount(
+                    estimateTokens(work.size_bytes),
+                  )} tokens ({formatTokenPercent(work.size_bytes)} of 4M)
+                </span>
+              </button>
+            {/each}
+          </div>
+          {#if shelfError}<p role="alert">{shelfError}</p>{/if}
+        </section>
+      {/if}
       {#if mapped}
         <Atlas
           {chapter}
@@ -941,6 +1136,8 @@
           scopeKey={explorerScopeKey}
           partial={remote ? false : analysis === 'partial'}
           select={choose}
+          onRequestDetail={remote ? handleRequestDetail : undefined}
+          {relationsLoading}
           openSource={(target) => {
             const match = storylineMatchForTarget(target, book.chapters.length)
             if (match) void read(match.index, match)
@@ -1023,6 +1220,7 @@
           lastSavedChapter={remote.through || remote.chapters.length}
           totalChapters={remote.through ? undefined : remote.chapters.length}
           canEntireWork={!remote.through}
+          generateDisabled={!remoteAnalysisId}
           onGenerate={generateRecapDemo}
           onSelectThrough={selectRecapThrough}
           onSuggestion={onRecapSuggestion}
@@ -1032,6 +1230,7 @@
           findings={continuityFindings}
           loading={continuityBusy}
           error={continuityError}
+          stageStatus={continuityStageStatus}
           onRetry={loadContinuityRemote}
           onOpenPassage={openContinuityPassage}
         />
@@ -1039,6 +1238,7 @@
           bind:this={questions}
           bind:passcode
           work={remote}
+          askDisabled={!remoteAnalysisId}
           {chapter}
           {read}
           {explorer}
@@ -1063,6 +1263,7 @@
           findings={continuityFindings}
           loading={continuityBusy}
           error={continuityError}
+          stageStatus="committed"
           onRetry={loadContinuityRemote}
           onOpenPassage={openContinuityPassage}
         />
