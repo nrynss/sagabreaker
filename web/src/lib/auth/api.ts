@@ -14,7 +14,15 @@ export type { FetchLike }
 
 export interface AccountSession {
   email_enabled: boolean
-  account: { email: string } | null
+  /**
+   * Whether the signed-in account's email is on the server-side
+   * operator allowlist (T9.2). Computed server-side on every
+   * session read; false when signed out or absent from the
+   * response. Only gates the Publish affordance — the publish
+   * endpoint re-checks server-side.
+   */
+  operator: boolean
+  account: { email: string; operator: boolean } | null
 }
 
 export class AuthApiError extends Error {
@@ -63,12 +71,17 @@ export async function fetchSession(fetchFn?: FetchLike): Promise<AccountSession>
     throw new AuthApiError('Sign-in unavailable.', response.status, apiErrorCode(data))
   }
   const session = data as Partial<AccountSession>
+  const account =
+    session.account && typeof session.account.email === 'string'
+      ? {
+          email: session.account.email,
+          operator: session.account.operator === true || session.operator === true,
+        }
+      : null
   return {
     email_enabled: session.email_enabled === true,
-    account:
-      session.account && typeof session.account.email === 'string'
-        ? { email: session.account.email }
-        : null,
+    operator: account?.operator ?? false,
+    account,
   }
 }
 

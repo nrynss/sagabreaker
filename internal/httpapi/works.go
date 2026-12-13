@@ -110,6 +110,7 @@ func (a *api) register(mux *http.ServeMux, questions *QuestionAPI, create http.H
 func (a *api) handler(questions *QuestionAPI, create http.Handler, atlasAPI *AtlasAPI, atlasCreate http.Handler, recapAPI *RecapAPI, recapCreate http.Handler) http.Handler {
 	routes := http.NewServeMux()
 	routes.HandleFunc("POST /works", a.create)
+	routes.HandleFunc("POST /works/{work}/publish", a.publish)
 	routes.HandleFunc("POST /works/{work}/open", a.open)
 	routes.HandleFunc("DELETE /works/{work}", a.deleteWork)
 	const session = "/works/{work}/sessions/{session}"

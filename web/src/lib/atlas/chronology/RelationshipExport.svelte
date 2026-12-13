@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import type { RelationEdge, RelationSceneRef, RelationTransition } from '../relationships/fold'
   import {
     buildRelationshipGraph,
@@ -6,7 +7,29 @@
     MERMAID_MAX_NODES,
     type RelationshipSliderPosition,
   } from './mermaid'
+  import {
+    decodeMermaidRenderedSvg,
+    mermaidPreviewKey,
+    mermaidRenderText,
+    mermaidTheme,
+    sanitizeMermaidSvg,
+    type MermaidLoader,
+    type MermaidModuleLike,
+  } from './mermaidRender'
 
+  /**
+   * Rendered preview (T9.2): the Mermaid library is lazy-loaded by
+   * the dynamic `import('mermaid')` in `loadModuleImpl` below —
+   * never on reader load and never merely for mounting this panel.
+   * The first render attempt happens only when the preview area
+   * actually scrolls into view (IntersectionObserver), or when the
+   * reader clicks "Render diagram preview" (the no-IntersectionObserver
+   * path, and an explicit retry after a failure). Rendering uses
+   * `securityLevel: 'strict'` and the returned SVG is sanitised
+   * (see mermaidRender.ts) before insertion; any load/render/
+   * sanitise failure falls back to the code preview with a status
+   * line, and the code stays copyable/downloadable exactly as before.
+   */
   let {
     characters = [],
     transitions = [],
@@ -14,6 +37,7 @@
     scenes = [],
     slider,
     scopeKey,
+    loadMermaid,
   }: {
     /** Scoped visible cast — only these characters can be exported. */
     characters?: readonly { id: string; name: string }[]
@@ -26,9 +50,36 @@
     // Changing scope clears the copy/download status so no message
     // from a previous scope can linger over a new graph.
     scopeKey?: string
+    /** Injectable Mermaid loader (tests); defaults to the lazy dynamic import. */
+    loadMermaid?: MermaidLoader
   } = $props()
 
   let status = $state('')
+
+  // --- Rendered diagram preview (T9.2) -------------------------------
+  // Declared before the scope effect below so a scope switch can
+  // clear/invalidate the preview through the same state.
+  let previewSvg = $state<string | null>(null)
+  let previewState = $state<'idle' | 'loading' | 'ready' | 'unavailable'>('idle')
+  let previewVisible = $state(false)
+  let previewTheme = $state(mermaidTheme())
+  let previewAnchor: HTMLElement | null = $state(null)
+  let modulePromise: Promise<MermaidModuleLike> | null = null
+  let initializedTheme = ''
+  let renderGeneration = 0
+  let attemptedKey = ''
+
+  /**
+   * Drop any rendered/attempted preview and invalidate in-flight
+   * renders (generation bump): a late-resolving stale render must
+   * never resurrect a diagram for a scope/text that has moved on.
+   */
+  function clearPreview() {
+    renderGeneration++
+    attemptedKey = ''
+    previewSvg = null
+    previewState = 'idle'
+  }
 
   let scopePrimed = false
   let lastScopeKey: string | undefined
@@ -42,11 +93,132 @@
     if (sk !== undefined && sk !== lastScopeKey) {
       lastScopeKey = sk
       status = ''
+      clearPreview()
     }
   })
 
   const result = $derived(
     buildRelationshipGraph({ characters, transitions, edges, scenes, slider }),
+  )
+
+  async function loadModuleImpl(): Promise<MermaidModuleLike> {
+    if (loadMermaid) return loadMermaid()
+    return (await import('mermaid')).default as unknown as MermaidModuleLike
+  }
+
+  function loadModule(): Promise<MermaidModuleLike> {
+    if (!modulePromise) {
+      modulePromise = loadModuleImpl()
+      // A failed chunk load may be retried by a later text change.
+      modulePromise.then(undefined, () => {
+        modulePromise = null
+      })
+    }
+    return modulePromise
+  }
+
+  async function renderPreview(
+    text: string,
+    theme: 'default' | 'dark' = previewTheme,
+  ) {
+    // The key covers the original exporter text + theme; a text or
+    // theme change produces a new key and re-renders. The text
+    // handed to Mermaid is the entity-decoded render form (see
+    // mermaidRenderText) — the code preview below is untouched.
+    const key = mermaidPreviewKey(text, theme)
+    if (key === attemptedKey) return
+    attemptedKey = key
+    const generation = ++renderGeneration
+    previewState = 'loading'
+    previewSvg = null
+    try {
+      const mod = await loadModule()
+      if (generation !== renderGeneration) return
+      if (initializedTheme !== theme) {
+        // htmlLabels:false (global in Mermaid >=11, plus the legacy
+        // flowchart key) keeps node/edge labels as SVG <text>:
+        // Mermaid's default foreignObject HTML labels are exactly
+        // what the sanitiser strips, which would blank the diagram.
+        // wrap:false stops Mermaid's word wrapper from splitting
+        // labels around entity placeholders.
+        mod.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme,
+          htmlLabels: false,
+          flowchart: { htmlLabels: false, wrap: false },
+        })
+        initializedTheme = theme
+      }
+      const { svg } = await mod.render(key, mermaidRenderText(text))
+      if (generation !== renderGeneration) return
+      const clean = sanitizeMermaidSvg(decodeMermaidRenderedSvg(svg))
+      if (!clean) throw new Error('unusable rendered svg')
+      previewSvg = clean
+      previewState = 'ready'
+    } catch {
+      if (generation !== renderGeneration) return
+      previewSvg = null
+      previewState = 'unavailable'
+    }
+  }
+
+  // First attempt only once the preview area is on screen (or the
+  // reader clicks the render button); later attempts follow the
+  // export text and theme. An empty/refused graph never attempts a
+  // render and clears any previous diagram (invalidating in-flight
+  // renders via the generation bump in clearPreview).
+  $effect(() => {
+    const text = result.text
+    const visible = previewVisible
+    const count = result.nodeCount
+    const theme = previewTheme
+    if (!text || count === 0) {
+      clearPreview()
+      return
+    }
+    if (!visible) return
+    void renderPreview(text, theme)
+  })
+
+  onMount(() => {
+    let observer: IntersectionObserver | undefined
+    if (typeof IntersectionObserver !== 'undefined' && previewAnchor) {
+      observer = new IntersectionObserver((entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          previewVisible = true
+          observer?.disconnect()
+        }
+      })
+      observer.observe(previewAnchor)
+    }
+    // Theme reactivity: Chaaya toggles `data-theme` on <html>; the
+    // MutationObserver feeds previewTheme, which the render effect
+    // above depends on, so a toggle re-renders in the new theme.
+    let themeObserver: MutationObserver | undefined
+    if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+      themeObserver = new MutationObserver(() => {
+        previewTheme = mermaidTheme()
+      })
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme'],
+      })
+    }
+    return () => {
+      observer?.disconnect()
+      themeObserver?.disconnect()
+    }
+  })
+
+  const previewMessage = $derived(
+    result.nodeCount === 0 && !result.error
+      ? 'No characters in this scope, so there is no diagram to preview.'
+      : previewState === 'loading'
+        ? 'Rendering diagram preview…'
+        : previewState === 'unavailable'
+          ? 'Diagram preview unavailable — copy the code below.'
+          : '',
   )
 
   async function copyMermaid() {
@@ -98,6 +270,37 @@
   {#if result.error}
     <p class="error" role="alert">{result.error}</p>
   {/if}
+  <div class="preview" bind:this={previewAnchor} data-testid="mermaid-preview">
+    {#if previewSvg}
+      <div
+        class="preview-svg"
+        role="img"
+        aria-label="Relationship diagram preview with {result.nodeCount}
+          {result.nodeCount === 1 ? 'node' : 'nodes'} and {result.edgeCount}
+          {result.edgeCount === 1 ? 'edge' : 'edges'}. The Mermaid code below
+          is the same graph as text."
+      >
+        {@html previewSvg}
+      </div>
+    {/if}
+    {#if previewMessage}
+      <p class="preview-status" aria-live="polite">{previewMessage}</p>
+    {/if}
+    {#if result.text && result.nodeCount > 0 && previewState !== 'ready' && previewState !== 'loading'}
+      <button
+        type="button"
+        class="tool preview-button"
+        onclick={() => {
+          previewVisible = true
+          // An explicit click retries even the same text.
+          attemptedKey = ''
+          if (result.text) void renderPreview(result.text)
+        }}
+      >
+        Render diagram preview
+      </button>
+    {/if}
+  </div>
   <!-- A <pre>, not a <textarea>: the export text is read/copy
        selected output, and a second textbox role would collide
        with the Ask box's accessible name in the host app. -->
@@ -141,6 +344,28 @@
   .error {
     color: var(--accent);
     font-size: 14px;
+  }
+  .preview {
+    margin-bottom: 10px;
+  }
+  .preview-svg {
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    padding: 8px 10px;
+  }
+  .preview-svg :global(svg) {
+    max-width: 100%;
+    height: auto;
+  }
+  .preview-status {
+    font-size: 13px;
+    color: var(--accent);
+    margin: 0 0 8px;
+  }
+  .preview-button {
+    margin-bottom: 2px;
   }
   .mermaid-text {
     width: 100%;

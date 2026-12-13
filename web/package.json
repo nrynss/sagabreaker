@@ -15,6 +15,7 @@
     "@lucide/svelte": "^0.555.0",
     "@nrynss/chaaya": "0.7.0",
     "d3": "^7.9.0",
+    "mermaid": "^12.4.1",
     "svelte": "^5.50.0",
     "three": "^0.187.0"
   },

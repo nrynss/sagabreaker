@@ -18,8 +18,15 @@ export interface Match {
   range?: { Start: number; End: number }
 }
 
-async function request<T>(url: string, options: RequestInit): Promise<T> {
-  const response = await fetch(url, { ...options, cache: 'no-store' })
+export type PublishFetch = (input: string, init?: RequestInit) => Promise<Response>
+
+async function request<T>(
+  url: string,
+  options: RequestInit,
+  fetchFn?: PublishFetch,
+): Promise<T> {
+  const doFetch: PublishFetch = fetchFn ?? ((input, init) => fetch(input, init))
+  const response = await doFetch(url, { ...options, cache: 'no-store' })
   if (!response.headers.get('content-type')?.includes('application/json')) {
     throw new Error('Start the Sagabreaker service to open your own book.')
   }
@@ -64,6 +71,30 @@ export function readChapter(work: Work, index: number, signal: AbortSignal, rang
   return request<Segments>(url + (range ? '&start=' + range.Start + '&end=' + range.End : ''), {
     signal,
   })
+}
+
+export interface PublishReceipt {
+  public: boolean
+  already: boolean
+  work_id: string
+}
+
+/**
+ * Publish one of the signed-in operator's own uploads (T9.2).
+ * Every refusal is the server's shared generic 404, surfaced here
+ * as that same message — the client never learns whether the caller
+ * was a non-operator, the work was foreign, or it did not exist.
+ */
+export async function publishWork(workId: string, fetchFn?: PublishFetch): Promise<PublishReceipt> {
+  const receipt = await request<PublishReceipt>(
+    '/works/' + encodeURIComponent(workId) + '/publish',
+    { method: 'POST', headers: { Accept: 'application/json' } },
+    fetchFn,
+  )
+  if (!receipt || receipt.public !== true || typeof receipt.already !== 'boolean') {
+    throw new Error('Publish unavailable.')
+  }
+  return receipt
 }
 
 export async function find(work: Work, quote: string, signal: AbortSignal): Promise<Match | undefined> {
