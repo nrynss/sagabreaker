@@ -55,15 +55,33 @@ func RegisterReader(mux *http.ServeMux, db *store.Store, admission *analysis.Adm
 	}
 	// Atlas reads are always available over stored projections; the
 	// gated detail POST needs the shared admission stages. Building
-	// them here keeps app wiring to this one registration call.
-	atlasAPI, atlasCreate, err := newAtlasAPI(db, r, admission, g)
+	// them here keeps app wiring to this one registration call. One
+	// Stages coordinator (one Cache) is shared by the atlas detail
+	// promoter and the recap service.
+	var stages *analysis.Stages
+	if admission != nil {
+		cache, err := analysis.OpenCache(context.Background(), db)
+		if err != nil {
+			return nil, err
+		}
+		stages = analysis.NewStages(db, admission, cache, nil)
+	}
+	atlasAPI, atlasCreate, err := newAtlasAPI(db, r, admission, g, stages)
 	if err != nil {
 		return nil, err
 	}
 	h.atlas = atlasAPI
+	// Recap (T5.3): its route must exist for the web client to fetch
+	// or generate a stored recap over HTTP; generation is a gated,
+	// synchronous paid POST whose replay is served from the durable
+	// stage row with no provider call (see recap.go).
+	recapAPI, recapCreate, err := newRecapAPI(db, r, admission, g, stages, atlasAPI.atlas)
+	if err != nil {
+		return nil, err
+	}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	a := &api{db, r}
-	a.register(mux, h, create, atlasAPI, atlasCreate)
+	a.register(mux, h, create, atlasAPI, atlasCreate, recapAPI, recapCreate)
 	return h, nil
 }
 

@@ -54,10 +54,12 @@ func (a *AtlasAPI) Close() {
 // admission is nil the promoter is disabled (POST detail answers 503)
 // but every read endpoint still serves stored projections. The gated
 // create handler is returned for registration beside the questions
-// gate so both paid-POST surfaces share one rate-limit gate.
-func newAtlasAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admission, g *gate.Gate) (*AtlasAPI, http.Handler, error) {
-	var stages *analysis.Stages
-	if admission != nil {
+// gate so both paid-POST surfaces share one rate-limit gate. stages
+// is the one shared Stages coordinator for the process (also used by
+// the recap service); when nil and admission is set, a local one is
+// built for compatibility.
+func newAtlasAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admission, g *gate.Gate, stages *analysis.Stages) (*AtlasAPI, http.Handler, error) {
+	if stages == nil && admission != nil {
 		cache, err := analysis.OpenCache(context.Background(), db)
 		if err != nil {
 			return nil, nil, err
