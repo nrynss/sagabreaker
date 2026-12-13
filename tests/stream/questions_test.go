@@ -246,9 +246,11 @@ func TestGateOwnershipAndStop(t *testing.T) {
 	p := &provider{started: make(chan struct{}), release: make(chan struct{})}
 	s := setup(t, t.TempDir(), p)
 	s.upload(t)
+	// The work's owner (anonymous saga_reader cookie) needs no
+	// passcode under the final gate policy (T9.4): rate limit only.
 	r := s.request("POST", s.post, s.body)
 	r.Header.Del("X-Passcode")
-	s.send(t, r, 403)
+	s.send(t, r, 202)
 	r = s.request("POST", s.post, s.body)
 	r.Header.Del("Idempotency-Key")
 	s.send(t, r, 400)

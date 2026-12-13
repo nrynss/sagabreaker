@@ -469,6 +469,82 @@ func (s *DetailService) Promote(ctx context.Context, owner string, scope store.R
 	return queued, true, nil
 }
 
+// CommittedReplay reports the already-committed job for this exact
+// detail selection, if one exists — the zero-inference replay the
+// HTTP layer serves before any passcode gate (T9.4). It applies the
+// same binding discipline as Promote (current scope re-read,
+// analysis-work binding, contradictory-selection rejection,
+// idempotency-key conflict) but dispatches nothing: only a
+// committed in-memory job for the same idempotency key or the same
+// semantic fingerprint (resolved range + parent beat) replays. A
+// durable beats stage row alone is NOT proof of replayability for
+// this selection — a parent-beat selection and a chapter selection
+// can commit stage rows over the same range under different cache
+// keys — so after a restart (no surviving job handle) the normal
+// promote path runs and its runner replays the committed stage at
+// zero provider calls. A queued/running/failed/uncertain selection
+// is not a committed replay: ok is false with no error, and the
+// caller falls through to the normal promote path. An invalid
+// selection (range outside the resolved limit) is likewise not
+// replayable.
+func (s *DetailService) CommittedReplay(ctx context.Context, owner string, scope store.ReadingScope, req SelectedDetailRequest, key string) (DetailJob, bool, error) {
+	if s == nil || s.db == nil || s.runner == nil {
+		return DetailJob{}, false, store.ErrInvalid
+	}
+	if strings.TrimSpace(owner) == "" || strings.TrimSpace(scope.ID) == "" ||
+		strings.TrimSpace(scope.WorkID) == "" || scope.Owner != owner || scope.Revision < 1 ||
+		strings.TrimSpace(req.AnalysisID) == "" || strings.TrimSpace(key) == "" ||
+		len(key) > 256 || !utf8.ValidString(key) {
+		return DetailJob{}, false, store.ErrInvalid
+	}
+	current, err := s.db.Scope(ctx, owner, scope.ID)
+	if err != nil {
+		return DetailJob{}, false, err
+	}
+	if current != scope {
+		return DetailJob{}, false, store.ErrStaleScope
+	}
+	snap, err := s.db.Snapshot(ctx, owner, req.AnalysisID)
+	if err != nil {
+		return DetailJob{}, false, err
+	}
+	if snap.WorkID != scope.WorkID {
+		return DetailJob{}, false, store.ErrNotFound
+	}
+	_, resolved, err := effectiveAndResolved(ctx, s.db, owner, scope)
+	if err != nil {
+		return DetailJob{}, false, err
+	}
+	if req.Chapter != 0 && req.RangeLo != 0 && req.RangeHi != 0 &&
+		(req.Chapter < req.RangeLo || req.Chapter > req.RangeHi) {
+		return DetailJob{}, false, store.ErrInvalid
+	}
+	lo, hi, verr := validatePromotionRange(req, resolved)
+	if verr != nil {
+		return DetailJob{}, false, nil
+	}
+	fp := detailFingerprint(owner, scope, req.AnalysisID, lo, hi, req.ParentBeatID)
+	rawLo, rawHi := rawSelection(req)
+	rawFP := detailFingerprint(owner, scope, req.AnalysisID, rawLo, rawHi, req.ParentBeatID)
+	keyScope := owner + "\x00" + key
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.byKey[keyScope]; ok {
+		if existing.fingerprint != rawFP {
+			return DetailJob{}, false, ErrDetailConflict
+		}
+		if existing.Status == DetailCommitted {
+			return detailSnapshot(existing), true, nil
+		}
+	}
+	if existing, ok := s.byWork[fp]; ok && existing.Status == DetailCommitted {
+		s.byKey[keyScope] = existing
+		return detailSnapshot(existing), true, nil
+	}
+	return DetailJob{}, false, nil
+}
+
 // evictLocked drops oldest terminal jobs past the retention bound.
 // Caller holds s.mu. Running and queued jobs are never evicted, so
 // the bound is soft under load.

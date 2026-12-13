@@ -5,6 +5,17 @@ import { tick } from 'svelte'
 import App from './App.svelte'
 import { books, examples, findPassage } from './lib/fixtures'
 
+// T9.4: a fresh visit lands on the landing page with no work open.
+// Reader suites open the bundled demo from its landing card first;
+// deep-link renders (?state= / ?analysis_id=) already start in the
+// reader, so the helper is a no-op there.
+async function openBundledDemo(user?: ReturnType<typeof userEvent.setup>) {
+  const button = screen.queryByRole('button', { name: /bundled demo/i })
+  if (!button) return
+  await (user ?? userEvent.setup()).click(button)
+  expect(await screen.findByRole('heading', { name: 'Story atlas' })).toBeTruthy()
+}
+
 afterEach(() => {
   cleanup()
   window.history.replaceState({}, '', '/')
@@ -34,6 +45,7 @@ it.each(['loading', 'partial', 'empty', 'failed'])(
     window.history.replaceState({}, '', '/?state=' + state)
     const user = userEvent.setup()
     render(App)
+    await openBundledDemo(user)
     expect(screen.getByRole('status').textContent).toBeTruthy()
     await user.type(screen.getByRole('textbox'), 'Where is Teo?{Enter}')
     expect(screen.getByRole('blockquote').textContent).toContain('Reykjavík')
@@ -44,6 +56,7 @@ it.each(['loading', 'partial', 'empty', 'failed'])(
 it('slices the storyline to mapped chapters in partial state', async () => {
   window.history.replaceState({}, '', '/?state=partial')
   render(App)
+    await openBundledDemo()
   expect(await screen.findByRole('option', { name: /A token changes hands/ })).toBeTruthy()
   expect(screen.queryByRole('option', { name: /The crossing turns/ })).toBeNull()
   expect(screen.queryByRole('option', { name: /Rue/ })).toBeNull()
@@ -52,6 +65,7 @@ it('slices the storyline to mapped chapters in partial state', async () => {
 it('opens the passage drawer at the beat chapter from the storyline', async () => {
   const user = userEvent.setup()
   render(App)
+    await openBundledDemo(user)
   const drawer = document.querySelector<HTMLDialogElement>('dialog.drawer')!
   drawer.showModal = () => {
     drawer.open = true
@@ -70,6 +84,7 @@ it('opens the passage drawer at the beat chapter from the storyline', async () =
 it('routes keyboard shortcuts outside the composer', async () => {
   const user = userEvent.setup()
   render(App)
+    await openBundledDemo(user)
   await user.keyboard(']')
   expect(screen.getByRole('heading', { name: 'The empty chair' })).toBeTruthy()
   await user.keyboard('/')
@@ -85,6 +100,7 @@ it('retains selections and the question draft through mobile tabs', async () => 
   )
   const user = userEvent.setup()
   render(App)
+    await openBundledDemo(user)
   const tab = (name: string) => screen.getByRole('tab', { name })
   await user.click(tab('Contents'))
   await user.click(screen.getByRole('button', { name: /The crossing/ }))
@@ -107,40 +123,43 @@ it('retains selections and the question draft through mobile tabs', async () => 
 it('syncs legacy sidebar and legend selection into the shared explorer', async () => {
   const user = userEvent.setup()
   render(App)
+    await openBundledDemo(user)
   await screen.findByRole('option', { name: /Mina/ })
   await user.click(screen.getByRole('button', { name: /^MMina$/ }))
   expect(screen.getAllByText(/Mina selected/).length).toBeGreaterThan(0)
   await user.click(screen.getByRole('button', { name: 'The brass token' }))
-  expect(screen.getByText('Thread: The brass token')).toBeTruthy()
+  expect(screen.getByText('Story thread: The brass token')).toBeTruthy()
 })
 
 it('legend thread selection wins over a selected beat from another thread', async () => {
   const user = userEvent.setup()
   render(App)
+    await openBundledDemo(user)
   const beat = await screen.findByRole('option', { name: /A token changes hands/ })
   await user.click(beat)
-  expect(screen.getByText('Thread: The brass token')).toBeTruthy()
+  expect(screen.getByText('Story thread: The brass token')).toBeTruthy()
 
   await user.click(screen.getByRole('button', { name: 'The ledger' }))
-  expect(screen.getByText('Thread: The ledger')).toBeTruthy()
-  expect(screen.queryByText('Thread: The brass token')).toBeNull()
+  expect(screen.getByText('Story thread: The ledger')).toBeTruthy()
+  expect(screen.queryByText('Story thread: The brass token')).toBeNull()
   expect(document.body.textContent).not.toContain('A token changes hands · Chapter')
 
   await user.click(screen.getByRole('button', { name: 'The brass token' }))
-  expect(screen.getByText('Thread: The brass token')).toBeTruthy()
-  expect(screen.queryByText('Thread: The ledger')).toBeNull()
+  expect(screen.getByText('Story thread: The brass token')).toBeTruthy()
+  expect(screen.queryByText('Story thread: The ledger')).toBeNull()
 })
 
 it('legend pressed state follows the explorer beat thread; toggle-off clears the beat', async () => {
   const user = userEvent.setup()
   render(App)
+    await openBundledDemo(user)
   const tokenLegend = () => screen.getByRole('button', { name: 'The brass token' })
   const ledgerLegend = () => screen.getByRole('button', { name: 'The ledger' })
 
   // Select Mina, then the token beat that belongs to her.
   await user.click(await screen.findByRole('option', { name: /Mina/ }))
   await user.click(screen.getByRole('option', { name: /A token changes hands/ }))
-  expect(screen.getByText('Thread: The brass token')).toBeTruthy()
+  expect(screen.getByText('Story thread: The brass token')).toBeTruthy()
   // Legend follows the store in the beat→legend direction.
   expect(tokenLegend().getAttribute('aria-pressed')).toBe('true')
   expect(ledgerLegend().getAttribute('aria-pressed')).toBe('false')
@@ -149,7 +168,7 @@ it('legend pressed state follows the explorer beat thread; toggle-off clears the
   // announcement matches, character selection remains.
   await user.click(tokenLegend())
   expect(tokenLegend().getAttribute('aria-pressed')).toBe('false')
-  expect(screen.queryByText('Thread: The brass token')).toBeNull()
+  expect(screen.queryByText('Story thread: The brass token')).toBeNull()
   expect(document.body.textContent).not.toContain('A token changes hands · Chapter')
   expect(screen.getAllByText(/Selection cleared/).length).toBeGreaterThan(0)
   const mina = await screen.findByRole('option', { name: /Mina/ })
@@ -165,6 +184,7 @@ it('legend pressed state follows the explorer beat thread; toggle-off clears the
 it('focus paragraph follows explorer thread: toggle-off hides it, beat change moves it', async () => {
   const user = userEvent.setup()
   render(App)
+    await openBundledDemo(user)
   const tokenLegend = () => screen.getByRole('button', { name: 'The brass token' })
   const ledgerLegend = () => screen.getByRole('button', { name: 'The ledger' })
 
@@ -194,6 +214,7 @@ it('focus paragraph follows explorer thread: toggle-off hides it, beat change mo
 it('character focus-paragraph clear also clears the explorer selection', async () => {
   const user = userEvent.setup()
   render(App)
+    await openBundledDemo(user)
   // Sidebar selection syncs both legacy state and the explorer store.
   await user.click(await screen.findByRole('button', { name: /^MMina$/ }))
   expect(await screen.findByRole('option', { name: /Mina/ })).toBeTruthy()
@@ -216,6 +237,7 @@ it('returns focus to Atlas on chapter shortcuts and clears citation highlights o
   )
   const user = userEvent.setup()
   render(App)
+    await openBundledDemo(user)
   const atlas = screen.getByRole('tab', { name: 'Atlas' })
   const ask = screen.getByRole('tab', { name: 'Ask' })
   await user.click(ask)
@@ -237,6 +259,7 @@ it('returns focus to Atlas on chapter shortcuts and clears citation highlights o
 it('generates the demo recap locally without a network error', async () => {
   const user = userEvent.setup()
   render(App)
+    await openBundledDemo(user)
   await user.click(screen.getByRole('button', { name: 'Generate recap' }))
   expect(
     (await screen.findAllByText('A woman in a green coat set down a brass token.')).length,
@@ -248,17 +271,19 @@ it('generates the demo recap locally without a network error', async () => {
 it('selects the crossing thread in the explorer from a recap suggestion', async () => {
   const user = userEvent.setup()
   render(App)
+    await openBundledDemo(user)
   await user.click(screen.getByRole('button', { name: 'Generate recap' }))
   expect(
     (await screen.findAllByText('A woman in a green coat set down a brass token.')).length,
   ).toBeGreaterThan(0)
   await user.click(screen.getByRole('button', { name: /What remains unresolved/ }))
-  expect(await screen.findByText('Thread: The crossing')).toBeTruthy()
+  expect(await screen.findByText('Story thread: The crossing')).toBeTruthy()
 })
 
 it('selects Mina in the explorer from the character suggestion', async () => {
   const user = userEvent.setup()
   render(App)
+    await openBundledDemo(user)
   await user.click(screen.getByRole('button', { name: 'Generate recap' }))
   expect(
     (await screen.findAllByText('A woman in a green coat set down a brass token.')).length,
@@ -330,6 +355,7 @@ it('refetches the stored recap on selector change in real-API mode, never fixtur
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -447,6 +473,7 @@ it('provisions a session-bound analysis for a remote work and uses it for atlas 
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -463,7 +490,9 @@ it('provisions a session-bound analysis for a remote work and uses it for atlas 
     // the storyline overview load and the stored recap read.
     expect(await screen.findByText('Provisioned recap statement.')).toBeTruthy()
     await vi.waitFor(() => expect(provisionBodies.length).toBeGreaterThan(0))
-    expect(provisionBodies.every((b) => JSON.stringify(b) === '{"start":true}')).toBe(true)
+    // Opening provisions start:false only (T9.4): never a surprise
+    // extraction dispatch from merely opening a book.
+    expect(provisionBodies.every((b) => JSON.stringify(b) === '{"start":false}')).toBe(true)
     expect(urls.some((u) => u.includes('/analyses'))).toBe(true)
     expect(urls.some((u) => u.includes('/atlas?analysis_id=ana-prov'))).toBe(true)
     expect(urls.some((u) => u.includes('/recap?analysis_id=ana-prov'))).toBe(true)
@@ -554,6 +583,7 @@ it('polls the storyline while extraction runs and stops at the committed stage',
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -671,6 +701,7 @@ it('keeps polling past the old 60s budget until a late commit lands', async () =
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -793,6 +824,7 @@ it('never carries the previous work analysis id into a switched work requests', 
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -848,6 +880,7 @@ it('shows no fixture recap, continuity or cast strings after a failed provision'
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -863,10 +896,10 @@ it('shows no fixture recap, continuity or cast strings after a failed provision'
     expect(await screen.findByText('Atlas preparation unavailable.')).toBeTruthy()
 
     // Generate is gated until provisioning succeeds (T9.3): the
-    // button is disabled with the unlock label, clicking it does
+    // button is disabled with the opening label, clicking it does
     // nothing, and no bell-book fixture surface (recap, continuity
     // claim, fixture cast/legend) may appear for this real book.
-    const gated = screen.getByRole('button', { name: 'Unlock the atlas first' }) as HTMLButtonElement
+    const gated = screen.getByRole('button', { name: 'Opening the atlas…' }) as HTMLButtonElement
     expect(gated.disabled).toBe(true)
     await user.click(gated)
     expect(screen.queryByText('Recap unavailable.')).toBeNull()
@@ -955,6 +988,7 @@ it('does not resurrect a broader recap from a generate that resolves after the s
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -994,7 +1028,7 @@ it('does not resurrect a broader recap from a generate that resolves after the s
   }
 })
 
-it('unlocks provisioning after a passcode_required refusal and retries with the header (T8.7 F1)', async () => {
+it('unlocks extraction start after a passcode_required refusal and retries with the header (T9.4)', async () => {
   window.history.replaceState({}, '', '/')
   const user = userEvent.setup()
   const workPayload = {
@@ -1018,24 +1052,29 @@ it('unlocks provisioning after a passcode_required refusal and retries with the 
     provenance: {},
   }
   const provisionPasscodes: (string | null)[] = []
+  const provisionStarts: boolean[] = []
+  let extractionStarted = false
   const originalFetch = globalThis.fetch
   const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
     const url = String(input)
     if (url.includes('/analyses')) {
       const header = new Headers(init?.headers).get('X-Passcode')
+      const parsed = JSON.parse(String(init?.body ?? '{}'))
       provisionPasscodes.push(header)
-      if (header !== 's3cret') {
+      provisionStarts.push(parsed.start === true)
+      if (parsed.start === true && header !== 's3cret') {
         return Response.json(
           { error: { code: 'passcode_required', message: 'a shared passcode is required' } },
           { status: 403 },
         )
       }
+      if (parsed.start === true) extractionStarted = true
       return Response.json({
         analysis_id: 'ana-unlock',
         work_id: 'w-unlock',
         session_id: 's-unlock',
         created: true,
-        extraction: 'committed',
+        extraction: parsed.start === true ? 'committed' : 'not_requested',
       })
     }
     if (url.includes('/atlas/relations')) return Response.json({ transitions: [], edges: [] })
@@ -1057,7 +1096,13 @@ it('unlocks provisioning after a passcode_required refusal and retries with the 
         },
         detail_beats: [],
         scenes: [],
-        stages: [{ stage: 'overview', status: 'committed', through_chapter: 0 }],
+        stages: [
+          {
+            stage: 'overview',
+            status: extractionStarted ? 'committed' : 'pending',
+            through_chapter: 0,
+          },
+        ],
       })
     }
     if (url.includes('/continuity')) return Response.json({ findings: [] })
@@ -1069,6 +1114,7 @@ it('unlocks provisioning after a passcode_required refusal and retries with the 
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -1081,26 +1127,33 @@ it('unlocks provisioning after a passcode_required refusal and retries with the 
     await user.type(screen.getByLabelText('Title'), 'Unlock tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
-    // First-visit refusal prompts instead of the permanent error.
-    const passInput = await screen.findByLabelText('Reader passcode')
-    expect(await screen.findByRole('button', { name: 'Unlock atlas' })).toBeTruthy()
+    // Browsing provision (start:false) lands with NO unlock prompt;
+    // the overview is pending until extraction is explicitly started.
+    expect(await screen.findByText(/Overview stage: pending/)).toBeTruthy()
+    expect(screen.queryByLabelText('Unlock passcode')).toBeNull()
     expect(screen.queryByText('Atlas preparation unavailable.')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Start atlas extraction' }))
+    // The gated start refusal prompts instead of dead-ending.
+    const passInput = await screen.findByLabelText('Unlock passcode')
+    expect(await screen.findByRole('button', { name: 'Unlock' })).toBeTruthy()
+    expect(screen.getByText(/Live questions on private books need the owner session/)).toBeTruthy()
     expect(passInput.getAttribute('type')).toBe('password')
     // A wrong passcode is refused again, with an honest hint.
     await user.type(passInput, 'wrong')
-    await user.click(screen.getByRole('button', { name: 'Unlock atlas' }))
+    await user.click(screen.getByRole('button', { name: 'Unlock' }))
     expect(await screen.findByText('Passcode not accepted — try again.')).toBeTruthy()
-    // The correct passcode retries provisioning with the header and
-    // the provisioned atlas loads. (Re-query: the retry re-rendered
-    // the prompt, so the first reference may be detached.)
-    const retryInput = await screen.findByLabelText('Reader passcode')
+    // The correct passcode retries the extraction start with the
+    // header. (Re-query: the retry re-rendered the prompt, so the
+    // first reference may be detached.)
+    const retryInput = await screen.findByLabelText('Unlock passcode')
     await user.clear(retryInput)
     await user.type(retryInput, 's3cret')
-    await user.click(screen.getByRole('button', { name: 'Unlock atlas' }))
+    await user.click(screen.getByRole('button', { name: 'Unlock' }))
     expect(await screen.findByText('Overview stage: committed')).toBeTruthy()
-    expect(provisionPasscodes).toEqual([null, 'wrong', 's3cret'])
+    expect(provisionStarts).toEqual([false, true, true, true])
+    expect(provisionPasscodes).toEqual([null, null, 'wrong', 's3cret'])
     expect(screen.queryByText('Atlas preparation unavailable.')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Unlock atlas' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Unlock' })).toBeNull()
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -1199,6 +1252,7 @@ it('feeds fetched relationship transitions into the remote explorer slider (T8.7
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -1324,6 +1378,7 @@ it('clears a recap-triggered unlock prompt in host analysis mode after unlock an
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -1340,18 +1395,16 @@ it('clears a recap-triggered unlock prompt in host analysis mode after unlock an
     // Generate without a passcode is refused by the gate.
     await user.click(await screen.findByRole('button', { name: 'Generate recap' }))
     expect(await screen.findByText('Recap unavailable.')).toBeTruthy()
-    const passInput = await screen.findByLabelText('Reader passcode')
-    expect(await screen.findByRole('button', { name: 'Unlock atlas' })).toBeTruthy()
-    // Unlock with the correct passcode: in host mode the provision
-    // effect early-returns, yet the prompt must clear (round-3 fix).
+    const passInput = await screen.findByLabelText('Unlock passcode')
+    expect(await screen.findByRole('button', { name: 'Unlock' })).toBeTruthy()
+    // Unlock with the correct passcode: the refused generate retries
+    // automatically with the passcode sent (in host mode the
+    // provision effect early-returns, so the retry must come from
+    // the unlock action itself — round-3 fix, now via unlockRetry).
     await user.type(passInput, 's3cret')
-    await user.click(screen.getByRole('button', { name: 'Unlock atlas' }))
-    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Unlock atlas' })).toBeNull())
-    // The panel Retry replays the generate with the passcode sent;
-    // the recap lands and the prompt stays gone.
-    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    await user.click(screen.getByRole('button', { name: 'Unlock' }))
     expect(await screen.findByText('Unlocked recap statement.')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Unlock atlas' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Unlock' })).toBeNull()
     expect(recapPasscodes).toEqual([null, 's3cret'])
   } finally {
     globalThis.fetch = originalFetch
@@ -1370,6 +1423,7 @@ it('hides sign-in when the session endpoint reports email disabled (T9.1)', asyn
   )
   try {
     render(App)
+    await openBundledDemo()
     await tick()
     expect(screen.queryByRole('button', { name: 'Sign in with email' })).toBeNull()
   } finally {
@@ -1408,6 +1462,7 @@ it('signs in by email code, shows the account chip, and signs out (T9.1)', async
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     await user.click(await screen.findByRole('button', { name: 'Sign in with email' }))
     await user.type(screen.getByLabelText('Email'), 'reader@example.com')
     await user.click(screen.getByRole('button', { name: 'Send code' }))
@@ -1493,6 +1548,7 @@ it('provisions a signed-in account reader without any passcode header (T9.1)', a
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -1514,8 +1570,8 @@ it('provisions a signed-in account reader without any passcode header (T9.1)', a
     // ever appeared.
     await vi.waitFor(() => expect(provisionPasscodes.length).toBeGreaterThan(0))
     expect(provisionPasscodes.every((p) => p === null)).toBe(true)
-    expect(screen.queryByRole('button', { name: 'Unlock atlas' })).toBeNull()
-    expect(screen.queryByLabelText('Reader passcode')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Unlock' })).toBeNull()
+    expect(screen.queryByLabelText('Unlock passcode')).toBeNull()
   } finally {
     globalThis.fetch = originalFetch
   }
@@ -1542,6 +1598,7 @@ it('keeps the account chip and shows an error when sign-out cannot reach the ser
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     expect(await screen.findByText('reader@example.com')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Sign out' }))
     // The chip stays (the server session is still live) and the
@@ -1557,7 +1614,7 @@ it('keeps the account chip and shows an error when sign-out cannot reach the ser
   }
 })
 
-it('opens a shelf edition, gates recap/Ask until provisioned, and wires chapter detail (T9.3)', async () => {
+it('opens a shelf edition from the landing with no unlock prompt, and wires chapter detail (T9.3/T9.4)', async () => {
   window.history.replaceState({}, '', '/')
   const user = userEvent.setup()
   const shelfId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
@@ -1576,6 +1633,7 @@ it('opens a shelf edition, gates recap/Ask until provisioned, and wires chapter 
   }
   const detailCalls: { passcode: string | null; key: string | null; body: unknown }[] = []
   const provisionPasscodes: (string | null)[] = []
+  const provisionStarts: boolean[] = []
   const originalFetch = globalThis.fetch
   const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
     const url = String(input)
@@ -1589,8 +1647,11 @@ it('opens a shelf edition, gates recap/Ask until provisioned, and wires chapter 
     }
     if (url.includes('/analyses')) {
       const header = new Headers(init?.headers).get('X-Passcode')
+      const parsed = JSON.parse(String(init?.body ?? '{}'))
       provisionPasscodes.push(header)
-      if (header !== 's3cret') {
+      provisionStarts.push(parsed.start === true)
+      // Browsing provision (start:false) is never gated; start:true is.
+      if (parsed.start === true && header !== 's3cret') {
         return Response.json(
           { error: { code: 'passcode_required', message: 'a shared passcode is required' } },
           { status: 403 },
@@ -1601,12 +1662,19 @@ it('opens a shelf edition, gates recap/Ask until provisioned, and wires chapter 
         work_id: shelfId,
         session_id: 's-shelf',
         created: true,
-        extraction: 'committed',
+        extraction: parsed.start === true ? 'committed' : 'not_requested',
       })
     }
     if (url.includes('/atlas/detail') && init?.method === 'POST') {
+      const header = new Headers(init?.headers).get('X-Passcode')
+      if (header !== 's3cret') {
+        return Response.json(
+          { error: { code: 'passcode_required', message: 'a shared passcode is required' } },
+          { status: 403 },
+        )
+      }
       detailCalls.push({
-        passcode: new Headers(init?.headers).get('X-Passcode'),
+        passcode: header,
         key: new Headers(init?.headers).get('Idempotency-Key'),
         body: JSON.parse(String(init?.body ?? '{}')),
       })
@@ -1659,45 +1727,48 @@ it('opens a shelf edition, gates recap/Ask until provisioned, and wires chapter 
         d.open = false
       }
     })
-    // Bundled landing is labelled as the hand-authored demo (M4).
-    expect(await screen.findByText(/Bundled demo text/)).toBeTruthy()
-    // The library shelf lists the server edition; opening it goes
-    // through the Book-ID flow.
-    const shelfButton = await screen.findByRole('button', { name: /Shelf Tale/ })
+    // Landing first: hero, the labelled bundled card and the shelf —
+    // no one-item work dropdown anywhere in the first-run path.
+    expect(
+      await screen.findByRole('heading', { name: 'Ask a whole novel anything.' }),
+    ).toBeTruthy()
+    expect(screen.getByText(/Bundled demo — hand-authored atlas/)).toBeTruthy()
+    expect(screen.queryByRole('combobox', { name: 'Select work' })).toBeNull()
+    const shelfButton = await screen.findByRole('button', { name: 'Open Shelf Tale' })
     await user.click(shelfButton)
     expect(await screen.findByText(/58,400 bytes ≈ 58,400 tokens \(1\.5% of 4M\)/)).toBeTruthy()
     // Fixture bleed is gone for the remote book: no demo chip, no
     // legacy Bell chart legend.
     await vi.waitFor(() => expect(screen.queryByText(/Bundled demo text/)).toBeNull())
     expect(screen.queryByRole('button', { name: 'The brass token' })).toBeNull()
-    // Pre-provision gates: recap generation and Ask sends are off
-    // (with the unlock label), Find-phrase stays enabled.
-    const passInput = await screen.findByLabelText('Reader passcode')
-    expect(await screen.findByText('or sign in with email above')).toBeTruthy()
-    const gatedGenerate = screen.getByRole('button', {
-      name: 'Unlock the atlas first',
-    }) as HTMLButtonElement
-    expect(gatedGenerate.disabled).toBe(true)
-    const askInput = screen.getByLabelText('Ask a question')
-    await user.type(askInput, 'Who is Shelf Mina?')
-    const sendAsk = screen.getByRole('button', { name: 'Send question' }) as HTMLButtonElement
-    expect(sendAsk.disabled).toBe(true)
-    await user.click(screen.getByRole('button', { name: 'Find phrase' }))
-    const sendFind = screen.getByRole('button', { name: 'Find passage' }) as HTMLButtonElement
-    expect(sendFind.disabled).toBe(false)
-    await user.click(screen.getByRole('button', { name: 'Ask' }))
-    // Unlock: provisioning retries with the passcode header.
-    await user.type(passInput, 's3cret')
-    await user.click(screen.getByRole('button', { name: 'Unlock atlas' }))
+    // Browsing provision (start:false) needs no unlock (T9.4): no
+    // prompt, the atlas renders, recap generation and Ask are live.
     expect(await screen.findByText(/Continuity stage: pending/)).toBeTruthy()
+    expect(screen.queryByLabelText('Unlock passcode')).toBeNull()
     expect(screen.getByText(/Continuity check hasn't run for this edition/)).toBeTruthy()
     expect(screen.getByText(/Scene extraction hasn't run for this edition yet/)).toBeTruthy()
     expect(screen.getByText("Relationship extraction hasn't run for this edition yet.")).toBeTruthy()
     expect(screen.queryByRole('slider', { name: 'Relationship time' })).toBeNull()
-    expect(provisionPasscodes).toEqual([null, 's3cret'])
-    // Chapter detail is wired: explicit click POSTs with the
-    // passcode, scope revision and a stable idempotency key.
+    expect(provisionStarts).toEqual([false])
+    expect(provisionPasscodes).toEqual([null])
+    const generate = screen.getByRole('button', { name: 'Generate recap' }) as HTMLButtonElement
+    expect(generate.disabled).toBe(false)
+    const askInput = screen.getByLabelText('Ask a question')
+    await user.type(askInput, 'Who is Shelf Mina?')
+    const sendAsk = screen.getByRole('button', { name: 'Send question' }) as HTMLButtonElement
+    expect(sendAsk.disabled).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'Find phrase' }))
+    const sendFind = screen.getByRole('button', { name: 'Find passage' }) as HTMLButtonElement
+    expect(sendFind.disabled).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+    // Chapter detail is a live action: the anonymous attempt is
+    // refused and the single unlock prompt appears; unlocking
+    // retries the detail POST with the passcode header.
     await user.click(await screen.findByRole('button', { name: 'Request chapter detail' }))
+    const passInput = await screen.findByLabelText('Unlock passcode')
+    expect(screen.getByText(/Live questions on private books need the owner session/)).toBeTruthy()
+    await user.type(passInput, 's3cret')
+    await user.click(screen.getByRole('button', { name: 'Unlock' }))
     await vi.waitFor(() => expect(detailCalls).toHaveLength(1))
     expect(detailCalls[0].passcode).toBe('s3cret')
     expect(detailCalls[0].key).toMatch(/^detail-/)
@@ -1797,6 +1868,7 @@ it('polls the detail job to committed and surfaces detail beats without remount 
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -1903,6 +1975,7 @@ it('discards detail polling after a work switch (T9.3 r2)', async () => {
   vi.stubGlobal('fetch', fetchMock)
   try {
     render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true
@@ -1920,8 +1993,11 @@ it('discards detail polling after a work switch (T9.3 r2)', async () => {
     expect(await screen.findByRole('button', { name: /Requesting detail/ })).toBeTruthy()
     await vi.waitFor(() => expect(jobGets).toBeGreaterThanOrEqual(1))
 
-    // Switch back to the bundled demo while the job is running.
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Select work' }), 'The Bell Book')
+    // Switch back to the bundled demo while the job is running:
+    // brand/Library returns to the landing (no work dropdown, T9.4),
+    // then the bundled card reopens the demo.
+    await user.click(screen.getByRole('button', { name: 'Sagabreaker home' }))
+    await user.click(await screen.findByRole('button', { name: /Open the bundled demo/ }))
     expect(await screen.findByText(/Bundled demo text/)).toBeTruthy()
     const settledJobs = jobGets
     // Past the next backoff tick: the stale poll must not fire again.
@@ -1989,6 +2065,7 @@ it('stops detail polling on unmount (T9.3 r3)', async () => {
   vi.stubGlobal('fetch', fetchMock)
   try {
     const view = render(App)
+    await openBundledDemo(user)
     document.querySelectorAll('dialog').forEach((d) => {
       d.showModal = () => {
         d.open = true

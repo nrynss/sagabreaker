@@ -15,6 +15,7 @@
     select,
     openSource,
     onRequestDetail,
+    onStartExtraction,
     relationsLoading = false,
     explorer,
     data,
@@ -32,6 +33,8 @@
     // Explicit chapter-detail promotion (App wires the real,
     // passcode-gated client; the fixture demo passes nothing).
     onRequestDetail?: (request: { chapter: number; scopeKey: string }) => void | Promise<void>
+    /** Explicit overview-extraction start (remote books only); absent on the fixture demo. */
+    onStartExtraction?: () => void | Promise<void>
     /** Host relations fetch in flight (remote scopes). */
     relationsLoading?: boolean
     partial: boolean
@@ -140,6 +143,7 @@
   {chapter}
   {partial}
   {onRequestDetail}
+  {onStartExtraction}
   {relationsLoading}
   onOpenSource={(target) => {
     if (target.chapter < 1) return

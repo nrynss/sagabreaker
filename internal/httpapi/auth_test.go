@@ -234,14 +234,11 @@ func TestEmailRoundTripMigrationAndIsolation(t *testing.T) {
 	anonOwner := anonOwnerOf(reqWithCookies(a))
 	provPath := fmt.Sprintf("/works/%s/sessions/%s/analyses", book.ID, book.Session)
 
-	// Anonymous provision needs the passcode (unchanged gate).
+	// Anonymous browsing provision (start:false) needs no passcode
+	// and no account (T9.4 gate split); only start:true is gated.
 	w = a.do("POST", provPath, `{"start":false}`, nil)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("anon provision without passcode: got %d %s", w.Code, w.Body.String())
-	}
-	w = a.do("POST", provPath, `{"start":false}`, map[string]string{"X-Passcode": "pw-test"})
 	if w.Code != http.StatusCreated {
-		t.Fatalf("anon provision with passcode: got %d %s", w.Code, w.Body.String())
+		t.Fatalf("anon browsing provision: got %d %s", w.Code, w.Body.String())
 	}
 	anonProvision := read[provisionResponse](t, w)
 

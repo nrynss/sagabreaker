@@ -33,6 +33,7 @@
     onSuggestion,
     onOpenSource,
     onRequestDetail,
+    onStartExtraction,
     onRetry,
     relationsLoading = false,
     status = 'ready',
@@ -54,6 +55,8 @@
     onSuggestion?: (suggestion: string) => void
     onOpenSource?: (target: StorylineSourceTarget) => void
     onRequestDetail?: (request: { chapter: number; scopeKey: string }) => void | Promise<void>
+    /** Explicit overview-extraction start for remote books (host-wired, gated); absent on the fixture demo. */
+    onStartExtraction?: () => void | Promise<void>
     onRetry?: () => void
     /** Host relations fetch in flight: show loading, not hasn't-run. */
     relationsLoading?: boolean
@@ -145,6 +148,17 @@
       missing: s.status !== 'committed',
     })),
   )
+  const overviewMissing = $derived(
+    !stageRows.some((r) => r.stage === 'overview' && r.status === 'committed'),
+  )
+  /** Plain-language chapter line for a beat: when it happens vs where it's told, stated once. */
+  function beatMeta(beat: { chapter: number; chronology_chapter?: number }): string {
+    if (beat.chronology_chapter && beat.chronology_chapter !== beat.chapter)
+      return `Happens in chapter ${beat.chronology_chapter} · Told in chapter ${beat.chapter}`
+    if (beat.chronology_chapter)
+      return `Happens and is told in chapter ${beat.chapter}`
+    return `Told in chapter ${beat.chapter}`
+  }
 
   // --- Scope handling ---------------------------------------------
   // Pre-render effect: clearing the shared store synchronously on
@@ -152,6 +166,8 @@
   let headingEl = $state<HTMLHeadingElement | null>(null)
   let detailBusy = $state(false)
   let detailError = $state('')
+  let extractionBusy = $state(false)
+  let extractionError = $state('')
   let scopePrimed = false
   let lastScopeSeen = ''
   $effect.pre(() => {
@@ -167,6 +183,8 @@
       explorer.setScope(sk)
       detailBusy = false
       detailError = ''
+      extractionBusy = false
+      extractionError = ''
     }
   })
 
@@ -308,6 +326,22 @@
     }
   }
 
+  async function startExtraction() {
+    if (extractionBusy || !onStartExtraction) return
+    extractionBusy = true
+    extractionError = ''
+    try {
+      await onStartExtraction()
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : 'Extraction could not be started.'
+      extractionError = /passcode/i.test(message)
+        ? 'Extraction was refused — sign in or enter the unlock passcode in the prompt above, then try again.'
+        : message
+    } finally {
+      extractionBusy = false
+    }
+  }
+
   function openSelectedPassage() {
     if (explorer.highlightedPassage) {
       handleOpen(explorer.highlightedPassage)
@@ -340,6 +374,21 @@
       {#if stageRows.some((r) => r.missing)}
         <p class="muted">Missing stages are shown as unavailable. Detail is requested only when you ask for it.</p>
       {/if}
+      {#if onStartExtraction && overviewMissing}
+        <button
+          type="button"
+          class="tool"
+          disabled={extractionBusy}
+          onclick={() => void startExtraction()}
+        >
+          {extractionBusy ? 'Starting extraction…' : 'Start atlas extraction'}
+        </button>
+        <p class="muted">
+          Extraction runs in the background on the operator&rsquo;s allowance. Questions work while
+          it runs, and browsing this atlas needs no sign-in.
+        </p>
+        {#if extractionError}<p role="alert">{extractionError}</p>{/if}
+      {/if}
     {/if}
   </section>
 {/snippet}
@@ -370,9 +419,10 @@
           {/if}
           {#if selectedCharacter}<p><strong>{selectedCharacter.name}</strong> selected</p>{/if}
           {#if selectedBeat}
-            <p>{selectedBeat.title} · Chapter {selectedBeat.chapter}</p>
+            <p><strong>What happened:</strong> {selectedBeat.title}</p>
+            <p class="muted">{beatMeta(selectedBeat)}</p>
           {/if}
-          {#if threadTitleShown}<p>Thread: {threadTitleShown}</p>{/if}
+          {#if threadTitleShown}<p>Story thread: {threadTitleShown}</p>{/if}
           {#if selectedBeat || explorer.highlightedPassage}
             <button type="button" class="tool" onclick={openSelectedPassage}>Open selected passage</button>
           {/if}

@@ -121,7 +121,7 @@ func newRecapAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admissi
 	if g == nil {
 		return a, http.HandlerFunc(a.create), nil
 	}
-	create, err := protectPaid(auth, passcode, g, gate.Rule{Name: "recap", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, http.HandlerFunc(a.create))
+	create, err := protectReplayOrPaid(auth, db, passcode, g, gate.Rule{Name: "recap", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, http.HandlerFunc(a.create), a.recapReplayable, http.HandlerFunc(a.replayCommittedRecap))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -201,6 +201,68 @@ func (a *RecapAPI) snapshot(w http.ResponseWriter, r *http.Request) {
 type recapCreateInput struct {
 	AnalysisID    string `json:"analysis_id"`
 	ScopeRevision int64  `json:"scope_revision"`
+}
+
+// committedRecapFor is the silent probe behind the zero-inference
+// replay gate (T9.4): it re-derives owner/scope from peeked cookies
+// (never minting, never writing) and reports the stored recap when
+// one is already committed and readable at this scope. The request
+// body is restored for whichever handler ultimately serves it. Any
+// mismatch — no committed recap, stale revision, foreign analysis,
+// unparseable body — is simply "not replayable" and the gated
+// create path answers with its usual errors.
+func (a *RecapAPI) committedRecapFor(r *http.Request) (reader.Recap, bool) {
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) != 1 || strings.TrimSpace(keys[0]) == "" || len(keys[0]) > 256 {
+		return reader.Recap{}, false
+	}
+	kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || kind != "application/json" || !validCharset(params) || r.Header.Get("Content-Encoding") != "" {
+		return reader.Recap{}, false
+	}
+	raw := readAndRestoreBody(r)
+	if len(raw) == 0 || len(raw) > 32<<10 {
+		return reader.Recap{}, false
+	}
+	var in recapCreateInput
+	if decode(raw, &in) != nil || in.ScopeRevision < 1 {
+		return reader.Recap{}, false
+	}
+	who := peekOwner(a.auth, r)
+	if who == "" {
+		return reader.Recap{}, false
+	}
+	scope, err := a.db.Scope(r.Context(), who, r.PathValue("session"))
+	if err != nil || scope.WorkID != r.PathValue("work") || scope.Revision != in.ScopeRevision {
+		return reader.Recap{}, false
+	}
+	snap, err := a.db.Snapshot(r.Context(), who, in.AnalysisID)
+	if err != nil || snap.WorkID != scope.WorkID {
+		return reader.Recap{}, false
+	}
+	recap, err := a.recap.Get(r.Context(), who, in.AnalysisID, scope.ID)
+	if err != nil {
+		return reader.Recap{}, false
+	}
+	return recap, true
+}
+
+func (a *RecapAPI) recapReplayable(r *http.Request) bool {
+	_, ok := a.committedRecapFor(r)
+	return ok
+}
+
+// replayCommittedRecap serves the committed recap (200, Δ0) through
+// the limiter-only branch. The probe already passed before the
+// gate dispatched here; a failure on re-check (an erasure racing
+// the probe) answers the same 503 unavailable shape create uses.
+func (a *RecapAPI) replayCommittedRecap(w http.ResponseWriter, r *http.Request) {
+	recap, ok := a.committedRecapFor(r)
+	if !ok {
+		_ = wire.WriteError(w, 503, "unavailable", "The recap could not be prepared from the visible text.", nil)
+		return
+	}
+	respond(w, http.StatusOK, recap)
 }
 
 // create generates (or replays) the recap at the session's current

@@ -36,7 +36,8 @@ it("shows the hasn't-run empty state from stage status", async () => {
   expect(
     await screen.findByText(/Scene extraction hasn't run for this edition yet/),
   ).toBeTruthy()
-  expect(screen.getByText(/Scene stage: pending/)).toBeTruthy()
+  // Plain copy only: no cryptic stage-status parenthetical repeats it.
+  expect(screen.queryByText(/Scene stage:/)).toBeNull()
   expect(screen.queryByText(/still building/)).toBeNull()
   expect(screen.queryByRole('listbox', { name: 'Characters' })).toBeNull()
 })
@@ -154,7 +155,7 @@ it('keeps beats keyboard-reachable after a character change filters them (M1)', 
   const beat = await screen.findByRole('option', { name: /A token changes hands/ })
   beat.focus()
   await user.keyboard('{Enter}')
-  expect(screen.getByText(/A token changes hands, chapter 1/)).toBeTruthy()
+  expect(screen.getByText(/A token changes hands\. Told in chapter 1/)).toBeTruthy()
 
   const rue = await screen.findByRole('option', { name: /Rue/ })
   rue.focus()
@@ -249,7 +250,7 @@ it("shows committed-empty copy, and hasn't-run copy without a stage entry", asyn
   unstaged.stages = []
   render(Storyline, { source: { load: vi.fn(async () => unstaged) } })
   expect(
-    await screen.findByText("Scene extraction hasn't run for this edition yet."),
+    await screen.findByText(/Scene extraction hasn't run for this edition yet/),
   ).toBeTruthy()
 })
 

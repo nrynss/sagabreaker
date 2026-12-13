@@ -1,12 +1,16 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
+	"unicode/utf8"
 
+	"github.com/nrynss/keel/gate"
 	"github.com/nrynss/keel/wire"
 	"github.com/nrynss/sagabreaker/internal/atlas"
 	"github.com/nrynss/sagabreaker/internal/store"
@@ -50,6 +54,75 @@ type provisionResponse struct {
 	SessionID  string `json:"session_id"`
 	Created    bool   `json:"created"`
 	Extraction string `json:"extraction"`
+}
+
+// protectProvision splits provisioning by intent (T9.4): a
+// start:false request only creates/returns the analysis row — zero
+// inference, browsing — so it is rate-limited but never needs a
+// passcode or an account. A start:true request can dispatch paid
+// extraction, so it goes through the work-aware paid gate (public
+// work or work owner by rate limit alone; everyone else needs the
+// configured passcode, else the gate's 403 passcode_required
+// envelope). Exactly one limiter runs per request: the branch is
+// chosen by peeking at the restored request body, and the strict
+// validation (media type, unknown fields, size) still happens
+// inside provisionAnalysis on whichever branch admitted it.
+func protectProvision(auth *AuthService, db *store.Store, passcode string, g *gate.Gate, rule gate.Rule, next http.Handler) (http.Handler, error) {
+	if g == nil {
+		return next, nil
+	}
+	paid, err := protectPaid(auth, db, passcode, g, rule, next)
+	if err != nil {
+		return nil, err
+	}
+	limited, err := limiterOnlyHandler(rule, next)
+	if err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if provisionWantsStart(r) {
+			paid.ServeHTTP(w, r)
+			return
+		}
+		limited.ServeHTTP(w, r)
+	}), nil
+}
+
+// readAndRestoreBody reads the request body (bounded like the
+// handlers' own 32 KiB limit, plus one byte so oversize is
+// detectable) and restores it for the real handler. It returns nil
+// for a bodyless request. Gate probes use it to inspect a request
+// without consuming it.
+func readAndRestoreBody(r *http.Request) []byte {
+	if r.Body == nil || r.Body == http.NoBody {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 32<<10+1))
+	_ = r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	r.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(raw)), nil
+	}
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+// provisionWantsStart reports whether the request body asks to start
+// extraction. Anything unparseable, empty or oversize counts as
+// not-a-start and the handler's strict validation answers for it on
+// the rate-limited branch.
+func provisionWantsStart(r *http.Request) bool {
+	raw := readAndRestoreBody(r)
+	if len(raw) == 0 || len(raw) > 32<<10 || !utf8.Valid(raw) {
+		return false
+	}
+	var in provisionInput
+	if json.Unmarshal(raw, &in) != nil {
+		return false
+	}
+	return in.Start
 }
 
 // provisionAnalysis handles POST /works/{work}/sessions/{session}/analyses.

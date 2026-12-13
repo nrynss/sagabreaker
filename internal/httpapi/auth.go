@@ -974,19 +974,82 @@ func (a *AuthService) session(w http.ResponseWriter, r *http.Request) {
 
 // --- gate bypass ---
 
-// protectPaid wraps a paid handler with the shared passcode gate,
-// letting a valid account session through in place of the passcode.
-// Keel's gate has no custom-checker hook (gate.New/ProtectFunc only
-// know the passcode and the limiters), so after validating the
-// account session server-side the wrapped request passes through the
-// SAME gate with the operator passcode injected on a cloned request:
-// passcode and rate limits are then enforced by the one gate
-// instance, sharing its per-client and global buckets exactly once
-// whether the caller arrived with the passcode or an account session.
-// An expired/unknown account session falls through to the ordinary
-// gate path; with no passcode configured the gate passes everyone
-// anyway and the injection is skipped.
-func protectPaid(auth *AuthService, passcode string, g *gate.Gate, rule gate.Rule, next http.Handler) (http.Handler, error) {
+// peekOwner resolves the caller's effective owner WITHOUT minting
+// an anonymous cookie: a valid account session wins (its account
+// id), else the saga_reader cookie digest when present, else "".
+// It mirrors accountOwner's precedence so gate decisions agree with
+// the owner every handler will derive.
+func peekOwner(auth *AuthService, r *http.Request) string {
+	if auth != nil {
+		if accountID, _, ok := auth.accountFromRequest(r); ok {
+			return accountID
+		}
+	}
+	return anonOwnerOf(r)
+}
+
+// workGateAuthorized reports whether the caller may reach a paid
+// handler by rate limit alone under the final T9.4 authorization
+// policy: the target work is public, or the caller is the work's
+// owner (anonymous saga_reader cookie or migrated account owner).
+// Everyone else — including a signed-in non-owner on a private
+// work — falls through to the passcode gate. Identity is peeked
+// read-only; an absent/foreign work is simply not authorized here
+// and the gated handler answers as before.
+func workGateAuthorized(auth *AuthService, db *store.Store, r *http.Request) bool {
+	if db == nil {
+		return false
+	}
+	workID := r.PathValue("work")
+	if workID == "" {
+		return false
+	}
+	vis, err := db.WorkVisibility(r.Context(), workID)
+	if err != nil {
+		return false
+	}
+	if vis.Public {
+		return true
+	}
+	who := peekOwner(auth, r)
+	return who != "" && who == vis.Owner
+}
+
+// limiterOnlyHandler wraps next with a passcode-free gate carrying
+// only the rule's rate limiter (a gate with no passcode configured
+// admits everyone to the limiter). Used for the authorized and
+// zero-inference branches, which are limited exactly once.
+//
+// TrustedProxies is explicitly empty to match the main gate's
+// construction in RegisterReaderWithAuthAndOperators: with a nil
+// list keel defaults to trusting loopback/RFC1918 peers and
+// believing their X-Forwarded-For, which would let a caller behind
+// a trusted peer rotate XFF to mint fresh per-client buckets and
+// evade the burst limit on these branches while the gated branch
+// correctly keyed on the peer address (T9.4 fix round 2). Bucket
+// separation is by rule name within each gate instance, and every
+// request passes exactly one branch, so per-branch gate instances
+// preserve exactly-once limiting per request.
+func limiterOnlyHandler(rule gate.Rule, next http.Handler) (http.Handler, error) {
+	limiterOnly, err := gate.New(gate.Config{TrustedProxies: []netip.Prefix{}})
+	if err != nil {
+		return nil, err
+	}
+	return limiterOnly.Protect(rule, next)
+}
+
+// protectPaid wraps a paid handler under the final authorization
+// policy (T9.4): requests authorized by work visibility (public
+// work, or the caller is the work's owner) pass through a
+// limiter-only gate; all others pass the shared passcode gate,
+// which accepts the configured X-Passcode header/cookie as the
+// operator break-glass and otherwise refuses with the unchanged
+// 403 passcode_required envelope. Both branches are rate-limited
+// exactly once. A signed-in account no longer injects the operator
+// passcode: the cases it used to cover are exactly the public and
+// owner branches above (a signed-in non-owner on a private work
+// could never resolve that work's session scope anyway).
+func protectPaid(auth *AuthService, db *store.Store, passcode string, g *gate.Gate, rule gate.Rule, next http.Handler) (http.Handler, error) {
 	if g == nil {
 		return next, nil
 	}
@@ -994,16 +1057,42 @@ func protectPaid(auth *AuthService, passcode string, g *gate.Gate, rule gate.Rul
 	if err != nil {
 		return nil, err
 	}
+	limited, err := limiterOnlyHandler(rule, next)
+	if err != nil {
+		return nil, err
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if passcode != "" {
-			if _, _, ok := auth.accountFromRequest(r); ok {
-				clone := r.Clone(r.Context())
-				clone.Header = r.Header.Clone()
-				clone.Header.Set("X-Passcode", passcode)
-				gated.ServeHTTP(w, clone)
-				return
-			}
+		if workGateAuthorized(auth, db, r) {
+			limited.ServeHTTP(w, r)
+			return
 		}
 		gated.ServeHTTP(w, r)
+	}), nil
+}
+
+// protectReplayOrPaid serves a zero-inference committed replay
+// (recap Get / committed detail job) through the limiter-only gate
+// when replayable reports the exact request already committed, and
+// otherwise delegates to the work-aware paid handler. The replayable
+// probe must be side-effect-free on the response (it may register a
+// committed detail job in memory); replayServe re-checks and writes.
+func protectReplayOrPaid(auth *AuthService, db *store.Store, passcode string, g *gate.Gate, rule gate.Rule, next http.Handler, replayable func(*http.Request) bool, replayServe http.Handler) (http.Handler, error) {
+	if g == nil {
+		return next, nil
+	}
+	paid, err := protectPaid(auth, db, passcode, g, rule, next)
+	if err != nil {
+		return nil, err
+	}
+	limited, err := limiterOnlyHandler(rule, replayServe)
+	if err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if replayable(r) {
+			limited.ServeHTTP(w, r)
+			return
+		}
+		paid.ServeHTTP(w, r)
 	}), nil
 }

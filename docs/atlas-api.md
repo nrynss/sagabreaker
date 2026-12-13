@@ -120,13 +120,17 @@ reports:
   and reads stay partial (`start: false` receipts remain available
   after close);
 - `not_requested` — start was absent/false (the API default; the web
-  client sends `true` when a remote work is opened).
+  client sends `false` when a remote work is opened and starts
+  extraction only from an explicit user action, T9.4).
 
 The POST is gate-limited like detail creation (per-client burst 8
 per 5s, global burst 24 per second): a `start:true` spam loop against
 a failed stage answers `429 rate_limited` instead of repaying a
 provider attempt per POST, while the burst still admits the
-concurrent legit starts that coalesce onto one dispatch.
+concurrent legit starts that coalesce onto one dispatch. Gating
+splits by intent (T9.4, see the paid-route gate table below):
+`start:false` is rate-limited only and never needs a passcode or an
+account; `start:true` follows the public/owner rule.
 
 The in-flight handle is process-local, like detail jobs: the stage
 row and any committed projection are durable, a restart simply loses
@@ -135,9 +139,11 @@ cache / validated-row replay make that free when the work landed).
 Provisioned analyses read exactly like any other: reads derive
 `through` from the session, so an analysis created whole-work still
 reads only up to a narrowed limit (limit-keyed casts). The web flow
-is: open work (session) → provision (`start:true`) → use the returned
-`analysis_id` for the storyline source, recap and continuity clients;
-a host-supplied `?analysis_id=` keeps taking precedence in the web
+is: open work (session) → provision (`start:false`, browse the stored
+atlas immediately) → use the returned `analysis_id` for the storyline
+source, recap and continuity clients; extraction starts only from the
+explicit "Start atlas extraction" action (`start:true`). A
+host-supplied `?analysis_id=` keeps taking precedence in the web
 client when present.
 
 ## Routes
@@ -417,13 +423,38 @@ POST /auth/logout                             → 200 { "ok": true }
   therefore sees the same private library from any browser signed
   in with the same address, and erasure runs under the account
   owner through the same paths.
-- **Paid-route gate:** a valid account session satisfies the gate on
-  provisioning, question creation, recap generation and detail
-  promotion in place of the shared passcode (validated server-side,
-  then serviced through the same gate instance, so its per-client
-  and global rate limits apply exactly once). Anonymous callers
-  still send `X-Passcode` (or the `passcode` cookie) as before;
-  clients send the header only when a passcode is set.
+- **Paid-route gate (final policy, T9.4):** zero-inference paths are
+  never passcode-gated — browsing provisioning (`start:false`),
+  committed recap/detail replays and every GET are rate-limited
+  only. Actions that may dispatch NEW inference (provision
+  `start:true`, question create, recap generate, detail dispatch)
+  are allowed by rate limit alone when **(a)** the target work is
+  public, **(b)** the caller holds a valid account session for
+  their own (migrated) library, or **(c)** the caller is the work's
+  owner via the anonymous `saga_reader` cookie. Everyone else —
+  including a signed-in non-owner on a private work — needs the
+  shared passcode (`X-Passcode` header or `passcode` cookie; the
+  operator break-glass), else `403 passcode_required`. The limiter
+  applies in every branch exactly once.
+
+  | Route | Anonymous, no passcode/account |
+  |---|---|
+  | `POST …/analyses` `start:false` | allowed (limiter only) |
+  | `POST …/analyses` `start:true` | allowed iff public or owner; else 403 |
+  | `POST /works/{work}/questions` | allowed iff public or owner; else 403 |
+  | `POST …/recap` (committed recap exists) | allowed — 200 replay, Δ0 |
+  | `POST …/recap` (dispatch needed) | allowed iff public or owner; else 403 |
+  | `POST …/atlas/detail` (selection committed) | allowed — 202 replay, Δ0 |
+  | `POST …/atlas/detail` (new dispatch) | allowed iff public or owner; else 403 |
+  | all atlas/recap/continuity GETs | allowed (stored projections) |
+
+  Committed-replay ordering mirrors provision's
+  committed-before-disabled rule: the replay check runs before the
+  gate (owner/scope peeked read-only, never minting a cookie), and
+  only a would-dispatch request reaches the passcode gate. Web
+  clients send `X-Passcode` only when a passcode is set; the reader
+  shows its single unlock prompt only for a refused live action on
+  a non-owner private work.
 
 ## Operator publish (T9.2)
 

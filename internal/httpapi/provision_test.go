@@ -750,3 +750,510 @@ func TestProvisionExtractionDisabled(t *testing.T) {
 		t.Fatalf("repeat provision = %+v", again)
 	}
 }
+
+// TestProvisionGateSplitsStartFromBrowsing (T9.4): on a
+// passcode-configured deployment, start:false provisioning is open
+// to anonymous browsing (rate-limited only), while start:true — the
+// branch that can dispatch paid extraction — requires the passcode
+// or a signed-in account. The limiter still applies on both branches.
+func TestProvisionGateSplitsStartFromBrowsing(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	ft := &atlasFakeTransport{}
+	rates, err := store.NewFreeRates(savant.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission, err := analysis.NewAdmission(db, analysis.AdmissionConfig{
+		Provider: savant.Config{APIKey: "fixture", Transport: ft},
+		Rates:    rates, Slots: 2, PerMinute: 60000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fr := &fakeResend{}
+	srv := httptest.NewServer(http.HandlerFunc(fr.handler))
+	t.Cleanup(srv.Close)
+	mux := http.NewServeMux()
+	api, err := RegisterReaderWithAuth(mux, db, admission, "gate-pass", &EmailConfig{
+		APIKey: "re_test_secret", From: "Sagabreaker <sign-in@send.nryn.dev>", APIBase: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(api.Close)
+
+	w := send(t, mux, nil, "POST", "/works", "text/plain", atlasSource, 201)
+	book := read[index](t, w)
+	cookie := w.Result().Cookies()[0]
+	path := "/works/" + book.ID + "/sessions/" + book.Session + "/analyses"
+
+	post := func(remote, body string, headers map[string]string, cookies ...*http.Cookie) (int, []byte) {
+		t.Helper()
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req.RemoteAddr = remote
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.Bytes()
+	}
+
+	// Anonymous browsing: no passcode, no account — 201 then 200.
+	code, body := post("203.0.113.1:1234", `{"start":false}`, nil, cookie)
+	if code != http.StatusCreated {
+		t.Fatalf("anon start:false: got %d %s", code, body)
+	}
+	var browsing provisionResponse
+	if err := json.Unmarshal(body, &browsing); err != nil || browsing.Extraction != "not_requested" {
+		t.Fatalf("anon start:false receipt = %+v (%v)", browsing, err)
+	}
+	code, body = post("203.0.113.1:1234", `{}`, nil, cookie)
+	if code != http.StatusOK {
+		t.Fatalf("anon empty-body provision: got %d %s", code, body)
+	}
+
+	// Final authorization policy (T9.4): a PUBLIC work needs no
+	// passcode and no account even for start:true. A public edition
+	// opens a brand-new anonymous session per reader.
+	pub, err := db.CreatePublicEdition(ctx, "publisher", "Public tale", []byte(atlasSource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.IndexWork(ctx, "publisher", pub.ID); err != nil {
+		t.Fatal(err)
+	}
+	w2 := send(t, mux, nil, "POST", "/works/"+pub.ID+"/open", "", "", 200)
+	freshBook := read[index](t, w2)
+	freshCookie := w2.Result().Cookies()[0]
+	freshPath := "/works/" + pub.ID + "/sessions/" + freshBook.Session + "/analyses"
+	req := httptest.NewRequest("POST", freshPath, strings.NewReader(`{"start":true}`))
+	req.RemoteAddr = "203.0.113.2:1234"
+	req.AddCookie(freshCookie)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("anon public start:true: got %d %s, want 201 (public works are ungated)", rec.Code, rec.Body.String())
+	}
+	var started provisionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil ||
+		(started.Extraction != "started" && started.Extraction != "committed") {
+		t.Fatalf("anon public start receipt = %+v (%v)", started, err)
+	}
+
+	// A PRIVATE work by a non-owner anonymous reader still needs
+	// the passcode: 403 passcode_required in the gate's envelope.
+	// (freshCookie belongs to a different anonymous owner than the
+	// uploaded book's.)
+	req = httptest.NewRequest("POST", path, strings.NewReader(`{"start":true}`))
+	req.RemoteAddr = "203.0.113.2:1234"
+	req.AddCookie(freshCookie)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-owner private start:true: got %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	var refusal struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &refusal); err != nil || refusal.Error.Code != "passcode_required" {
+		t.Fatalf("non-owner private refusal = %s, want passcode_required envelope", rec.Body.String())
+	}
+
+	// The work's own anonymous owner needs no passcode either.
+	code, body = post("203.0.113.3:1234", `{"start":true}`, nil, cookie)
+	if code == http.StatusForbidden {
+		t.Fatalf("owner private start:true refused: %s", body)
+	}
+	if code != http.StatusOK && code != http.StatusCreated {
+		t.Fatalf("owner private start:true: got %d %s", code, body)
+	}
+
+	// The passcode remains the break-glass: a non-owner presenting
+	// it passes the gate (the handler then scope-checks as usual,
+	// so the foreign session does not resolve here).
+	req = httptest.NewRequest("POST", path, strings.NewReader(`{"start":true}`))
+	req.RemoteAddr = "203.0.113.2:1234"
+	req.AddCookie(freshCookie)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Passcode", "gate-pass")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code == http.StatusForbidden {
+		t.Fatalf("passcode start:true refused at the gate: %s", rec.Body.String())
+	}
+
+	// A signed-in account passes without any passcode header.
+	af := &authFixture{db: db, mux: mux, resend: fr}
+	browser := af.newBrowser()
+	browser.signIn(t, "gate-split@example.com")
+	w3 := browser.do("POST", "/works", atlasSource, map[string]string{"Content-Type": "text/plain"})
+	if w3.Code != http.StatusCreated {
+		t.Fatalf("signed-in upload: got %d %s", w3.Code, w3.Body.String())
+	}
+	signedBook := read[index](t, w3)
+	w4 := browser.do("POST", "/works/"+signedBook.ID+"/sessions/"+signedBook.Session+"/analyses", `{"start":true}`, nil)
+	if w4.Code == http.StatusForbidden {
+		t.Fatalf("signed-in start:true without passcode refused: %s", w4.Body.String())
+	}
+	if w4.Code != http.StatusCreated && w4.Code != http.StatusOK {
+		t.Fatalf("signed-in start:true: got %d %s", w4.Code, w4.Body.String())
+	}
+	// A signed-in NON-owner on someone else's private work still
+	// needs the passcode (an account alone does not authorize it).
+	w5 := browser.do("POST", path, `{"start":true}`, nil)
+	if w5.Code != http.StatusForbidden {
+		t.Fatalf("signed-in non-owner private start:true: got %d %s, want 403", w5.Code, w5.Body.String())
+	}
+
+	// The limiter applies on the browsing branch too: spam from one
+	// client is 429'd (never 403) after the burst.
+	limited := 0
+	for range 12 {
+		c, _ := post("203.0.113.9:1234", `{"start":false}`, nil, cookie)
+		if c == http.StatusForbidden {
+			t.Fatalf("browsing spam was passcode-refused; browsing must be rate-limited only")
+		}
+		if c == http.StatusTooManyRequests {
+			limited++
+		}
+	}
+	if limited == 0 {
+		t.Fatal("browsing spam was never rate-limited")
+	}
+	// And on the start branch with the passcode.
+	limited = 0
+	for range 12 {
+		c, _ := post("203.0.113.10:1234", `{"start":true}`, map[string]string{"X-Passcode": "gate-pass"}, cookie)
+		if c == http.StatusTooManyRequests {
+			limited++
+		} else if c == http.StatusForbidden {
+			t.Fatalf("passcode start spam was refused")
+		}
+	}
+	if limited == 0 {
+		t.Fatal("passcode start spam was never rate-limited")
+	}
+
+	// Limiter-only branches key clients exactly like the main gate
+	// (no trusted proxies): rotating X-Forwarded-For from a private
+	// peer must NOT mint fresh buckets on the browsing branch —
+	// the spam still 429s at the burst (T9.4 fix round 2).
+	limited = 0
+	for i := range 12 {
+		c, _ := post("10.77.0.9:1234", `{"start":false}`,
+			map[string]string{"X-Forwarded-For": fmt.Sprintf("203.0.113.%d", 60+i)}, cookie)
+		if c == http.StatusForbidden {
+			t.Fatalf("xff-rotated browsing spam was passcode-refused")
+		}
+		if c == http.StatusTooManyRequests {
+			limited++
+		}
+	}
+	if limited == 0 {
+		t.Fatal("xff-rotated browsing spam was never rate-limited: limiter-only gate trusted forwarded headers")
+	}
+}
+
+// TestGatePolicyMatrixPaidPosts (T9.4 final authorization policy):
+// on a passcode-configured deployment, every paid POST (question
+// create, recap generate, detail dispatch) is allowed by rate
+// limit alone when the work is public or the caller owns it
+// (anonymous cookie or account), refused 403 passcode_required
+// for a private non-owner (anonymous or signed-in), and committed
+// recap/detail replays cost Δ0 provider calls. The limiter still
+// applies on the ungated public branch.
+func TestGatePolicyMatrixPaidPosts(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	ft := &atlasFakeTransport{
+		streamAnswer: "Mina opened the ferry office.",
+		streamQuote:  "Mina opened the ferry office for the first time in eleven years.",
+	}
+	ft.handler = func(body []byte) string {
+		if bytes.Contains(body, []byte("Previously-on recap request")) {
+			return restrictedRecapJSON
+		}
+		return atlasFixtureHandler(body)
+	}
+	rates, err := store.NewFreeRates(savant.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission, err := analysis.NewAdmission(db, analysis.AdmissionConfig{
+		Provider: savant.Config{APIKey: "fixture", Transport: ft},
+		Rates:    rates, Slots: 2, PerMinute: 60000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fr := &fakeResend{}
+	srv := httptest.NewServer(http.HandlerFunc(fr.handler))
+	t.Cleanup(srv.Close)
+	mux := http.NewServeMux()
+	api, err := RegisterReaderWithAuth(mux, db, admission, "gate-pass", &EmailConfig{
+		APIKey: "re_test_secret", From: "Sagabreaker <sign-in@send.nryn.dev>", APIBase: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(api.Close)
+
+	req := func(remote string, cookie *http.Cookie, method, path, body string, headers map[string]string) (int, []byte) {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.RemoteAddr = remote
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, r)
+		return rec.Code, rec.Body.Bytes()
+	}
+	const (
+		pubRemote  = "203.0.113.20:1234"
+		privRemote = "203.0.113.21:1234"
+	)
+
+	w := send(t, mux, nil, "POST", "/works", "text/plain", atlasSource, 201)
+	privBook := read[index](t, w)
+	cookieP := w.Result().Cookies()[0]
+	pub, err := db.CreatePublicEdition(ctx, "publisher", "Public tale", []byte(atlasSource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.IndexWork(ctx, "publisher", pub.ID); err != nil {
+		t.Fatal(err)
+	}
+	w2 := send(t, mux, nil, "POST", "/works/"+pub.ID+"/open", "", "", 200)
+	pubBook := read[index](t, w2)
+	cookiePub := w2.Result().Cookies()[0]
+
+	provision := func(remote string, cookie *http.Cookie, workID, sessionID string) string {
+		t.Helper()
+		path := "/works/" + workID + "/sessions/" + sessionID + "/analyses"
+		code, body := req(remote, cookie, "POST", path, `{"start":false}`, nil)
+		if code != http.StatusCreated && code != http.StatusOK {
+			t.Fatalf("provision start:false %s: got %d %s", workID, code, body)
+		}
+		var out provisionResponse
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatal(err)
+		}
+		code, body = req(remote, cookie, "POST", path, `{"start":true}`, nil)
+		if code == http.StatusForbidden {
+			t.Fatalf("provision start:true %s refused for its authorized reader: %s", workID, body)
+		}
+		if code != http.StatusOK && code != http.StatusCreated {
+			t.Fatalf("provision start:true %s: got %d %s", workID, code, body)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			_, gb := req(remote, cookie, "GET", "/works/"+workID+"/sessions/"+sessionID+"/atlas?analysis_id="+out.AnalysisID, "", nil)
+			var ov atlasOverview
+			if err := json.Unmarshal(gb, &ov); err == nil && ov.Overview != nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("overview never committed for %s", workID)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return out.AnalysisID
+	}
+	analysisP := provision(privRemote, cookieP, privBook.ID, privBook.Session)
+	analysisPub := provision(pubRemote, cookiePub, pubBook.ID, pubBook.Session)
+
+	waitCountAbove := func(baseline int, what string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for ft.count() <= baseline {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s never dispatched a provider call", what)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	refusalCode := func(body []byte) string {
+		var refusal struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(body, &refusal)
+		return refusal.Error.Code
+	}
+
+	questionBody := func(session string, rev int64) string {
+		return fmt.Sprintf(`{"session_id":%q,"scope_revision":%d,"chapter":1,"question":"Where is Mina?"}`, session, rev)
+	}
+	baseline := ft.count()
+	code, body := req(pubRemote, cookiePub, "POST", "/works/"+pubBook.ID+"/questions",
+		questionBody(pubBook.Session, pubBook.Revision), map[string]string{"Idempotency-Key": "q-pub"})
+	if code != http.StatusAccepted {
+		t.Fatalf("public anon question: got %d %s, want 202", code, body)
+	}
+	waitCountAbove(baseline, "public question")
+
+	baseline = ft.count()
+	code, body = req(privRemote, cookieP, "POST", "/works/"+privBook.ID+"/questions",
+		questionBody(privBook.Session, privBook.Revision), map[string]string{"Idempotency-Key": "q-priv-owner"})
+	if code != http.StatusAccepted {
+		t.Fatalf("private owner question: got %d %s, want 202", code, body)
+	}
+	waitCountAbove(baseline, "private owner question")
+
+	code, body = req(pubRemote, cookiePub, "POST", "/works/"+privBook.ID+"/questions",
+		questionBody(privBook.Session, privBook.Revision), map[string]string{"Idempotency-Key": "q-priv-other"})
+	if code != http.StatusForbidden || refusalCode(body) != "passcode_required" {
+		t.Fatalf("private non-owner question: got %d %s, want 403 passcode_required", code, body)
+	}
+
+	af := &authFixture{db: db, mux: mux, resend: fr}
+	browser := af.newBrowser()
+	browser.signIn(t, "matrix@example.com")
+	wq := browser.do("POST", "/works/"+privBook.ID+"/questions",
+		questionBody(privBook.Session, privBook.Revision), map[string]string{"Idempotency-Key": "q-priv-signed"})
+	if wq.Code != http.StatusForbidden {
+		t.Fatalf("signed-in non-owner private question: got %d %s, want 403", wq.Code, wq.Body.String())
+	}
+
+	recapPath := func(workID, sessionID string) string {
+		return "/works/" + workID + "/sessions/" + sessionID + "/recap"
+	}
+	recapBody := func(analysisID string, rev int64) string {
+		return fmt.Sprintf(`{"analysis_id":%q,"scope_revision":%d}`, analysisID, rev)
+	}
+	baseline = ft.count()
+	code, body = req(pubRemote, cookiePub, "POST", recapPath(pubBook.ID, pubBook.Session),
+		recapBody(analysisPub, pubBook.Revision), map[string]string{"Idempotency-Key": "r-pub-1"})
+	if code != http.StatusOK {
+		t.Fatalf("public recap generate: got %d %s, want 200", code, body)
+	}
+	if ft.count() <= baseline {
+		t.Fatal("public recap generate dispatched no provider call")
+	}
+	baseline = ft.count()
+	code, body = req(pubRemote, cookiePub, "POST", recapPath(pubBook.ID, pubBook.Session),
+		recapBody(analysisPub, pubBook.Revision), map[string]string{"Idempotency-Key": "r-pub-2"})
+	if code != http.StatusOK {
+		t.Fatalf("public recap replay: got %d %s, want 200", code, body)
+	}
+	if n := ft.count(); n != baseline {
+		t.Fatalf("committed recap replay dispatched provider calls: %d -> %d", baseline, n)
+	}
+
+	baseline = ft.count()
+	code, body = req(privRemote, cookieP, "POST", recapPath(privBook.ID, privBook.Session),
+		recapBody(analysisP, privBook.Revision), map[string]string{"Idempotency-Key": "r-priv-1"})
+	if code != http.StatusOK {
+		t.Fatalf("private owner recap generate: got %d %s, want 200", code, body)
+	}
+	if ft.count() <= baseline {
+		t.Fatal("private owner recap generate dispatched no provider call")
+	}
+	code, body = req(pubRemote, cookiePub, "POST", recapPath(privBook.ID, privBook.Session),
+		recapBody(analysisP, privBook.Revision), map[string]string{"Idempotency-Key": "r-priv-other"})
+	if code != http.StatusForbidden || refusalCode(body) != "passcode_required" {
+		t.Fatalf("private non-owner recap: got %d %s, want 403 passcode_required", code, body)
+	}
+
+	detailPath := func(workID, sessionID string) string {
+		return "/works/" + workID + "/sessions/" + sessionID + "/atlas/detail"
+	}
+	detailBody := func(analysisID string, rev int64, chapter int) string {
+		return fmt.Sprintf(`{"analysis_id":%q,"chapter":%d,"scope_revision":%d}`, analysisID, chapter, rev)
+	}
+	// Detail commit+replay: whole-work chapter 2, the shape the
+	// detail fixtures commit under (cf. atlas detail tests).
+	baseline = ft.count()
+	code, body = req(pubRemote, cookiePub, "POST", detailPath(pubBook.ID, pubBook.Session),
+		detailBody(analysisPub, pubBook.Revision, 2), map[string]string{"Idempotency-Key": "d-pub-1"})
+	if code != http.StatusAccepted {
+		t.Fatalf("public detail: got %d %s, want 202", code, body)
+	}
+	var jobPub analysis.DetailJob
+	if err := json.Unmarshal(body, &jobPub); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, gb := req(pubRemote, cookiePub, "GET", detailPath(pubBook.ID, pubBook.Session)+"/"+jobPub.ID, "", nil)
+		var snap analysis.DetailJob
+		if err := json.Unmarshal(gb, &snap); err == nil && snap.Status == analysis.DetailCommitted {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("public detail job never committed: %s", gb)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	waitCountAbove(baseline, "public detail")
+	baseline = ft.count()
+	code, body = req(pubRemote, cookiePub, "POST", detailPath(pubBook.ID, pubBook.Session),
+		detailBody(analysisPub, pubBook.Revision, 2), map[string]string{"Idempotency-Key": "d-pub-2"})
+	if code != http.StatusAccepted {
+		t.Fatalf("public detail replay: got %d %s, want 202", code, body)
+	}
+	var replayJob analysis.DetailJob
+	if err := json.Unmarshal(body, &replayJob); err != nil {
+		t.Fatal(err)
+	}
+	if replayJob.ID != jobPub.ID {
+		t.Fatalf("committed detail replay returned job %s, want %s", replayJob.ID, jobPub.ID)
+	}
+	if n := ft.count(); n != baseline {
+		t.Fatalf("committed detail replay dispatched provider calls: %d -> %d", baseline, n)
+	}
+
+	code, body = req(pubRemote, cookiePub, "POST", detailPath(privBook.ID, privBook.Session),
+		detailBody(analysisP, privBook.Revision, 1), map[string]string{"Idempotency-Key": "d-priv-other"})
+	if code != http.StatusForbidden || refusalCode(body) != "passcode_required" {
+		t.Fatalf("private non-owner detail: got %d %s, want 403 passcode_required", code, body)
+	}
+	code, body = req(privRemote, cookieP, "POST", detailPath(privBook.ID, privBook.Session),
+		detailBody(analysisP, privBook.Revision, 1), map[string]string{"Idempotency-Key": "d-priv-owner"})
+	if code != http.StatusAccepted {
+		t.Fatalf("private owner detail: got %d %s, want 202", code, body)
+	}
+
+	limited := 0
+	for range 12 {
+		c, _ := req("203.0.113.30:1234", cookiePub, "POST", "/works/"+pubBook.ID+"/questions",
+			questionBody(pubBook.Session, pubBook.Revision), map[string]string{"Idempotency-Key": "q-spam"})
+		if c == http.StatusForbidden {
+			t.Fatal("public question spam was passcode-refused; public branch must be rate-limited only")
+		}
+		if c == http.StatusTooManyRequests {
+			limited++
+		}
+	}
+	if limited == 0 {
+		t.Fatal("public question spam was never rate-limited")
+	}
+}
