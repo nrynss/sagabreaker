@@ -4,6 +4,12 @@
 
 Built for the SubQ Savant competition context described in the [implementation plan](docs/implementation.md). This README is the public entry point; the [competition package](docs/submission.md) (draft X post, entry-form fields and owner checklist) and the [reader demonstration script](docs/demo.md) are prepared separately. Posting and submission remain owner actions — nothing in this repository has been posted or submitted by the documentation.
 
+## Live production reader
+
+The deployed reader is live at **https://sagabreaker.nryn.dev** (production, status: live since T8.8). Release identity: container image `sha256:7d7e6a7fa494733bab41068bcde00aedb100fafdfeb9ef15a988135964bf4bfa` (the T8.9 alias-drop + recap-filter + per-character fixes, built from the `codex/t8-9-demo-finalize` working tree on base `2749bb27bc5f1b78583a2612d3ff911e9efc34c2`, the `main` merge of PR #76; rollback images retained on the host). Verify with `curl https://sagabreaker.nryn.dev/healthz` → `{"provider":"configured","status":"ok"}`.
+
+Honest access note: the site loads and the source text of a public edition can be opened by Book ID, but the passcode-gated actions (atlas unlock/provisioning for a remote book, questions, recap generation) require the reader passcode held by the operator — a first visit shows the unlock prompt rather than loading a remote atlas. The bundled fixture books on the landing page need no passcode. A recorded production demo video is **recorded and stored, not yet published** (final take completed 2026-12-13 — see [demo](docs/demo.md)); the owner publishes it and fills the video URL in [submission](docs/submission.md).
+
 [Task Board](https://github.com/users/nrynss/projects/3/views/1) · [Issues Table](https://github.com/users/nrynss/projects/3/views/2) · [Implementation plan](docs/implementation.md) · [Task index](docs/tasks.md)
 
 ## Try the fixture demo (no key, no network)
@@ -71,7 +77,7 @@ The service is one Go binary with the Vite/Svelte UI embedded (`internal/app/sta
 - **Provider prefix cache (separate).** Keeping the scoped source prefix byte-identical is what allows provider-side prefix reuse; it is not the same mechanism as the Keel cache, and a zero cached-token count is a valid observation because the provider does not promise a hit ([provider](docs/provider.md)).
 - **Charges.** Admission reserves a conservative upper bound before dispatch and settles input / cached-input / output from actual usage (reasoning counted within output); unpriced calls are blocked and missing usage means unknown cost, never silently replayed. Browsing stored results incurs no inference ([implementation plan](docs/implementation.md), [provider](docs/provider.md), [operations](docs/operations.md)). Live operation requires explicit gates (`SAGABREAKER_LIVE_QUESTIONS`, a private `SUBQ_API_KEY`, `SAGABREAKER_PASSCODE`, and `SAGABREAKER_RATES_NANOS`) — a key alone never enables paid questions.
 
-## Measured results (fixture-labelled)
+## Measured results (fixture-labelled, with live runs separate below)
 
 The recorded numbers in [evaluation](docs/evaluation.md) are from a deterministic **fixture** provider run (`go run ./scripts/benchmark`, reproducible offline), not live Savant runs — no live provider call was made for that evaluation, and live quality/latency/cost remain unverified there. The recorded totals are:
 
@@ -80,6 +86,10 @@ The recorded numbers in [evaluation](docs/evaluation.md) are from a deterministi
 - `planted_missed=9` — the nine dense-cast people (introduced in chapters 5–6 of the generated 29-person fixture) absent from the whole-work overview because of the production 20-character cap.
 
 The same evaluation verifies one real cross-volume evidence link offline, with no model involved: the `RACHE` signature in *A Study in Scarlet* Part I chapter 3 (original bytes `[52862, 52917)`) and its origin in Part II chapter 13 / chapter VI (`[227400, 227477)`). See [evaluation](docs/evaluation.md) for methodology, per-scenario sources and limitations.
+
+### Measured live results (production, free rate card)
+
+Separate from the fixture numbers above, live Savant runs against the production deployment were measured in T8.6/T8.7 ([evaluation](docs/evaluation.md), [operations](docs/operations.md)) — model `subq-savant-1.4` at the production `free` rate card, so every settled charge is **0 nanos actual** and token counts are the measurement. The charge ledger stood at 13 rows after T8.7 (T8.6: 6 calls — two questions plus overview attempts, remediation overview committed with a 1152-token provider prefix-cache hit; T8.7: +3, then remediation +4 for a committed restricted overview and recap); five T8.9 demo recording attempts added 12 rows (two aborted at budget gates, a third that committed the restricted overview but failed recap generation validation, a fourth whose restricted overview failed on a bad first-appearance quote, and a fifth, completed take after per-character filtering was deployed — see [demo](docs/demo.md) and [operations](docs/operations.md)), for 25 rows at the time of writing, all settled at 0 nanos. Live highlights: the whole-work “Who is Wren really?” answer cites the exact chapter-4 naming sentence; the restricted (through-chapter-2) answer refuses with insufficient evidence and its recap/atlas contain no reveal markers.
 
 ## Credits and corpus editions
 
@@ -93,10 +103,10 @@ Runtime credit goes to [Keel v0.10.0](https://github.com/nrynss/keel/tree/v0.10.
 ## Status and limitations (honest)
 
 - Fixture results measure plumbing (scope enforcement, grounding, evidence classification, cache/replay, caps) under a programmed provider — they do **not** measure live model recall, live latency or live cost ([evaluation](docs/evaluation.md)).
-- Analysis provisioning is not an HTTP operation yet: HTTP atlas reads need a caller-owned analysis, and the shipped demo therefore combines the imported fixture-server book (questions/recap) with the bundled Bell Book fixture (storyline/relationships). A clean deployment’s precomputed public stages are shared and replayed with no provider call once an analysis exists ([operations](docs/operations.md), [atlas API](docs/atlas-api.md)).
+- HTTP analysis provisioning exists (`POST …/analyses` with `start:true`, passcode-gated on the production deployment since the T8.7 fix) and HTTP atlas reads need a caller-owned analysis; a clean deployment’s precomputed public stages are shared and replayed with no provider call once an analysis exists ([operations](docs/operations.md), [atlas API](docs/atlas-api.md)). The live Bell Book edition’s scenes stage has never run, so its Relationships slider is honestly empty (0 edges) while cast, beats and storyline lanes from the committed overview render ([demo](docs/demo.md)).
 - Fixture precompute covers only `the-bell-book`; other editions need live precompute or a real stage run. One process owns the data directory at a time (single SQLite service).
 - Erasure (`DELETE /works/{id}`) removes everything the service itself stored or cached for a private book (or the caller’s footprint on a public edition); provider-side retention is out of scope ([privacy/erasure](docs/privacy-erase.md)).
-- Competition posting/submission is **not** done: the demo URL is a `<DEMO_URL>` placeholder, the X post is a draft, and the entry form is field drafts — see the owner checklist in [submission](docs/submission.md). Deadline in the owner brief: **16 December 2026, 13:29 IST**.
+- Competition posting/submission is **not** done: the live reader URL above is published, but the demo **video** is recorded and stored but not yet published (final take completed every beat; MP4 stored on the production host, owner publishes it and fills the video URL — see [demo](docs/demo.md) and [submission](docs/submission.md)), the X post is a draft with a video-URL placeholder, and the entry form is field drafts — see the owner checklist in [submission](docs/submission.md). Deadline in the owner brief: **16 December 2026, 13:29 IST**.
 
 ## Working from the board
 

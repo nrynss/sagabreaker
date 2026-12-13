@@ -534,7 +534,21 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 		threadKeys []string
 	}
 
+	// Per-character filtering (T8.9): a character whose fields/name are
+	// malformed, whose canonical name is not grounded in the permitted
+	// source, or whose first-appearance quote fails Exact-in-limit (or
+	// does not name them) is DROPPED with its aliases instead of
+	// rejecting the whole overview — one stochastically mutated quote
+	// must not lose the entire cast. Beats referencing a dropped
+	// character are dropped in cascade (below); threads referenced only
+	// by dropped beats are dropped too. References to keys that never
+	// existed in the candidate stay fatal (invented refs are a schema
+	// failure, distinct from the known dropped set), as do duplicate
+	// entity keys and caps. The candidate publishes iff at least one
+	// character survives. Evidence tallies happen in resolve() before
+	// any drop decision, so dropped characters' quotes still count.
 	charKeys := make(map[string]bool, len(cand.Characters))
+	droppedChars := make(map[string]bool)
 	var chars []charWork
 	for i := range cand.Characters {
 		c := &cand.Characters[i]
@@ -549,23 +563,41 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 		if name == "" || len(c.Name) > maxNameBytes || len(c.FirstQuote) > maxQuoteBytes ||
 			len(c.FirstBefore) > maxAnchorBytes || len(c.FirstAfter) > maxAnchorBytes ||
 			c.Aliases == nil || len(c.Aliases) > maxAliases {
-			return empty, emptyCand, counts, fieldErr("character %q fields", c.Key)
+			droppedChars[c.Key] = true
+			continue
 		}
 		aliasNames := make(map[string]bool, len(c.Aliases))
 		nameNorm, err := normalizedMatch(name)
 		if err != nil || nameNorm == "" {
-			return empty, emptyCand, counts, fieldErr("character %q name", c.Key)
+			droppedChars[c.Key] = true
+			continue
 		}
+		// Alias entries are individually droppable (T8.9): an alias with
+		// malformed fields/name, a quote that does not verify inside the
+		// limit, or a quote not containing the alias is omitted from the
+		// published candidate instead of rejecting the whole overview.
+		// The character survives on its first-appearance evidence; if
+		// that evidence itself fails the whole character is dropped
+		// (per-character filtering above). Candidate
+		// order is preserved minus the dropped aliases, and c.Aliases is
+		// filtered in place below so every parallel alias index in this
+		// package stays aligned. Dropped alias quotes were already
+		// tallied by resolve (rejected/ambiguous, or exact when only the
+		// contains-alias check fails); structurally dropped aliases
+		// never reach resolution and are not tallied.
+		aliasDrop := make([]bool, len(c.Aliases))
 		for j := range c.Aliases {
 			a := &c.Aliases[j]
 			an := strings.TrimSpace(a.Name)
 			if an == "" || len(a.Name) > maxNameBytes || len(a.Context) > maxContext ||
 				len(a.Quote) > maxQuoteBytes || len(a.Before) > maxAnchorBytes || len(a.After) > maxAnchorBytes {
-				return empty, emptyCand, counts, fieldErr("character %q alias %d fields", c.Key, j)
+				aliasDrop[j] = true
+				continue
 			}
 			anNorm, err := normalizedMatch(an)
 			if err != nil || anNorm == "" || anNorm == nameNorm || aliasNames[anNorm] {
-				return empty, emptyCand, counts, fieldErr("character %q alias %d name", c.Key, j)
+				aliasDrop[j] = true
+				continue
 			}
 			aliasNames[anNorm] = true
 			a.Name = an
@@ -576,35 +608,59 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 		// the person through an alias. This rejects a late-revealed
 		// name cited under an earlier limit and invented names.
 		if !grounded(name) {
-			return empty, emptyCand, counts, fieldErr("character %q name not in the permitted source", c.Key)
+			droppedChars[c.Key] = true
+			continue
 		}
 		passage, err := resolve(c.FirstQuote, c.FirstChapter, c.FirstBefore, c.FirstAfter)
 		if err != nil {
-			return empty, emptyCand, counts, fmt.Errorf("character %q first appearance: %w", c.Key, err)
+			droppedChars[c.Key] = true
+			continue
 		}
 		names := []string{name}
 		for _, a := range c.Aliases {
 			names = append(names, a.Name)
 		}
 		if _, _, ok := containsWord(c.FirstQuote, names...); !ok {
-			return empty, emptyCand, counts, fieldErr("character %q first quote does not name them", c.Key)
+			droppedChars[c.Key] = true
+			continue
 		}
 		w := charWork{idx: i, name: name, firstPassage: passage}
 		for j := range c.Aliases {
+			if aliasDrop[j] {
+				continue
+			}
 			a := &c.Aliases[j]
 			ap, err := resolve(a.Quote, a.Chapter, a.Before, a.After)
 			if err != nil {
-				return empty, emptyCand, counts, fmt.Errorf("character %q alias %d: %w", c.Key, j, err)
+				aliasDrop[j] = true
+				continue
 			}
 			if _, _, ok := containsWord(a.Quote, a.Name); !ok {
-				return empty, emptyCand, counts, fieldErr("character %q alias %d quote does not contain the alias", c.Key, j)
+				aliasDrop[j] = true
+				continue
 			}
 			w.aliasPassages = append(w.aliasPassages, ap)
 		}
+		// Filter dropped aliases out of the candidate (order preserved),
+		// keeping c.Aliases parallel to w.aliasPassages for every
+		// downstream consumer in this package.
+		if len(w.aliasPassages) != len(c.Aliases) {
+			kept := make([]candAlias, 0, len(w.aliasPassages))
+			for j := range c.Aliases {
+				if !aliasDrop[j] {
+					kept = append(kept, c.Aliases[j])
+				}
+			}
+			c.Aliases = kept
+		}
 		chars = append(chars, w)
+	}
+	if len(chars) == 0 {
+		return empty, emptyCand, counts, fieldErr("no characters survive grounding or evidence checks")
 	}
 
 	threadKeys := make(map[string]bool, len(cand.Threads))
+	droppedThreads := make(map[string]bool)
 	var threads []threadWork
 	for i := range cand.Threads {
 		th := &cand.Threads[i]
@@ -618,17 +674,20 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 		title := strings.TrimSpace(th.Title)
 		if title == "" || len(th.Title) > maxNameBytes || len(th.Quote) > maxQuoteBytes ||
 			len(th.Before) > maxAnchorBytes || len(th.After) > maxAnchorBytes {
-			return empty, emptyCand, counts, fieldErr("thread %q fields", th.Key)
+			droppedThreads[th.Key] = true
+			continue
 		}
 		th.Title = title
 		passage, err := resolve(th.Quote, th.Chapter, th.Before, th.After)
 		if err != nil {
-			return empty, emptyCand, counts, fmt.Errorf("thread %q: %w", th.Key, err)
+			droppedThreads[th.Key] = true
+			continue
 		}
 		threads = append(threads, threadWork{idx: i, passage: passage})
 	}
 
 	beatKeys := make(map[string]bool, len(cand.Beats))
+	droppedBeats := make(map[string]bool)
 	var beats []beatWork
 	for i := range cand.Beats {
 		b := &cand.Beats[i]
@@ -645,12 +704,14 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 			b.CharacterKeys == nil || b.ThreadKeys == nil ||
 			len(b.CharacterKeys) > MaxCharacters || len(b.ThreadKeys) > MaxThreads ||
 			b.RevealChapter < 0 || b.RevealChapter > through {
-			return empty, emptyCand, counts, fieldErr("beat %q fields", b.Key)
+			droppedBeats[b.Key] = true
+			continue
 		}
 		b.Title = title
 		passage, err := resolve(b.Quote, b.Chapter, b.Before, b.After)
 		if err != nil {
-			return empty, emptyCand, counts, fmt.Errorf("beat %q: %w", b.Key, err)
+			droppedBeats[b.Key] = true
+			continue
 		}
 		// reveal_chapter (0 = the quote's chapter) must lie inside the
 		// limit and must not precede the supporting quote's chapter:
@@ -660,10 +721,19 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 			reveal = passage.Chapter
 		}
 		if reveal < passage.Chapter {
-			return empty, emptyCand, counts, fieldErr("beat %q reveal precedes its evidence", b.Key)
+			droppedBeats[b.Key] = true
+			continue
 		}
+		// Cascade: a beat referencing a dropped character is dropped.
+		// References to keys that never existed in the candidate, and
+		// duplicate refs, stay fatal.
+		dropBeat := false
 		seen := make(map[string]bool, len(b.CharacterKeys))
 		for _, k := range b.CharacterKeys {
+			if droppedChars[k] {
+				dropBeat = true
+				break
+			}
 			if !charKeys[k] {
 				return empty, emptyCand, counts, fieldErr("beat %q references unknown character %q", b.Key, k)
 			}
@@ -672,6 +742,13 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 			}
 			seen[k] = true
 		}
+		if dropBeat {
+			droppedBeats[b.Key] = true
+			continue
+		}
+		// Thread refs to dropped threads are filtered out (the beat
+		// survives); refs to never-existent threads stay fatal.
+		filteredThreads := make([]string, 0, len(b.ThreadKeys))
 		seen = make(map[string]bool, len(b.ThreadKeys))
 		for _, k := range b.ThreadKeys {
 			if !threadKeys[k] {
@@ -681,9 +758,48 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 				return empty, emptyCand, counts, fieldErr("beat %q duplicates thread %q", b.Key, k)
 			}
 			seen[k] = true
+			if droppedThreads[k] {
+				continue
+			}
+			filteredThreads = append(filteredThreads, k)
 		}
 		beats = append(beats, beatWork{idx: i, passage: passage, reveal: reveal,
-			charKeys: b.CharacterKeys, threadKeys: b.ThreadKeys})
+			charKeys: b.CharacterKeys, threadKeys: filteredThreads})
+	}
+	// Thread cascade: a thread referenced by candidate beats but by no
+	// surviving beat is dropped; standalone threads (no candidate beat
+	// references) survive on their own evidence.
+	{
+		survivingBeats := make(map[int]bool, len(beats))
+		for _, bw := range beats {
+			survivingBeats[bw.idx] = true
+		}
+		refBeats := make(map[string][]int)
+		for i := range cand.Beats {
+			for _, tk := range cand.Beats[i].ThreadKeys {
+				refBeats[tk] = append(refBeats[tk], i)
+			}
+		}
+		keptThreads := make([]threadWork, 0, len(threads))
+		for _, tw := range threads {
+			key := cand.Threads[tw.idx].Key
+			refs := refBeats[key]
+			if len(refs) > 0 {
+				anySurvives := false
+				for _, bi := range refs {
+					if survivingBeats[bi] {
+						anySurvives = true
+						break
+					}
+				}
+				if !anySurvives {
+					droppedThreads[key] = true
+					continue
+				}
+			}
+			keptThreads = append(keptThreads, tw)
+		}
+		threads = keptThreads
 	}
 
 	// --- ID assignment from anchor evidence ---
@@ -816,6 +932,31 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 			pub.ThreadIDs = append(pub.ThreadIDs, threadIDs[k])
 		}
 		out.Beats = append(out.Beats, pub)
+	}
+	// Filter dropped characters/threads/beats out of the candidate
+	// (order preserved), keeping cand.* parallel to the published
+	// overview slices for every downstream consumer in this package
+	// (buildPublished and castRecord index cand by overview position).
+	if len(chars) != len(cand.Characters) {
+		kept := make([]candCharacter, 0, len(chars))
+		for _, w := range chars {
+			kept = append(kept, cand.Characters[w.idx])
+		}
+		cand.Characters = kept
+	}
+	if len(threads) != len(cand.Threads) {
+		kept := make([]candThread, 0, len(threads))
+		for _, tw := range threads {
+			kept = append(kept, cand.Threads[tw.idx])
+		}
+		cand.Threads = kept
+	}
+	if len(beats) != len(cand.Beats) {
+		kept := make([]candBeat, 0, len(beats))
+		for _, bw := range beats {
+			kept = append(kept, cand.Beats[bw.idx])
+		}
+		cand.Beats = kept
 	}
 	return out, cand, counts, nil
 }

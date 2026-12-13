@@ -278,23 +278,34 @@ func TestRegistryStableAcrossLimitRoundTrip(t *testing.T) {
 }
 
 // M2: canonical names must be grounded word-boundary occurrences in
-// the permitted source; aliases likewise inside their quotes.
-func TestUngroundedAndSubstringNamesRejected(t *testing.T) {
+// the permitted source; aliases likewise inside their quotes. Ungrounded
+// canonical names drop their character (T8.9 per-character filtering)
+// instead of rejecting the whole candidate.
+func TestUngroundedNamesDroppedNotFatal(t *testing.T) {
 	doc, err := ingest.Parse(bellSource(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Lúcia Vale named, Wren anchored, under restriction: the name
-	// does not occur in chapters 1-2.
+	// does not occur in chapters 1-2, so that character is dropped and
+	// the Mina-only restricted overview publishes.
 	cand := bellCandidate(2)
 	cand.Characters[1].Name = "Lúcia Vale"
 	cand.Characters[1].Aliases = []candAlias{{
 		Name: "Wren", Context: "introduced name", Quote: "“Call me Wren,” she said.", Chapter: 1,
 	}}
-	if _, _, _, err := parseCandidate("a1", doc, 2, mustRaw(t, cand)); !errors.Is(err, ErrInvalid) {
-		t.Fatal("ungrounded late canonical name accepted under restriction", err)
+	ov, _, _, err := parseCandidate("a1", doc, 2, mustRaw(t, cand))
+	if err != nil {
+		t.Fatal("ungrounded character rejected the whole candidate", err)
 	}
-	// Invented Zebedee anchored through the Mina alias.
+	if len(ov.Characters) != 1 || ov.Characters[0].Name != "Mina" {
+		t.Fatalf("surviving cast = %+v, want Mina only", ov.Characters)
+	}
+	if len(ov.Beats) != 1 || ov.Beats[0].Title != "The bell book records six passengers" {
+		t.Fatalf("surviving beats = %+v, want only the six-passenger beat (c2 beat cascaded)", ov.Beats)
+	}
+	// Invented Zebedee anchored through the Mina alias: Zebedee's
+	// character drops; the rest of the whole-work cast publishes.
 	zeb := bellCandidate(0)
 	zeb.Characters[0] = candCharacter{
 		Key: "c1", Name: "Zebedee",
@@ -303,8 +314,23 @@ func TestUngroundedAndSubstringNamesRejected(t *testing.T) {
 		}},
 		FirstQuote: zeb.Characters[0].FirstQuote, FirstChapter: 1,
 	}
-	if _, _, _, err := parseCandidate("a1", doc, 4, mustRaw(t, zeb)); !errors.Is(err, ErrInvalid) {
-		t.Fatal("invented canonical name accepted", err)
+	ov, _, _, err = parseCandidate("a1", doc, 4, mustRaw(t, zeb))
+	if err != nil {
+		t.Fatal("invented canonical name rejected the whole candidate", err)
+	}
+	for _, c := range ov.Characters {
+		if c.Name == "Zebedee" || c.Name == "Mina" {
+			t.Fatalf("ungrounded character published: %+v", ov.Characters)
+		}
+	}
+	foundLucia := false
+	for _, c := range ov.Characters {
+		if c.Name == "Lúcia Vale" {
+			foundLucia = true
+		}
+	}
+	if !foundLucia {
+		t.Fatalf("surviving whole-work cast missing Lúcia Vale: %+v", ov.Characters)
 	}
 	// Substring is not a word: "ana" must not match inside "banana".
 	ok, _, err := containsWords("A banana split sat there.", "Ana")
@@ -318,6 +344,257 @@ func TestUngroundedAndSubstringNamesRejected(t *testing.T) {
 	ok, _, err = containsWords("split the log", "plit")
 	if err != nil || ok {
 		t.Fatal("substring token matched", ok, err)
+	}
+}
+
+// T8.9: a bad alias quote drops only the alias (character kept on its
+// first-appearance evidence); a bad first-appearance quote stays fatal.
+func TestBadAliasQuoteDropsAliasNotCandidate(t *testing.T) {
+	doc, err := ingest.Parse(bellSource(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	findChar := func(ov Overview, name string) *Character {
+		for i := range ov.Characters {
+			if ov.Characters[i].Name == name {
+				return &ov.Characters[i]
+			}
+		}
+		return nil
+	}
+	// Restricted live-shaped case: Wren with an invented alias quote
+	// under through=2 publishes Wren without the alias, and the dropped
+	// quote is tallied rejected.
+	cand := bellCandidate(2)
+	cand.Characters[1].Aliases = []candAlias{{
+		Name: "Wrenny", Context: "name she invents", Quote: "“Call me Wrenny,” she laughed.", Chapter: 1,
+	}}
+	ov, _, counts, err := parseCandidate("a1", doc, 2, mustRaw(t, cand))
+	if err != nil {
+		t.Fatal("invented alias quote rejected the whole candidate", err)
+	}
+	if w := findChar(ov, "Wren"); w == nil || len(w.Aliases) != 0 {
+		t.Fatalf("Wren should publish without the dropped alias: %+v", w)
+	}
+	if counts.Rejected < 1 {
+		t.Fatalf("dropped alias quote not tallied rejected: %+v", counts)
+	}
+	// Exact quote that does not contain the alias token: alias dropped.
+	cand = bellCandidate(2)
+	cand.Characters[1].Aliases = []candAlias{{
+		Name: "Green", Context: "coat colour", Quote: "“Call me Wren,” she said.", Chapter: 1,
+	}}
+	ov, _, _, err = parseCandidate("a1", doc, 2, mustRaw(t, cand))
+	if err != nil {
+		t.Fatal("alias-token mismatch rejected the whole candidate", err)
+	}
+	if w := findChar(ov, "Wren"); w == nil || len(w.Aliases) != 0 {
+		t.Fatalf("Wren should publish without the mismatched alias: %+v", w)
+	}
+	// Structurally malformed alias entry: dropped, candidate publishes.
+	cand = bellCandidate(2)
+	cand.Characters[1].Aliases = []candAlias{{
+		Name: "", Context: "blank", Quote: "“Call me Wren,” she said.", Chapter: 1,
+	}, {
+		Name: "Wrenny", Context: "invented again", Quote: "“Call me Wrenny,” she laughed.", Chapter: 1,
+	}}
+	ov, _, _, err = parseCandidate("a1", doc, 2, mustRaw(t, cand))
+	if err != nil {
+		t.Fatal("malformed alias entries rejected the whole candidate", err)
+	}
+	if w := findChar(ov, "Wren"); w == nil || len(w.Aliases) != 0 {
+		t.Fatalf("Wren should publish with no aliases: %+v", w)
+	}
+	// Bad FIRST-appearance quote drops only that character (T8.9
+	// per-character filtering; core-evidence fatality now applies at
+	// the all-characters-dropped boundary, tested separately).
+	cand = bellCandidate(2)
+	cand.Characters[1].FirstQuote = "“Call me Wrenny,” she laughed."
+	ov, _, counts, err = parseCandidate("a1", doc, 2, mustRaw(t, cand))
+	if err != nil {
+		t.Fatal("bad first quote rejected the whole candidate", err)
+	}
+	if w := findChar(ov, "Wren"); w != nil {
+		t.Fatalf("character with bad first quote published: %+v", w)
+	}
+	if counts.Rejected < 1 {
+		t.Fatalf("dropped first quote not tallied rejected: %+v", counts)
+	}
+	// Wrong-hint alias quote with a unique fallback resolution is kept
+	// at its resolved chapter (existing hint-fallback semantics).
+	whole := bellCandidate(0)
+	whole.Characters[1].Aliases[0].Chapter = 4 // quote actually in chapter 1
+	ov, _, _, err = parseCandidate("a1", doc, 4, mustRaw(t, whole))
+	if err != nil {
+		t.Fatal("wrong-hint alias rejected", err)
+	}
+	lc := findChar(ov, "Lúcia Vale")
+	if lc == nil || len(lc.Aliases) != 1 || lc.Aliases[0].Name != "Wren" || lc.Aliases[0].Chapter != 1 {
+		t.Fatalf("wrong-hint alias not kept at resolved chapter: %+v", lc)
+	}
+}
+
+// T8.9: per-character filtering with beat/thread cascade.
+func TestBadFirstQuoteDropsCharacterCascade(t *testing.T) {
+	doc, err := ingest.Parse(bellSource(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(ov Overview) []string {
+		out := []string{}
+		for _, c := range ov.Characters {
+			out = append(out, c.Name)
+		}
+		return out
+	}
+	// Wren (c2) first quote invented: Wren drops, the beat referencing
+	// her drops, the six-passenger beat + its thread survive.
+	cand := bellCandidate(2)
+	cand.Characters[1].FirstQuote = "“Call me Wrenny,” she laughed."
+	ov, _, counts, err := parseCandidate("a1", doc, 2, mustRaw(t, cand))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(ov); len(got) != 1 || got[0] != "Mina" {
+		t.Fatalf("cast = %v, want [Mina]", got)
+	}
+	if len(ov.Beats) != 1 || ov.Beats[0].Title != "The bell book records six passengers" {
+		t.Fatalf("beats = %+v, want only six-passenger beat", ov.Beats)
+	}
+	if len(ov.Threads) != 1 {
+		t.Fatalf("threads = %+v, want the Heron thread to survive", ov.Threads)
+	}
+	if counts.Rejected < 1 {
+		t.Fatalf("dropped first quote not tallied rejected: %+v", counts)
+	}
+	// The only beat referencing the Heron thread drops (bad quote):
+	// the thread cascades away with it.
+	cand = bellCandidate(2)
+	cand.Beats[1].Quote = "Mina sailed beneath a silver moon."
+	ov, _, _, err = parseCandidate("a1", doc, 2, mustRaw(t, cand))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Threads) != 0 {
+		t.Fatalf("thread with no surviving beats published: %+v", ov.Threads)
+	}
+	if len(ov.Beats) != 1 {
+		t.Fatalf("beats = %+v, want only the surviving introduction beat", ov.Beats)
+	}
+	// Thread quote bad: thread drops, referencing beat survives with
+	// its thread ref filtered out.
+	cand = bellCandidate(2)
+	cand.Threads[0].Quote = "Mina sailed beneath a silver moon."
+	ov, _, _, err = parseCandidate("a1", doc, 2, mustRaw(t, cand))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Threads) != 0 {
+		t.Fatalf("bad-quote thread published: %+v", ov.Threads)
+	}
+	foundSix := false
+	for _, b := range ov.Beats {
+		if b.Title == "The bell book records six passengers" {
+			foundSix = true
+			if len(b.ThreadIDs) != 0 {
+				t.Fatalf("surviving beat kept dangling thread ref: %+v", b.ThreadIDs)
+			}
+		}
+	}
+	if !foundSix {
+		t.Fatal("six-passenger beat missing after thread drop")
+	}
+	// All characters bad: cast empty after drops -> rejected whole.
+	cand = bellCandidate(2)
+	cand.Characters[0].FirstQuote = "Mina sailed beneath a silver moon."
+	cand.Characters[1].FirstQuote = "“Call me Wrenny,” she laughed."
+	if _, _, _, err := parseCandidate("a1", doc, 2, mustRaw(t, cand)); !errors.Is(err, ErrInvalid) {
+		t.Fatal("all-characters-bad candidate accepted", err)
+	}
+	// Reference to a never-existent key in a surviving beat stays fatal
+	// (distinct from the known dropped set).
+	cand = bellCandidate(2)
+	cand.Beats[1].CharacterKeys = []string{"c9"}
+	if _, _, _, err := parseCandidate("a1", doc, 2, mustRaw(t, cand)); !errors.Is(err, ErrInvalid) {
+		t.Fatal("unknown character reference accepted", err)
+	}
+	cand = bellCandidate(2)
+	cand.Beats[1].ThreadKeys = []string{"t9"}
+	if _, _, _, err := parseCandidate("a1", doc, 2, mustRaw(t, cand)); !errors.Is(err, ErrInvalid) {
+		t.Fatal("unknown thread reference accepted", err)
+	}
+}
+
+// T8.9 round 6: a standalone thread (no beat references it in the
+// candidate) survives when an unrelated character is dropped.
+func TestStandaloneThreadSurvivesUnrelatedCharacterDrop(t *testing.T) {
+	doc, err := ingest.Parse(bellSource(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cand := bellCandidate(2)
+	cand.Threads = append(cand.Threads, candThread{
+		Key: "t2", Title: "Why were there exactly six passengers?",
+		Quote: sixPassengersQuoteForTest(), Chapter: 2,
+	})
+	cand.Characters[1].FirstQuote = "“Call me Wrenny,” she laughed." // Wren drops
+	ov, _, _, err := parseCandidate("a1", doc, 2, mustRaw(t, cand))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Characters) != 1 || ov.Characters[0].Name != "Mina" {
+		t.Fatalf("cast = %+v, want Mina only", ov.Characters)
+	}
+	titles := map[string]bool{}
+	for _, th := range ov.Threads {
+		titles[th.Title] = true
+	}
+	if !titles["Why were there exactly six passengers?"] {
+		t.Fatalf("standalone thread dropped with unrelated character: %+v", ov.Threads)
+	}
+	if !titles["What happened on the final crossing of the Heron?"] {
+		t.Fatalf("beat-referenced thread missing: %+v", ov.Threads)
+	}
+}
+
+func sixPassengersQuoteForTest() string {
+	return "On the final crossing of the Heron, exactly six passengers came home."
+}
+
+// T8.9 round 6: dropping the FIRST character keeps published/candidate
+// slices parallel (buildPublished indexes cand by overview position) —
+// a beat bound only to the second character survives with aligned IDs.
+func TestFirstCharacterDroppedIndicesAligned(t *testing.T) {
+	doc, err := ingest.Parse(bellSource(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cand := bellCandidate(2)
+	cand.Characters[0].FirstQuote = "Mina sailed beneath a silver moon." // Mina (c1) drops
+	cand.Beats[1].CharacterKeys = []string{"c2"}                         // six beat bound to Wren only
+	ov, cand2, _, err := parseCandidate("a1", doc, 2, mustRaw(t, cand))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Characters) != 1 || ov.Characters[0].Name != "Wren" {
+		t.Fatalf("cast = %+v, want Wren only", ov.Characters)
+	}
+	if len(cand2.Characters) != 1 || cand2.Characters[0].Key != "c2" {
+		t.Fatalf("filtered candidate cast misaligned: %+v", cand2.Characters)
+	}
+	if len(ov.Beats) != 1 || ov.Beats[0].Title != "The bell book records six passengers" {
+		t.Fatalf("beats = %+v, want only the six-passenger beat", ov.Beats)
+	}
+	if len(ov.Beats[0].CharacterIDs) != 1 || ov.Beats[0].CharacterIDs[0] != ov.Characters[0].ID {
+		t.Fatalf("surviving beat IDs misaligned: %+v", ov.Beats[0].CharacterIDs)
+	}
+	pub := buildPublished(ov, cand2, 2)
+	if len(pub.Characters) != 1 || pub.Characters[0].Name != "Wren" ||
+		pub.Characters[0].FirstQuote != "“Call me Wren,” she said." {
+		t.Fatalf("published character misaligned: %+v", pub.Characters)
+	}
+	if len(pub.Beats) != 1 || pub.Beats[0].Quote != sixPassengersQuoteForTest() {
+		t.Fatalf("published beat misaligned: %+v", pub.Beats)
 	}
 }
 

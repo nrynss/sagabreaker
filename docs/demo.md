@@ -1,150 +1,405 @@
-# Reader demonstration script (T6.4)
+# Production demo script (T8.9)
 
-A timed, repeatable walkthrough for recording or presenting Sagabreaker. It uses only checked-in fixtures — **no live provider call, no API key, and no private data** — so it can be rehearsed offline in fixture mode. Timings below are suggested recording beats, not measured runtimes. No recording is claimed to exist yet; capture and publication are owner actions (see the checklist in [submission](submission.md), and [T7.4 in the task index](tasks.md)).
+A single continuous take of the **live production reader** at
+<https://sagabreaker.nryn.dev>: unlock once, ask an immediate whole-work
+question and jump to its verified passage, set a through-chapter-2 limit and
+generate a restricted recap, then deliberately reopen the whole work for the
+reveal answer, and finish in the storyline/relationships atlas. Narration is
+spoken/burned-in by the presenter using the beats below; the recording
+itself is the UI as-is, with no added overlays.
 
-> **Read the mode table before recording.** The demo deliberately uses two surfaces, and the narration must say so. Conflating them would over-claim: the bundled web fixture has no spoiler limit, and imported books have no storyline atlas in the current demo wiring.
+> **Recording status (2026-12-13): COMPLETED and stored — not yet
+> published.** Final take (rerun 5, Δ3/3, ledger 22 → 25) filmed every
+> beat in one continuous fresh-profile take: unlock → Q1 + citation →
+> restricted overview committed → restricted recap generated with
+> evidence buttons → whole-work chronology name-reveal passage →
+> storyline/relationship beats. Post-processed MP4 (idle poll span
+> trimmed, see “Final take” below) is stored at VPS
+> `/srv/sagabreaker/demo/demo.mp4` (SHA-256 in [submission](submission.md));
+> it is **not committed to git and not yet published** — the owner
+> publishes it and fills the single `<VIDEO_URL_TODO>` placeholder.
+> Posting/publication stays owner-gated ([submission](submission.md)).
+> Earlier takes (ledger 13 → 22) each fixed one brittleness class —
+> alias quote, recap statement, first-appearance quote — via deployed
+> per-item filtering ([operations](operations.md) T8.9); their partial
+> files remain local evidence only and must not be published.
 
-| Surface | How you get there | What it honestly shows | What it does **not** show |
-|---|---|---|---|
-| **Imported fixture-server book** | Embedded/fixture server (`SAGABREAKER_FIXTURE=true`) + **Open book** with [The Bell Book](../testdata/stories/the-bell-book.txt) | Immediate question before any atlas extraction, verified-citation jump, through-chapter recap, insufficient-evidence refusal, deliberate whole-work reveal | Storyline/relationship atlas for the imported copy (analysis provisioning is not an HTTP operation yet — [atlas API](atlas-api.md), [operations](operations.md)) |
-| **Bundled Bell Book fixture** | Work selector (“Select work”) → *The Bell Book* in the embedded UI or Vite dev server | Hand-authored storyline, thread legend, relationship slider, recap fixture at each scope | Spoiler safety: its question panel searches the **whole work** with no spoiler limit ([web README](../web/README.md)) |
-| **Scarlet evidence-only segment** | Terminal benchmark/test, or **Find phrase** on an imported whole-work *Scarlet* | Cross-volume `RACHE` evidence link resolved offline in the checked-in text ([evaluation](evaluation.md)) | Any live-model discovery — no model was involved in finding or verifying that link |
+| Beat | On screen | Claim it supports |
+|---|---|---|
+| Unlock + open | Fresh profile → **Open book → Book ID** (public Bell Book `1d0def1932c393e7720fde6ee2d46986`) → unlock prompt (`type=password`, dots only) → **Unlock atlas** → cast Mina/Wren/Teo, `Overview stage: committed` | A fresh judge reaches the stored public atlas; whole-work provision replays the public stage with Δ0 calls |
+| Immediate question | Whole work: “Where is Teo?” → streamed answer → **Verified · Chapter 2** citation → chapter-2 passage dialog with the quote highlighted | Asking works before any new extraction; only an exact in-scope quote links |
+| Restricted recap | Reopen by Book ID with **Read through chapter** `2` → wait for `Overview stage: committed` at that limit → **Previously on → Generate recap** → sections with `Chapter N` evidence buttons; marker sweep (Lúcia/Vale/seven) = zero hits | The through-chapter-2 recap is spoiler-safe and grounded |
+| Deliberate reveal | Reopen whole work → chronology name-reveal beat (“Wren reveals that she is Lúcia Vale…”) → **Open selected passage** → chapter-4 naming passage highlighted (Δ0; the equivalent Q2 question is measured in T8.6/T8.7 but did not fit the final take’s Δ3 budget) | The reveal is reachable only at whole-work scope, by deliberate reopening |
+| Atlas explore | Storyline lanes/thread legend + chronology beats → **Open selected passage**; Wren relationship node selects; Relationships slider reads `Before the first recorded change · 0 edges` (disabled) | Thread/beat follow works on the live overview; the empty slider is the honest scenes-pending state, not a silent failure |
 
 ## Setup (before recording)
 
-Prerequisites and the full build are in the [README](../README.md) and [operations](operations.md). The recording should use the embedded binary in fixture mode so the URL bar and host match the deployed shape:
+- Record against production only. Confirm first (no spend):
+  `curl https://sagabreaker.nryn.dev/healthz` →
+  `{"provider":"configured","status":"ok"}`. Deployed release and ledger
+  baseline are in [README](../README.md) and [operations](operations.md);
+  re-read the `inference_charges` count on the VPS (read-only SQLite)
+  immediately before the take and record it.
+- Browser: system Chrome via Playwright (the pattern in
+  [scripts/capture/capture.mjs](../scripts/capture/capture.mjs)), fresh
+  ephemeral context/profile, viewport **1280×800**, `deviceScaleFactor` 1,
+  `recordVideo` on. On the operator workstation the stub resolver may
+  negative-cache the name, so launch Chrome with
+  `--host-resolver-rules=MAP sagabreaker.nryn.dev <a Cloudflare edge IP from dig @1.1.1.1>`
+  (still the full Cloudflare → Traefik → container path), as in T8.7/T8.9.
+- Passcode: retrieve server-side over SSH into the harness process
+  environment only (`SAGABREAKER_PASSCODE` from `/srv/sagabreaker/.env` on
+  the VPS). Never print, log, screenshot in plaintext or commit it. The
+  unlock/question fields are `type=password`: take 1’s frames show dots
+  only, and the rerun review must re-confirm that frame by frame.
+- One theme/zoom for the whole take; dwell ~2 s on the filled unlock field
+  (dots visible), each citation highlight, the recap panel and the final
+  atlas view so the beats read in compression.
 
-```sh
-(cd web && npm ci && npm run build)
-cp -r web/dist/. internal/app/dist/
-CGO_ENABLED=0 go build -o sagabreaker ./cmd/sagabreaker
-SAGABREAKER_FIXTURE=true ./sagabreaker        # http://127.0.0.1:8080, data in ./data
-curl http://127.0.0.1:8080/healthz            # expect {"provider":"fixture","status":"ok"}
-```
+## Budget gates (read before spending anything)
 
-Preflight checks (same commands recorded in [evaluation](evaluation.md) and [operations](operations.md)):
+Hard cap for the recording task: **ledger Δ ≤ 4 calls**. Expected
+composition (each verified against the code paths and T8.6/T8.7 evidence):
 
-```sh
-go test ./tests/e2e/ -count=1                  # full reader flow + evidence faults, offline
-go run ./scripts/benchmark                     # fixture totals printed for the closing numbers
-```
+| Step | Expected Δ | Why |
+|---|---:|---|
+| Whole-work unlock/provision | 0 | Public whole-work stage replay (`OwnerScopeFor` = `public` only at through=0) |
+| Q1 “Where is Teo?” (whole) | +1 | One streamed question POST |
+| Restricted provision (through=2) | +1 | First restricted overview for the recording owner (restricted stages are owner-scoped, never public-replayed) |
+| Recap Generate | +1 | **Only** via the projection stage from a committed restricted overview; if no valid projection exists the fallback is 3 scoped-Q&A calls and the plan busts — do not click |
+| Q2 “Who is Wren really?” (whole) | +1 | One streamed question POST |
+| **Total** | **+4** | Whole-work reopens/replays and all reads: Δ0 |
 
-Fallback if anything live is slow: there is nothing live to be slow. Fixture mode constructs no network transport and ignores any key. If a question stream stalls in a live experiment instead, reconnect by snapshot/events only — reconnecting must never repeat the paid POST ([implementation](implementation.md), [question stream checks](../tests/stream/README.md)) — or abandon the live attempt and switch to this fixture script.
+Gates, in order:
 
-Suggested recording settings: 1080p capture, browser at 100% zoom in a clean profile, one theme chosen before the take and kept throughout (so text stays legible in compression), keyboard focus visible, and the on-screen caption lines below burned in or spoken. Put a caption card up at the start: **“Fixture demo — deterministic offline provider. Live results are unverified; see evaluation.”**
+1. Baseline ledger ≠ expected → stop before any spend.
+2. After whole unlock, ledger must be unchanged (13 at T8.9 start; use the
+   re-read baseline) → else stop.
+3. After Q1 completes, ledger = baseline+1 → else stop.
+4. On the restricted open, **poll the stage list until
+   `Overview stage: committed`** (by UI text and/or stored atlas GET).
+   `uncertain` while the overview charge is pending is transient — take 1
+   stopped there by mistake; do not treat the first `uncertain` sighting
+   as terminal, and do not click **Generate recap** before `committed`.
+   If the ledger rises above baseline+2 during provisioning (incomplete-
+   output retries), stop.
+5. Before **Generate recap**, verify from the captured restricted atlas
+   body that the overview projection is recap-valid at through=2:
+   `through_chapter` normalizes to 2, every character first chapter ≤ 2,
+   every beat chapter/reveal ≤ 2, every thread chapter ≤ 2, and
+   characters/beats/threads are all non-empty (else the mixed/fallback
+   path costs ≥2–3). Also sweep the restricted DOM for
+   `Lúcia`/`Vale`/`seven` — any hit stops the take. Only then click
+   **Generate recap**; expect ledger baseline+3 after it. If it lands
+   above that, stop — do not ask Q2.
+6. Q2 is the last spend (baseline+4 = cap). No retries of questions,
+   recaps or provisions “to fix” a beat: a failed beat is re-shot only
+   under a fresh budget authorization.
 
-## Timed walkthrough (≈6 minutes)
+## Timed walkthrough (planned beats for the rerun)
 
-### 0:00–0:45 — Returning-reader premise
+Timings are recording beats, not guarantees: title/narration cards set
+expectations, and actual timestamps must be replaced with the finished
+video’s measured offsets before publication. Take 1 reached the
+“restricted open” beat at ≈0:31 (script clock) — see below.
 
-On screen: the embedded reader, bundled *The Bell Book* selected, status line showing the work. Caption: **“You left this story months ago. Sagabreaker lets you ask before anything is extracted — and keeps later chapters out until you open them.”**
+### 0:00–0:30 — Landing and unlock
 
-Say: “Imagine you are at the end of chapter 2. You remember a token, a missing ferryman’s son, and a woman who only gave a first name. Watch what the reader will — and will not — tell you at that stopping point.”
+1. Fresh profile on <https://sagabreaker.nryn.dev/>. The landing shows the
+   bundled fixture books; say so (“the landing fixtures need no passcode;
+   now the production edition”).
+2. **Open book → Book ID**, paste the public Bell Book ID
+   (`1d0def1932c393e7720fde6ee2d46986`, also printed in [operations](operations.md)),
+   leave **Read through chapter** blank, **Start reading**. Confirm
+   `Whole book`.
+3. The first provision answers passcode-required and the status area shows
+   the unlock prompt. Fill the `Reader passcode` field (dots only) and
+   click **Unlock atlas**. Expected: cast nodes Mina/Wren/Teo, stage list
+   `Overview stage: committed` (beats/scenes/continuity pending, honestly
+   labelled), storyline lanes for the three overview threads. Pause on the
+   masked field.
 
-### 0:45–1:45 — Beat 1: immediate question and source jump (through chapter 2)
+Narration: “One unlock, held in this page session, covers provisioning,
+questions and recap. Nothing here has called the provider yet.”
 
-1. Click **Open book** (header). On the **Upload** tab choose `testdata/stories/the-bell-book.txt` (the Upload tab has no Title field — that field is only on the Paste tab).
-2. Set **Read through chapter** to `2`.
-3. Click **Start reading**. Confirm the header/status reads *Reading through chapter 2* and the Ask panel is headed *Ask the book* with the scope line *Through chapter 2*.
-4. Press `/` (shortcut: ask a question) or click the **Ask a question…** box. Type exactly:
+### 0:30–1:15 — Beat 1: immediate whole-work question and source jump
 
-   ```text
-   Where is Teo?
-   ```
+1. In **Ask the book** (`Ask a question…`), ask exactly `Where is Teo?`
+   and send. (The passcode entered above is shared, so no second prompt
+   should appear; if one does, fill it — dots only — and **Retry**.)
+2. Expected (observed live in take 1): the answer locates Teo in
+   Reykjavík with a **Verified · Chapter 2** citation quoting “Teo is
+   still in Reykjavík,” Mina said. “He won’t be back until May.”
+3. Click the citation. Expected: the chapter-2 passage dialog with that
+   sentence highlighted. Pause ~3 s, close (**Close chapter** / Escape).
 
-   Press Enter (or the **Send question** button).
+Narration: “Asked against the whole work before any new extraction for
+this session. The link exists because the quote matched exactly.”
 
-   *Why this question:* it is one of the few questions the deterministic fixture provider is programmed to answer from the visible prefix ([question stream checks](../tests/stream/README.md)); an improvised name-the-token-owner question would correctly return insufficient evidence in fixture mode and makes a bad recording beat.
+### 1:15–3:00 — Beat 2: restricted limit, committed overview, recap
 
-Expected screen: the streamed answer “Teo is still in Reykjavík”, followed by a citation button labelled **Verified · Chapter 2** quoting “Teo is still in Reykjavík”. Caption: **“Asked before any atlas extraction. Only an exact, in-scope quote becomes a link.”**
+1. **Open book → Book ID** again, same ID, **Read through chapter** `2`,
+   **Start reading**. Confirm `Reading through chapter 2` and a
+   two-chapter Contents list. The shared passcode provisions directly (no
+   second prompt expected); the restricted overview dispatches (+1).
+2. Wait for `Overview stage: committed` at this limit (gate 4). Then run
+   gate 5’s projection/marker checks silently in the harness.
+3. In **Previously on**, click **Generate recap** (exact button label;
+   empty state reads “No recap yet for this stopping point.”). Expected
+   (as filmed): `Recent events`, `Last appearances` and `Open threads`
+   at `Through chapter 2` with `From story map` provenance — in the
+   final take: the six-passengers recent event, an empty
+   `Last appearances` section (“Nothing recorded here yet.” after
+   per-statement filtering), and open threads (rising river; Teo still
+   in Reykjavík) — each surviving statement carries a `Chapter N`
+   evidence button. Click one evidence button → passage dialog
+   highlight → close. No later-chapter names or reveal markers appear.
+4. Do **not** ask “Who is Wren really?” at this limit in the take — that
+   refusal is already measured in T8.6/T8.7 ([evaluation](evaluation.md))
+   and re-asking would spend a call the budget does not have. Say that
+   explicitly if the narrator wants the point.
 
-5. Click the verified citation. Expected: the passage dialog opens at chapter 2, the quoted sentence is highlighted and scrolled into the centre of the dialog. Pause on the highlight. Close the dialog (Escape).
+Narration: “Same book, narrower permission. The recap is generated inside
+chapter 2: Wren is still only Wren here.”
 
-Narration: “The answer did not invent a location. The quote had to match the permitted text exactly, inside chapter 2, before it could link anywhere.”
+### 3:00–3:45 — Beat 3: deliberate whole-work reveal
 
-### 1:45–3:00 — Beat 2: restricted recap, then the refused identity question
+Under a Δ3 authorization (Q1 + restricted overview + recap = 3) this
+question does not fit the cap; use the Δ0 chronology naming-beat passage
+from Beat 4 as the on-camera reveal instead (select the chapter-4
+name-reveal beat in the whole-work chronology → **Open selected
+passage** → the naming sentence highlighted), and say the budget reason
+out loud rather than implying a question was asked.
 
-Stay in the **same through-chapter-2 copy. Do not widen it.**
+1. Caption/say the spoiler warning: “Deliberate reveal — reopening the
+   whole work.”
+2. **Open book → Book ID**, same ID, leave **Read through chapter** blank,
+   **Start reading** (Δ0 public replay; confirm `Whole book`).
+3. Ask exactly `Who is Wren really?`. Expected (T8.6/T8.7 live): the
+   answer names Lúcia Vale with a **Verified · Chapter 4** citation
+   quoting “My name is Lúcia Vale. I was the one who helped you onto the
+   Heron.”
+4. Click the citation → chapter-4 dialog, naming sentence highlighted.
+   Pause ~4 s, close.
 
-1. In the **Previously on** panel (mode label *Through chapter 2*), click **Generate recap** if the panel shows “No recap yet for this stopping point.”
-2. Expected screen: *Recent events*, *Last appearances* and *Open threads* containing only chapters 1–2 material — e.g. “A woman in a green coat set down a brass token.” (chapter 1) and the chapter-2 last-entry reading with **six** passengers as the open thread. Caption: **“Recap through chapter 2 — no future identity, no chapter 3–4 beats.”**
+Narration: “Same question, same book — the only change is the permitted
+prefix, opened deliberately.”
 
-   Note for the presenter: in the demo wiring (no host-supplied `analysis_id`) the recap shown for an imported book is the deterministic fixture at that scope, discarded on scope change ([App.svelte](../web/src/App.svelte) demo wiring; [recap fixtures](../web/src/lib/recap/fixtures.ts)). Say “fixture recap at this scope” if precision matters on camera.
+### 3:45–4:30 — Beat 4: storyline follow and honest relationships state
 
-3. In **Ask the book**, type exactly and send:
+In the whole-work session:
 
-   ```text
-   Who is Wren really?
-   ```
+1. Storyline: the chart shows the three overview thread lanes
+   (The ledger / The brass token / The crossing) across Ch. 1–4 even
+   though `scenes=[]` server-side. Click a chronology beat (prefer
+   “Wren introduces herself by the name Wren”), then **Open selected
+   passage** → highlighted source → close. (Chart points are
+   display-only; use the beat list/buttons.)
+2. Relationships: select the **Wren** node (selected panel confirms).
+   Show the slider status `Before the first recorded change · 0 edges`
+   with the slider disabled: say that live edges need a scenes stage that
+   has never run for this edition, so the UI stays honestly empty
+   ([operations](operations.md), T8.7 F2) — scrubbing itself is
+   test-proven on transition-bearing data.
+3. End on the atlas view for ~3 s.
 
-Expected screen: the answer is the insufficient-evidence sentence — “I couldn’t find enough evidence in the visible text to answer that.” — with no verified citation to a later name. Caption: **“At through-chapter-2, ‘Who is Wren really?’ is refused, not spoiled.”**
+Narration: “Thread first, relationship second — and where the live data
+ends, the UI says so instead of inventing edges.”
 
-Narration: “The system had *seen* a woman called Wren set down a brass token. What it must not do at this stopping point is complete her identity from chapter 4. The refusal comes from the source boundary and evidence check, not from politeness.”
+## Take 1 (aborted, evidence only — do not publish)
 
-### 3:00–3:45 — Beat 3: deliberate full-work reveal (pause and warn)
+Same settings as above, fresh profile, 2026-12-13. Script-clock offsets
+(video clock starts at page creation, a few seconds later):
 
-1. Pause. Caption/say the spoiler warning out loud: **“Deliberate reveal — opening the whole work now.”**
-2. Click **Open book** again. **Upload** the same `testdata/stories/the-bell-book.txt` file. This time **leave Read through chapter blank** (placeholder *Whole book*). Click **Start reading**.
-3. Confirm the status reads *Whole book*. Ask again, exactly:
+| Offset | Event | Ledger after |
+|---|---|---:|
+| ≈0:03 | Landing (bundled fixture) | 13 |
+| ≈0:06 | Open whole Bell by Book ID | 13 |
+| ≈0:08 | Unlock submitted (password field verified `type=password`) | 13 |
+| ≈0:17 | Q1 “Where is Teo?” sent | →14 on completion |
+| ≈0:27 | Q1 citation dialog, chapter-2 highlight (“Teo is still in Reykjavík,” …) | 14 |
+| ≈0:31 | Restricted (through=2) open; overview dispatched | 15 |
+| ≈0:36 | **STOP**: stage read `uncertain`, atlas body still empty → budget gate refused Recap Generate | 15 |
 
-   ```text
-   Who is Wren really?
-   ```
+Partial file (local only, not uploaded, not for publication):
+WebM VP9 1280×800, 36.8 s, 3,890,165 bytes,
+SHA-256 `7b9d05ba2ec813e2a32e5bd93481db7f246afd1d1e3cd47c8979fa6e7ab5209e`.
+Sampled frames + the Q1 citation screenshot were viewed: no passcode
+plaintext, tokens or non-public text (public Bell Book text and the
+public Book ID only). The restricted overview job dispatched by take 1
+continued server-side after the browser closed and read back as
+`committed` (revision 1) in `analysis_jobs` minutes later — confirming
+`uncertain` was transient — with no further call made by that task
+(ledger stayed 15, all actuals 0 nanos). Read-only projection check:
+cast Mina/Wren/Teo, 10 beats + 7 threads all within chapters 1–2, zero
+reveal markers — the shape the recap gate requires.
 
-Expected screen: the streamed answer now contains “My name is Lúcia Vale.” (the chapter-4 sentence: “My name is Lúcia Vale. I was the one who helped you onto the Heron.”) and a **Verified · Chapter 4** citation opens that passage. Caption: **“Whole work only: the reveal is answerable — because the reader chose to open it.”**
+## Rerun (aborted, evidence only — do not publish)
 
-4. In **Previously on** for this whole-work copy, click **Generate recap**. Expected: the entire-work recap now includes the chapter-4 naming statement. Leave both the answer and the recap on screen together for the contrast shot.
+Authorized Δ≤3 from ledger 15 (max 18), fixed harness (polls past
+`uncertain`; ledger before every live step; gate before Generate;
+planned Δ0 chronology-passage reveal instead of a Q2 question). Fresh
+profile, same settings. Script-clock offsets:
 
-Narration: “Same question, same book. The only thing that changed is the permitted prefix — and the reveal was a deliberate reopening, not a leak through a recap, suggestion or citation.”
+| Offset | Event | Ledger after |
+|---|---|---:|
+| ≈0:11 | Whole unlock submitted (masked field dwelled on; screenshot viewed — dots only) | 15 |
+| ≈0:20 | Q1 “Where is Teo?” sent | →16 on completion |
+| ≈0:29 | Q1 citation dialog, chapter-2 highlight | 16 |
+| ≈0:36 | Restricted (through=2) open; overview dispatched | 17 |
+| ≈0:40–15:45 | Stage polls at `Overview stage: uncertain` (900 s) — server-side the job **failed validation** (verbatim error in the status banner above; charge settled, 0 pending) | 17 |
+| ≈15:47 | **STOP** at the not-committed gate; Generate recap never clicked; 1 authorized call unspent | 17 |
 
-### 3:45–5:00 — Beat 4: storyline thread follow and relationship slider (bundled atlas)
+Partial file (local only, not uploaded, not for publication; ~15 min is
+mostly the idle stage wait): WebM VP9 1280×800, 943.6 s, 68,284,347
+bytes, SHA-256
+`d1dc7f601567e7c49e4e2619db3be7f399feaded98312cf8ca2c0934a37ec172`.
+Unlock-masked and Q1-citation screenshots were viewed: dots only, public
+Bell Book text + public Book ID only. Note for any future take: the
+restricted overview is a fresh provider call per recording owner and can
+fail validation on an alias quote (same failure class as T8.6’s first
+run) — budget for the gate stopping at Δ2, and do not retry the overview
+inside the same authorization without recomputing the cap.
 
-This beat uses the bundled fixture atlas; say so (“Now the hand-authored atlas for the same short story”).
+## Rerun 3 (most complete take — recap beat failed; do not publish)
 
-1. Use the header work selector (**Select work**) and choose **The Bell Book** (the bundled copy, not your imported copies). The centre panel is the *Story atlas* for the four-chapter fixture.
-2. Thread follow: click the legend button **The brass token** under the chapter map. Expected: that thread stays opaque while the other legend threads dim, and the shared explorer selection follows the token thread. Then select a beat in the **Storyline** section’s **Beats** list (the listbox labelled “Beats”, whose entries are `role="option"` items showing beat title + chapter — the SVG chart itself is display-only with `pointer-events: none`, so do not try to click chart points). Click a token/Wren beat there; the selected panel shows the beat title and chapter with an **Open selected passage** button. Click **Open selected passage** to jump to its source, then **Clear selection**.
-   The Storyline toolbar above the chart also works once a beat is selected (**Zoom in**, **Zoom out**, **Reset zoom**, **Expand selected beat**, **Open selected beat source**) — exact labels are in the Storyline toolbar ([Storyline.svelte](../web/src/lib/atlas/storyline/Storyline.svelte)). Keyboard: arrow keys move in the Beats list, Enter opens a beat’s source, Esc clears the beat selection.
-3. Relationship slider: scroll to **Relationships**. Click/focus the **Relationship time** slider (`aria-label="Relationship time"`), press **Home** (status: *Before the first recorded change · 0 edges*, “No relationships recorded yet at this point.”), then step with **ArrowRight** / **ArrowLeft** (or drag). Expected: the live status text (`… · N edges`) and the edge list change as the slider passes each recorded transition; character node positions stay put while edges appear. Click a visible edge button (for example the chapter-1 ally edge entry for Mina) to open its chapter source, then return the slider to the end (**End**).
-4. Caption: **“Thread first, relationship second: scrub time without the cast jumping around.”**
+After the alias-drop fix was deployed (image `sha256:457bed2fc8af…`;
+[operations](operations.md) T8.9), authorized Δ≤3 from ledger 17
+(max 20). Fresh profile, same settings, fixed harness (DOM + DB stage
+polling, API gate before Generate, Δ0 chronology reveal instead of Q2).
+Script-clock offsets (video WebM runs 219.1 s):
 
-Narration: “Selecting a thread from an answer is the same motion as selecting it here — the storyline, the legend and the passage drawer share one selection, and changing scope clears it instead of showing you the old scope’s names.”
+| Offset | Event | Ledger after |
+|---|---|---:|
+| ≈0:11 | Whole unlock submitted (masked field dwelled on) | 17 |
+| ≈0:20 | Q1 “Where is Teo?” sent; ≈0:29 citation dialog (Chapter 2 highlight) | 18 |
+| ≈0:35 | Restricted (through=2) open; overview dispatched | 19 |
+| ≈0:39–2:22 | Poll past `uncertain` (DOM + DB): DB `committed` at ≈2:22 — **alias-drop fix working**; API gate VALID (cast Mina/Wren/Teo, 9 beats, 6 threads); DOM + network sweeps zero | 19 |
+| ≈2:23 | **Generate recap** clicked (projection, +1) | 20 |
+| ≈3:13 | Panel: `Recap unavailable.` (stage failed validation — verbatim in [operations](operations.md); no retry clicked, cap reached) | 20 |
+| ≈3:25 | Whole reopen (Δ0 replay); chronology beat “Wren reveals that she is Lúcia Vale and helped Mina onto the Heron” → chapter-4 passage highlighted (“My name is Lúcia Vale. I was the one who helped you onto the Heron.”) | 20 |
+| ≈3:37 | Wren node selected; “The brass token” storyline lane clicked; slider `Before the first recorded change · 0 edges` (disabled, honest) | 20 |
 
-### 5:00–5:45 — Beat 5 (optional): cross-volume Scarlet `RACHE`
+Partial file (local only, not uploaded, not for publication): WebM VP9
+1280×800, 219.1 s, 17,737,424 bytes, SHA-256
+`e6977ffb921c8040c371607b0393a5af54a588394a9c7d668262379731f04590`.
+Screenshots viewed: unlock-masked (dots only), Q1 citation, restricted
+recap (unavailable panel), reveal passage — no passcode plaintext or
+private text. **No MP4 was produced and nothing was uploaded to
+`/srv/sagabreaker/demo/`**: a demo whose recap beat shows `Recap
+unavailable.` must not be the published recording. (Had it succeeded,
+the ≈0:39–2:22 idle poll span was the only segment slated for trimming
+in post — keep ~10 s of the wait→committed transition, cut the rest,
+noted here so the plan survives.) Final ledger: 20 rows, all settled
+0 nanos, none pending. Next step is a recap-side remediation decision
+(drop ungrounded statements vs reject whole recap? — analogous surgery
+to the alias-drop) plus fresh recording authorization; neither is
+assumed by this script.
 
-Use only if the cut has room; the reliable recording path is the terminal, because the bundled *Scarlet* opens **without analysis** ([web README](../web/README.md)).
+## Rerun 4 (aborted at overview gate — do not publish)
 
-Terminal path (deterministic, ~seconds):
+After the recap-filter fix was deployed (image `sha256:8da08a18…`;
+[operations](operations.md) T8.9 round 4), authorized Δ≤3 from ledger
+20 (max 23). Fresh profile, fixed harness (DB-driven poll, API gate,
+hard stop on all-empty recap). Script-clock offsets:
 
-```sh
-go run ./scripts/benchmark 2>/dev/null | grep -A6 scarlet-cross-volume
-# planted cross-volume-part1-rache-scrawled-on-wall   chapter 3 volume 1 original bytes [52862,52917)
-# planted cross-volume-part2-hope-remembered-a-german-with-rache  chapter 13 volume 2 original bytes [227400,227477)
-go test ./tests/e2e/ -run '^TestScarletCrossVolumeEvidence$' -count=1
-```
+| Offset | Event | Ledger after |
+|---|---|---:|
+| ≈0:11 | Whole unlock submitted (masked field screenshot viewed — dots only) | 20 |
+| ≈0:20 | Q1 sent; ≈0:35 citation dialog (Chapter 2 highlight) | 21 |
+| ≈0:42 | Restricted (through=2) open; overview dispatched | 22 |
+| ≈0:46–1:20 | DB poll: `running` → **`failed`** within ~60 s: `character "c2" first appearance: atlas: invalid overview candidate: quote is rejected inside the limit` | 22 |
+| ≈1:22 | **STOP** (no retry); Generate recap never clicked; 1 authorized call unspent | 22 |
 
-Say: “One link needed both volumes: Holmes finds ‘RACHE’ scrawled on the wall in Part I, and Jefferson Hope’s Part II account remembers a German found in New York with RACHE written above him. Those byte ranges are in [evaluation](evaluation.md); at a Part I limit the Part II quote is rejected as out of scope. No model found this — it is an evidence-resolution result over the checked-in text.”
+Partial file (local only, not uploaded, not for publication): WebM VP9
+1280×800, 81.9 s, 7,027,641 bytes, SHA-256
+`5b48249385f4dea5397bc72b789843e0f1fc2e99a89aa008b91e95c0ba2ffaf8`.
+Unlock screenshot viewed: dots only, public Bell text/ID only. Note
+the failure class moved again: with alias-drop deployed, this attempt
+died on the *first-appearance* quote (fatal by design). Final ledger
+22, all settled 0 nanos, none pending.
 
-In-app improvisation (not the recorded path): import [A Study in Scarlet](../testdata/stories/a-study-in-scarlet.txt) whole via **Open book**, use **Find phrase**, and search the exact phrases from [evaluation](evaluation.md) — “scrawled in blood-red letters a single word— RACHE.” and “I remembered a German being found in New York with RACHE written up above him” — following each chapter link. If either exact-phrase search is slow on camera, cut back to the terminal lines above.
+## Final take (rerun 5 — completed, stored, unpublished)
 
-### 5:45–6:00 — Close on the numbers, labelled honestly
+After the per-character filtering fix was deployed (image
+`sha256:7d7e6a7f…`; [operations](operations.md) T8.9 round 5),
+authorized Δ≤3 from ledger 22 (max 25). One continuous fresh-profile
+take; every gate passed (overview committed with Wren present, sweeps
+zero, recap rendered via projection with evidence buttons).
 
-On screen: the benchmark totals line from [evaluation](evaluation.md), with the caption card still up.
+Post-trim timestamps (MP4 time; the ≈54 s idle overview poll span —
+source ≈0:44–1:38 — was trimmed via ffmpeg trim/concat, keeping ~7 s
+before and ~8 s after the span so the wait→commit transition still
+reads; nothing else was cut or sped up):
 
-Narration: “In the recorded fixture benchmark: 11 provider calls, 17160 nanos at fixture rates — computed-fixture cost, not a live bill — 80 exact, 2 ambiguous and 5 rejected evidence classifications across scenarios, and 9 planted people missed by the 20-character overview cap. Live Savant quality and cost on these texts are unverified; the method and the fixture numbers are in the evaluation document. Savant’s role here is the whole-permitted-prefix read on every call: the boundary, the evidence check and the caches are what make that breadth safe to expose to a reader mid-book.”
+| MP4 time | Beat |
+|---|---|
+| 0:00 | Landing (bundled fixtures) |
+| ≈0:08 | Unlock submitted (masked field dwelled on) |
+| ≈0:17 | Q1 “Where is Teo?” sent |
+| ≈0:26 | Verified · Chapter 2 citation → passage highlight |
+| ≈0:32 | Restricted (through=2) open; overview dispatched |
+| ≈0:51 | Restricted overview committed (after trimmed poll; DB/API-verified on camera via stage list + recap generation) |
+| ≈0:53 | **Generate recap** clicked |
+| ≈1:18 | Recap rendered (`From story map`); evidence button → passage highlight |
+| ≈1:31 | Whole-work chronology name-reveal beat → chapter-4 passage (“My name is Lúcia Vale. I was the one who helped you onto the Heron.”) |
+| ≈1:41–1:51 | Wren selected; brass-token storyline lane; Relationships `0 edges` (disabled, honest); final atlas view |
 
-## Recording checklist (owner/T7.4 capture — not yet done)
+File: MP4 H.264 (`yuv420p`, faststart), 1280×800, **111.1 s**,
+2,079,317 bytes, SHA-256
+`28d515ac1df8bde96be42453545ef0d4516f82a7fc62d14f3523a86a38c58156`;
+stored at VPS `/srv/sagabreaker/demo/demo.mp4` (0644, digest verified
+after upload) and locally in the operator evidence directory. Raw WebM
+(165.1 s) retained locally as the untrimmed source. Posters (1152 px
+palette PNGs, 363,525 bytes total, every one viewed):
+[`unlock-masked.png`](assets/t8.9/unlock-masked.png),
+[`q1-citation.png`](assets/t8.9/q1-citation.png),
+[`restricted-recap.png`](assets/t8.9/restricted-recap.png),
+[`reveal-passage.png`](assets/t8.9/reveal-passage.png) in
+`docs/assets/t8.9/`. Privacy review: targeted unlock frame + contact
+sheet + all posters viewed — passcode dots only, no keys, session
+material, origin addresses or private text (public Bell Book text and
+the public Book ID only). Final ledger **25**, all settled 0 nanos,
+none pending. The video itself is **not** committed to git; the owner
+publishes it and fills the single video-URL placeholder in
+[submission](submission.md).
 
-- [ ] Machine built from a clean checkout per [operations](operations.md); `curl /healthz` shows `"provider":"fixture"`; no key in the environment and no `.env` committed.
-- [ ] 1080p capture, browser zoom 100%, clean profile/cookie jar (a fresh jar per rehearsal; clearing cookies loses private-upload access — that is expected, not a bug to hide).
-- [ ] Caption cards burned/spoken for: fixture disclaimer, *Through chapter 2*, *deliberate reveal*, *whole work*, and the closing fixture-numbers label.
-- [ ] Rehearse Beat 1 with the exact programmed questions only (`Where is Teo?`, `Who is Wren really?`); improvised questions return insufficient evidence in fixture mode.
-- [ ] Confirm the through-chapter-2 recap and refusal contain no “Lúcia Vale” before recording (search the recorded frames); confirm the whole-work copy is a *new* opening — never widen the restricted copy on camera as if the selector could do it.
-- [ ] Confirm the bundled-atlas beat is introduced as the hand-authored fixture; do not claim the imported copy’s storyline exists.
-- [ ] No demo URL, X post or entry-form submission is created by recording. Publication stays in [submission](submission.md) under owner control; capture itself is tracked as [T7.4](tasks.md).
+## Clean-profile verification (done, Δ0)
 
-## Fallbacks during the take
+2026-12-13, fresh Playwright context (desktop 1280×800), whole-work open +
+unlock only: landing, `Whole book` status, masked unlock field, cast
+Mina/Wren/Teo, `Overview stage: committed`, 13 chronology beats, Wren
+selection, beat→passage highlight, honest storyline scenes-pending state
+and disabled `0 edges` slider — all PASS; ledger 13 → 13. No page errors.
+Console resource errors were the expected non-fatal passcode 403 and two
+404s. Network hosts were the site itself plus Cloudflare’s own
+`static.cloudflareinsights.com` beacon (injected at the edge; no app data
+— not the app calling a third party). After the remote open, the status
+shows the remote Book ID and committed-overview stages, i.e. no bundled-
+fixture atlas is substituted for the remote book (the landing page’s
+bundled fixtures remain labelled as fixtures).
 
-- **Provider slow (live experiment only):** stop, keep the question ID, and reconnect via the existing snapshot/events (GET only). Never re-POST to “speed it up” — that is a second charge risk ([question stream checks](../tests/stream/README.md)).
-- **Citation stuck on “Checking quote…” / “Quote unverified”:** wait for completion; an unverified quote must never be clicked through as a source jump. Rehearse with fixture mode, where the programmed quotes resolve exact.
-- **Atlas empty for an imported book:** expected in the current wiring (no HTTP analysis provisioning). Switch the work selector to the bundled *Bell Book* for Beat 4 and say why.
-- **Wrong scope on screen:** reopen the book at the intended limit (through `2`, or blank for whole work). Scope changes remount the question/recap panels keyed by scope revision so previous-scope answers cannot render ([App.svelte](../web/src/App.svelte)).
+## Fallbacks
+
+- **Question stream stalls:** reconnect via the panel’s **Reconnect**
+  (snapshot/events GET only); never re-POST to “speed it up” — that is a
+  second charge ([question stream checks](../tests/stream/README.md),
+  T8.7 reconnect evidence in [operations](operations.md)).
+- **Citation unverified/absent:** never click through as a source jump;
+  stop the beat and report (a rerun beat costs authorization, not a
+  retry).
+- **Recap Generate would fall back (3 calls):** gate 5 stops the take
+  before the click. The ≤3-call fallback is documented behaviour when no
+  committed overview exists to project from (T8.7 F3) — it is not a
+  surprise to spend on camera.
+- **Wrong scope on screen:** reopen by Book ID at the intended limit
+  (blank = whole work, `2` = through chapter 2); scope changes remount
+  question/recap panels so the previous scope’s answers cannot render.
+- **Fixture alternative (no live spend):** the offline script in
+  [README](../README.md) (`SAGABREAKER_FIXTURE=true`, Bell Book upload,
+  through-chapter-2 then whole-work reveal) remains the rehearsal and
+  fallback path. It is a different surface (programmed fixture answers,
+  bundled-atlas storyline) and must be introduced as such on camera; the
+  production take above is the publishable demo.
+- **Scarlet cross-volume segment:** still evidence-only/offline
+  ([evaluation](evaluation.md)); not part of the production take.
