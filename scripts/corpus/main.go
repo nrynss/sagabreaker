@@ -94,7 +94,11 @@ const overviewTaskText = "Extract a bounded overview from the supplied source on
 	"most 10 threads. Use local keys only (c1, b1, t1). Keep distinct people separate " +
 	"even when they share a title; mark unresolved identities unresolved instead of merging."
 
-const overviewOutputTokens = 8192 // analysis defaultMaxOutputTokens
+// overviewOutputTokens must equal the output cap dispatch actually
+// uses: the overview Spec leaves MaxOutputTokens zero, so analysis
+// applies DefaultMaxOutputTokens. Importing the constant keeps the
+// dry-run estimate and the live reservation identical by construction.
+const overviewOutputTokens = analysis.DefaultMaxOutputTokens
 
 type multiFlag []string
 

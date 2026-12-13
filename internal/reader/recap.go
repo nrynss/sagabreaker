@@ -1747,7 +1747,7 @@ func (s *RecapService) runProjectionStage(v *View, owner, analysisID string, sco
 		RegistryHash: registryHash, EffectiveThrough: &effective,
 		Instructions: prompts.Recap, Edition: scope.EditionHash, Source: prompt.Source,
 		TaskText:        recapTaskText(reg, mode, throughResolved),
-		MaxOutputTokens: 4096,
+		MaxOutputTokens: 16384,
 		Transform: func(raw json.RawMessage) (json.RawMessage, error) {
 			return transformRecap(reg, doc, throughResolved, effective, mode, ProvenanceProjection, keep, raw)
 		},
