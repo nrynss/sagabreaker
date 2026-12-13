@@ -19,10 +19,19 @@
     X,
   } from '@lucide/svelte'
   import Atlas from './lib/Atlas.svelte'
-  import { storylineMatchForTarget } from './lib/atlas/storyline/api'
+  import {
+    createAtlasStorylineSource,
+    provisionAnalysis,
+    storylineMatchForTarget,
+    type StorylineData,
+  } from './lib/atlas/storyline/api'
   import { createExplorerStore, scopeKeyFor } from './lib/atlas/explorer/store.svelte'
   import { overviewCastCharacters, resolveMentionsLocal } from './lib/atlas/explorer/api'
-  import { fixtureExplorerData, fixtureExplorerThreads } from './lib/atlas/explorer/fixtures'
+  import {
+    fixtureExplorerData,
+    fixtureExplorerThreads,
+    type ExplorerData,
+  } from './lib/atlas/explorer/fixtures'
   import OpenBook from './lib/ingest/OpenBook.svelte'
   import Questions from './lib/reader/Questions.svelte'
   import RecapPanel from './lib/recap/Recap.svelte'
@@ -95,10 +104,26 @@
       })
     return () => controller.abort()
   })
+  // Real scoped atlas picture for a remote work (T8.2), loaded from
+  // the provisioned analysis below. Null for fixture books and until
+  // the stored-projection load for this scope lands.
+  let storylineData = $state<StorylineData | null>(null)
+  let storylineError = $state('')
+  let provisionError = $state('')
+  // The provision receipt's extraction state for the current remote
+  // work (started/running/committed/disabled/...), driving storyline
+  // polling below; '' until a provision answers.
+  let provisionExtraction = $state('')
+  // True once provisioning has been attempted for the currently open
+  // remote work. While true (and no analysis id/cast is available),
+  // fixture fallbacks must never substitute bell-book demo data for
+  // the real book: recap/continuity stay empty and mentions resolve
+  // against no cast.
+  let remoteOpenAttempted = $state(false)
   let chapter = $derived(selection.chapter)
   let section = $derived(book.chapters[chapter])
   let analysis = $derived(selection.work === 0 ? mode : 'empty')
-  let mapped = $derived(analysis === 'ready' || analysis === 'partial')
+  let mapped = $derived(analysis === 'ready' || analysis === 'partial' || (remote && storylineData))
   let available = $derived(mapped && (analysis === 'ready' || chapter < 2))
   // One shared explorer selection above the mobile tabs (T5.2):
   // switching tabs must not lose it, switching scope must clear it.
@@ -108,19 +133,28 @@
       ? scopeKeyFor(['remote', remote.id, remote.session, remote.revision, remote.through])
       : scopeKeyFor(['fixture', selection.work, analysis]),
   )
-  // Demo wiring (fixture-scoped): answer mentions in Questions resolve
-  // against the current fixture cast at this scope via the local
-  // mirror, so resolved names are selectable in the shipped demo.
-  // Limitation: that resolver applies the bell-book fixture cast to any imported work, so it is only correct for that book.
-  // Real detail/relations wiring requires analysis provisioning,
-  // which is not an HTTP operation yet (docs/atlas-api.md) — a future
-  // host with an analysis_id wires onRequestDetail/fetchRelations
-  // explicitly instead of these fixtures.
+  // Answer mentions resolve against the cast visible at this scope:
+  // the real provisioned cast for a remote work once loaded. A remote
+  // work whose provisioning was attempted but has not (yet) yielded a
+  // cast resolves against NO cast — fixture names must never leak
+  // into a real book. Only demo books use the fixture cast.
   const fixtureCast = {
     whole: overviewCastCharacters(fixtureExplorerData('whole')),
     restricted: overviewCastCharacters(fixtureExplorerData('restricted')),
   }
-  let mentionCast = $derived(remote?.through ? fixtureCast.restricted : fixtureCast.whole)
+  let mentionCast = $derived(
+    remote && storylineData?.characters?.length
+      ? overviewCastCharacters(storylineData)
+      : remote && remoteOpenAttempted
+        ? []
+        : remote?.through
+          ? fixtureCast.restricted
+          : fixtureCast.whole,
+  )
+  let remoteExplorerData = $derived.by((): ExplorerData | undefined => {
+    if (!remote || !storylineData) return undefined
+    return { ...storylineData, threads: storylineData.threads ?? [], transitions: [] }
+  })
   // Legacy focus paragraph thread derives from the explorer store
   // (sole truth): map store thread id → title → fixture thread entry.
   let explorerThreadEntry = $derived.by(() => {
@@ -139,15 +173,131 @@
     const match = recapMatchForStatement(statement, book.chapters.length)
     if (match) void read(match.index, match)
   }
-  // Recap generation: with a host-supplied analysis_id (URL search
-  // param, read once at startup) a remote panel first reads the
-  // stored recap and Generate calls the real recap API; without one
-  // the demo is fixture-scoped and local (no network): the panel
-  // starts empty for the current scope, Generate loads the
-  // deterministic fixture at that scope, and scope changes (work
-  // switch or a remote limit change, via explorerScopeKey) reset
-  // it — the panel remounts keyed by scope as well.
-  const remoteAnalysisId = recapAnalysisIdFromSearch(location.search)
+  // Analysis provisioning (T8.2): a host-supplied ?analysis_id=
+  // (read once at startup) keeps precedence; otherwise opening a
+  // remote work provisions (get-or-creates) the analysis bound to
+  // its reading session over HTTP — server-side binding, so a reload
+  // in the same session returns the same analysis with no client
+  // storage. The provision call requests a background overview start
+  // (start:true): a stored public atlas re-derives from the shared
+  // stage cache at zero inference, a fresh upload extracts through
+  // admission while questions stay interactive, and reads remain
+  // partial until the stage commits. `remoteAnalysisId` is reactive
+  // state: recap/continuity/storyline effects below refetch with the
+  // provisioned id as soon as it lands.
+  const urlAnalysisId = recapAnalysisIdFromSearch(location.search)
+  let remoteAnalysisId = $state(urlAnalysisId)
+  let provisionedFor = ''
+  $effect(() => {
+    const work = remote
+    if (!work) {
+      remoteOpenAttempted = false
+      provisionExtraction = ''
+      remoteAnalysisId = urlAnalysisId
+      return
+    }
+    const key = work.id + ':' + work.session
+    remoteOpenAttempted = true
+    if (urlAnalysisId) {
+      remoteAnalysisId = urlAnalysisId
+      return
+    }
+    if (provisionedFor !== key) {
+      // New work/session: clear the previous analysis id BEFORE any
+      // refetch can fire, so no request for this work ever carries
+      // another work's analysis_id.
+      remoteAnalysisId = ''
+      provisionExtraction = ''
+    }
+    if (provisionedFor === key && remoteAnalysisId) return
+    const controller = new AbortController()
+    provisionError = ''
+    provisionAnalysis(work, { start: true, signal: controller.signal })
+      .then((provisioned) => {
+        if (controller.signal.aborted) return
+        provisionExtraction = provisioned.extraction ?? ''
+        provisionedFor = key
+        remoteAnalysisId = provisioned.analysis_id
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) provisionError = 'Atlas preparation unavailable.'
+      })
+    return () => controller.abort()
+  })
+  // Storyline load for the provisioned analysis: a stored-projection
+  // GET through createAtlasStorylineSource (never a POST, never
+  // inference). The sequence+scope guard discards a broader result
+  // that resolves after the limit narrowed, mirroring the recap
+  // refetch guard below. While extraction is in flight — the
+  // provision receipt said started/running, or the loaded atlas is
+  // partial with a non-terminal overview stage (pending/running/
+  // validated) — the load polls with bounded backoff (1s, 2s, then a
+  // 5s cap) for as long as the work remains open, under the same
+  // guards, stopping only at a terminal stage
+  // (committed/failed/uncertain), a disabled/uncertain receipt, a
+  // load error, unmount, or a work/scope switch (all abort the
+  // controller; there is no elapsed-time budget — a slow extraction
+  // still lands the committed cast whenever it finishes). GETs are
+  // stored-projection reads: polling them costs no inference.
+  let storylineSeq = 0
+  function abortableSleep(ms: number, signal: AbortSignal): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (signal.aborted) return resolve(false)
+      const timer = setTimeout(() => resolve(true), ms)
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer)
+          resolve(false)
+        },
+        { once: true },
+      )
+    })
+  }
+  $effect(() => {
+    const work = remote
+    const analysisId = remoteAnalysisId
+    const extraction = provisionExtraction
+    storylineData = null
+    storylineError = ''
+    if (!work || !analysisId) return
+    const controller = new AbortController()
+    const seq = ++storylineSeq
+    const scope = explorerScopeKey
+    const current = () =>
+      !controller.signal.aborted && seq === storylineSeq && scope === explorerScopeKey
+    const source = createAtlasStorylineSource(work, analysisId)
+    void (async () => {
+      let delay = 1000
+      for (;;) {
+        let loaded: StorylineData
+        try {
+          loaded = await source.load(controller.signal)
+        } catch {
+          if (current()) storylineError = 'Atlas unavailable for this book.'
+          return
+        }
+        if (!current()) return
+        storylineData = loaded
+        const stageStatus = loaded.stages.find((s) => s.stage === 'overview')?.status ?? ''
+        const terminal =
+          stageStatus === 'committed' || stageStatus === 'failed' || stageStatus === 'uncertain'
+        const nonTerminal =
+          stageStatus === 'pending' || stageStatus === 'running' || stageStatus === 'validated'
+        const receiptRunning = extraction === 'started' || extraction === 'running'
+        const poll =
+          !terminal &&
+          extraction !== 'disabled' &&
+          extraction !== 'uncertain' &&
+          (receiptRunning || (loaded.partial && nonTerminal))
+        if (!poll) return
+        const slept = await abortableSleep(delay, controller.signal)
+        if (!slept || !current()) return
+        delay = delay >= 5000 ? 5000 : delay === 1000 ? 2000 : 5000
+      }
+    })()
+    return () => controller.abort()
+  })
   let recapData = $state<Recap | null>(null)
   let recapBusy = $state(false)
   let recapError = $state('')
@@ -170,6 +320,12 @@
   function loadContinuityDemo() {
     continuityBusy = false
     continuityError = ''
+    if (remote && remoteOpenAttempted) {
+      // Provisioning was attempted for this real book but yielded no
+      // analysis yet: honest empty, never the bell-book fixture.
+      continuityFindings = []
+      return
+    }
     continuityFindings = remote
       ? fixtureContinuityForThrough(remote.through).findings
       : fixtureContinuityForThrough(book.chapters.length).findings
@@ -217,7 +373,14 @@
         )
         if (recapRequestCurrent(token)) recapData = generated
       } else if (recapRequestCurrent(token)) {
-        recapData = remote ? fixtureRecapForThrough(remote.through) : fixtureRecap('entire_work')
+        if (remote && remoteOpenAttempted) {
+          // No analysis for this real book: empty + error, never the
+          // deterministic fixture recap.
+          recapData = null
+          recapError = 'Recap unavailable.'
+        } else {
+          recapData = remote ? fixtureRecapForThrough(remote.through) : fixtureRecap('entire_work')
+        }
       }
     } catch {
       if (recapRequestCurrent(token)) {
@@ -246,6 +409,11 @@
         if (recapRequestCurrent(token)) recapData = null
       }
       if (recapRequestCurrent(token)) recapBusy = false
+      return
+    }
+    if (remote && remoteOpenAttempted) {
+      // Real book, no analysis: the selector manufactures nothing.
+      recapData = null
       return
     }
     recapBusy = false
@@ -540,7 +708,7 @@
         <span>{String(i + 1).padStart(2, '0')}</span>{item.title}
       </button>
     {/each}
-    {#if mapped}
+    {#if mapped && !remote}
       <h2 class="label">Characters</h2>
       {#each cast as person, i}
         <button
@@ -578,14 +746,17 @@
             ? 'Uncertain chapter boundaries. Unnumbered sections are shown in full.'
             : 'Ready to read'}
           <br />Book ID <code>{remote.id}</code>
+          {#if provisionError}<br /><span role="alert">{provisionError}</span>{/if}
+          {#if storylineError}<br /><span role="alert">{storylineError}</span>{/if}
         </p>
       {:else if states[analysis]}<p class="status" role="status">{states[analysis]}</p>{/if}
       {#if mapped}
         <Atlas
           {chapter}
           {explorer}
+          data={remoteExplorerData}
           scopeKey={explorerScopeKey}
-          partial={analysis === 'partial'}
+          partial={remote ? false : analysis === 'partial'}
           select={choose}
           openSource={(target) => {
             const match = storylineMatchForTarget(target, book.chapters.length)

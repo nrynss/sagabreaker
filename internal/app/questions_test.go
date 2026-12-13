@@ -63,6 +63,15 @@ func TestQuestionOptIn(t *testing.T) {
 	}
 }
 
+// Admission must run at Slots=2 in every mode so the priority gate
+// reserves one slot for interactive work; at Slots=1 a blocked
+// background extraction starves questions (T8.2 remediation).
+func TestAdmissionSlotsReserveInteractive(t *testing.T) {
+	if admissionSlots != 2 {
+		t.Fatalf("admissionSlots = %d, want 2 (one background + one reserved interactive)", admissionSlots)
+	}
+}
+
 func TestQuestionFixture(t *testing.T) {
 	env := map[string]string{"SAGABREAKER_DATA_DIR": t.TempDir(), "SAGABREAKER_FIXTURE": "true", "SUBQ_API_KEY": "secret", "SAGABREAKER_LIVE_QUESTIONS": "true"}
 	settings, err := LoadSettings(func(k string) string { return env[k] })

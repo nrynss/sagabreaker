@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nrynss/keel/gate"
@@ -36,6 +37,22 @@ type AtlasAPI struct {
 	reader *reader.Reader
 	atlas  *atlas.Service
 	detail *analysis.DetailService
+	// Provisioning (T8.2): extractionEnabled is true only when a
+	// shared admission-backed Stages coordinator exists; pctx scopes
+	// the process-local overview extraction goroutines (mirroring the
+	// detail promoter's lifetime), and inflight coalesces concurrent
+	// starts for one (analysis, session, scope generation).
+	extractionEnabled bool
+	pctx              context.Context
+	pcancel           context.CancelFunc
+	pmu               sync.Mutex
+	pwg               sync.WaitGroup
+	pclosed           bool
+	inflight          map[string]struct{}
+	// provisionHandler is the gate-wrapped POST analyses handler
+	// (same limiter shape as atlas detail), built by newAtlasAPI;
+	// nil means serve provisionAnalysis directly.
+	provisionHandler http.Handler
 	// assembleHook, when set, runs inside overview assembly attempts
 	// (after the bracketing snapshot read). Test seam only (nil in
 	// production): it lets a test commit a stage mid-assembly and
@@ -43,9 +60,34 @@ type AtlasAPI struct {
 	assembleHook func(attempt int)
 }
 
-// Close stops detail promotion owned by this API.
+// Close stops detail promotion and any provisioned overview
+// extraction owned by this API. The extraction wait is bounded (5s):
+// cancelling pctx makes ctx-aware transports abort promptly, but a
+// transport that ignores its context can outlive the wait — such a
+// goroutine then leaks only until the provider's own per-attempt
+// timeout (savant's 15 minutes) ends it, rather than wedging shutdown
+// (or a test's cleanup) forever.
 func (a *AtlasAPI) Close() {
-	if a != nil && a.detail != nil {
+	if a == nil {
+		return
+	}
+	a.pmu.Lock()
+	a.pclosed = true
+	cancel := a.pcancel
+	a.pmu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		a.pwg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	}
+	if a.detail != nil {
 		a.detail.Close()
 	}
 }
@@ -83,14 +125,27 @@ func newAtlasAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admissi
 			return analysis.DetailRunResult{StageJobID: res.JobID, Revision: res.Revision}, nil
 		}
 	}
-	a := &AtlasAPI{db: db, reader: rd, atlas: svc, detail: analysis.NewDetailService(db, runner)}
+	pctx, pcancel := context.WithCancel(context.Background())
+	a := &AtlasAPI{db: db, reader: rd, atlas: svc, detail: analysis.NewDetailService(db, runner),
+		extractionEnabled: stages != nil, pctx: pctx, pcancel: pcancel, inflight: make(map[string]struct{})}
 	if g == nil {
+		a.provisionHandler = http.HandlerFunc(a.provisionAnalysis)
 		return a, http.HandlerFunc(a.createDetail), nil
 	}
 	create, err := g.ProtectFunc(gate.Rule{Name: "atlas-detail", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, a.createDetail)
 	if err != nil {
 		return nil, nil, err
 	}
+	// Provisioning shares the detail limiter's shape: a start:true
+	// spam loop against a failed stage is rate-limited (429) instead
+	// of repaying a provider attempt per POST, while the burst still
+	// admits the concurrent legit starts that coalesce onto one
+	// dispatch.
+	provision, err := g.ProtectFunc(gate.Rule{Name: "atlas-provision", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, a.provisionAnalysis)
+	if err != nil {
+		return nil, nil, err
+	}
+	a.provisionHandler = provision
 	return a, create, nil
 }
 
@@ -115,6 +170,11 @@ func (a *AtlasAPI) registerRoutes(routes *http.ServeMux, create http.Handler) {
 	routes.HandleFunc("GET "+atlasSessionBase+"/scenes/{id}", a.scene)
 	routes.HandleFunc("GET "+atlasSessionBase+"/relations", a.relations)
 	routes.HandleFunc("GET "+atlasSessionBase+"/continuity", a.continuity)
+	if a.provisionHandler != nil {
+		routes.Handle("POST /works/{work}/sessions/{session}/analyses", a.provisionHandler)
+	} else {
+		routes.HandleFunc("POST /works/{work}/sessions/{session}/analyses", a.provisionAnalysis)
+	}
 	routes.HandleFunc("POST "+atlasSessionBase+"/resolve-mentions", a.resolveMentions)
 	if create != nil {
 		routes.Handle("POST "+atlasSessionBase+"/detail", create)
