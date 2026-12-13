@@ -1059,3 +1059,255 @@ either direction (routers come and go with container labels).
    correction via Cloudflare's proxied records takes effect
    within seconds at the edge; resolvers holding a negative
    cache may lag until it expires.
+
+## Production deployment (T8.5)
+
+Done 2026-12-13 (issue #63) on foleyflow: the first real
+Sagabreaker release now serves `sagabreaker.nryn.dev`, replacing
+the T8.4 maintenance container. This document still deliberately
+records no origin or internal addresses and no secret values.
+No Traefik configuration was edited or restarted, no DNS record
+was changed in T8.5, and no sibling container was restarted or
+modified.
+
+### Release identity
+
+- **Source commit:** `39c430e09e74a965c52de276f504a953768c542b`
+  (merge of PR #72 / T8.4; `main` HEAD at deploy time; the
+  `codex/t8-5-deploy` branch was identical for all tracked
+  source). The build worktree was tracked-clean (the only
+  untracked file, `docs/project.md`, is outside every path the
+  `Dockerfile` copies).
+- **Image:** built locally with
+  `docker build -t sagabreaker:39c430e -t sagabreaker:local .`
+  (both tags on one image; Compose pins `sagabreaker:local`).
+  **Image ID / digest:
+  `sha256:38affb8ada05df986efb31dd72187684d7dfbf8e248981a012e6b29d576d5f57`**
+  (a public image hash, not a secret). Transferred with
+  `docker save sagabreaker:39c430e sagabreaker:local | gzip -1 |
+  ssh … docker load`; the digest loaded on foleyflow was
+  verified identical to the local build before any activation.
+  No image tarball was left on either host.
+- **Local pre-transfer verification:** the image run alone
+  (fixture mode, no key) answered
+  `GET /healthz → {"provider":"fixture","status":"ok"}`,
+  `GET /readyz` the same, `GET / → 200` with the real embedded
+  UI (`assets/index-chacqiK5.js`, itself `200`) — the embedded
+  Vite build, not the committed placeholder.
+
+### Host preparation and configuration verification
+
+- `deploy/` was copied from the commit above to
+  `/srv/sagabreaker/deploy/` by `scp` (base + prod Compose
+  files, `backup.sh`/`restore.sh`/`smoke.sh`, `.env.example`,
+  `README.md`; owned `sagabreaker:sagabreaker`, scripts
+  executable). No git clone is maintained on the host; this
+  section records the source commit the copies came from.
+- The T8.3 symlink bridge was created in absolute form and
+  verified to resolve to the canonical file:
+  `deploy/.env → /srv/sagabreaker/.env` (target still
+  `sagabreaker:sagabreaker` mode `0600`, seven lines).
+- **Mandatory T8.3 verification (masked):** `docker compose
+  -f deploy/docker-compose.yml -f deploy/docker-compose.prod.yml
+  config -q` passes, and the masked `config` pipeline (key
+  names only, values replaced by `<set>`) listed all seven
+  keys — all seven `.env` keys (`SAGABREAKER_FIXTURE`,
+  `SAGABREAKER_LIVE_QUESTIONS`, `SAGABREAKER_RATES_NANOS`,
+  `SUBQ_API_KEY`, `SAGABREAKER_PASSCODE`, plus
+  `SAGABREAKER_ADDR`/`SAGABREAKER_DATA_DIR`, which Compose also
+  pins via `environment:` with identical values).
+  Merged shape: image `sagabreaker:local`, the five Traefik
+  labels for `sagabreaker.nryn.dev`, external `proxy` network
+  only, no published ports, volume
+  `sagabreaker_sagabreaker-data`.
+
+### Backup of pre-deploy state
+
+- The data volume was verified **empty** before first start
+  (zero entries; root `10001:10001` mode `0700` from T8.3) —
+  there was no pre-existing application state to lose.
+- After first start (migrations had initialised the database),
+  the supported backup was exercised against the production
+  shape: from `deploy/`,
+  `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+  ./backup.sh /srv/sagabreaker/deploy/sagabreaker-backup-initial-20261213073514.tgz`
+  (`COMPOSE_FILE` is needed because the scripts `cd` to
+  `deploy/` and call plain `docker compose`, which would
+  otherwise discover only the base file). Result: `12K`
+  archive, mode `0600` root, SHA-256
+  `cc04f4197c36af69f5dead8b3cfc5a38d09f83208b3fd54371bf588b91cb3b17`,
+  containing `data/sagabreaker/sagabreaker.db` and
+  `data/sagabreaker/originals/`; the trap restarted the
+  service, healthy again immediately after.
+
+### Activation
+
+1. **Maintenance removed first** (same `Host` rule conflict,
+   per T8.4): `docker stop sagabreaker-maintenance &&
+   docker rm sagabreaker-maintenance`. The `nginx:alpine`
+   image and the `/srv/sagabreaker/maintenance/` directory
+   were deliberately retained on the host for rollback
+   recreation (below); the container is gone.
+2. **Production started:** from `/srv/sagabreaker` as root,
+   `docker compose -f deploy/docker-compose.yml
+   -f deploy/docker-compose.prod.yml up -d`. Compose warned
+   that volume `sagabreaker_sagabreaker-data` already existed
+   and was not created by Compose — expected (pre-created in
+   T8.3 with project labels); it was reused as `/data`.
+3. First start applied all migrations (mediastore, sagabreaker
+   `0001`–`0014`, cache, job namespaces) and reported
+   listening on `8080`. Final container:
+   `sagabreaker-sagabreaker-1`, image `sagabreaker:local` →
+   the digest above, `Up (healthy)`, restart
+   `unless-stopped`, attached only to `proxy`, no host ports
+   (`8080/tcp` null), volume `sagabreaker_sagabreaker-data`
+   at `/data`.
+
+### Verification evidence (T8.5)
+
+Executed 2026-12-13 UTC on the operator workstation and
+foleyflow; no secret values appear here (health bodies are the
+sanitized enum JSON).
+
+- **Internal (in-container):** `exec wget …/healthz` →
+  `{"provider":"configured","status":"ok"}` — the production
+  key reached the container, proving the `.env` symlink +
+  env_file wiring end-to-end (the T8.3 mandatory second
+  check). `/readyz` identical; `GET /` `200` with the real UI
+  (`<title>Sagabreaker · Story atlas</title>`,
+  `assets/index-chacqiK5.js` `200`, 479225 bytes in-container);
+  container healthcheck `(healthy)`.
+- **Origin-direct (from foleyflow,
+  `--resolve sagabreaker.nryn.dev:443:127.0.0.1`):**
+  `/healthz` `200 {"provider":"configured","status":"ok"}`,
+  `/` `200` real UI, embedded asset `200`, and
+  `http://…/` `301` → `https://…/` at the Traefik `web`
+  entrypoint. This exercises Traefik TLS routing to the real
+  backend with the T8.4 certificate.
+- **Through Cloudflare (from the workstation):** the
+  workstation's system resolver still answered not-found for
+  this new name while `dig @1.1.1.1` resolved (the T8.4
+  negative-cache effect), so checks used `--resolve` to a
+  `1.1.1.1`-returned Cloudflare edge address — still the full
+  browser → Cloudflare → Traefik path. Results: `/healthz`
+  `200` configured, `/` `200` real UI, asset `200`. A plain
+  `curl` from the VPS itself to its own public name instead
+  receives a Cloudflare bot-challenge `403` (non-browser
+  datacenter client); the origin-direct and edge results
+  above show the serving path itself is correct.
+- **Siblings unaffected:** `kindread.nryn.dev` `200` and
+  `ripple.nryn.dev` `401` before and after (origin and edge);
+  `docker ps` throughout showed the same eight sibling
+  containers (including Traefik) running untouched, plus the
+  new `sagabreaker-sagabreaker-1`.
+- **Persistence smoke (inside the container network):** note
+  the work-creation API needs no passcode — `POST /works`
+  issues the `saga_reader` cookie; the passcode gates only
+  paid questions (`internal/httpapi/questions.go`). Using
+  `docker exec … wget` against container loopback: created a
+  disposable two-chapter private text work (`201`, cookie
+  captured to a host temp file, never printed), opened it
+  (`200`) and read chapter 1 source (`200`, marker sentence
+  present). Then `docker compose restart sagabreaker` (prod
+  files): healthy again, `/healthz` still `configured`,
+  re-open with the same cookie returned the **same work ID**,
+  and chapter 1 source still `200` with the marker — data
+  survived the restart via
+  `sagabreaker_sagabreaker-data` (db + originals present).
+  The disposable work was then deleted (`DELETE /works/{id}`
+  `204` on first attempt via a proper HTTP client — host
+  `python3` to the container's `proxy`-network address;
+  busybox `wget` has no DELETE and busybox `nc` closes the
+  socket early enough to cancel the erase) and re-open
+  answered `404`; its original blob is gone and the marker
+  text is absent from the volume. All smoke temp files
+  (host cookie jar and in-container `/tmp` files) were
+  removed.
+- **First smoke attempt (recovered):** an initial smoke run
+  failed for script reasons, not service reasons — `/tmp` is
+  a tmpfs cleared by the container restart (the empty POST
+  file vanished), and the `nc`-based cleanup DELETE was
+  cancelled mid-erase as described above; the disposable
+  work's cookie was lost with the aborted attempt. The
+  volume was rolled back to the clean initial backup with
+  `restore.sh --force` (prod `COMPOSE_FILE` form above;
+  verified restored skeleton, marker/work absent,
+  `provider=configured`), the smoke was fixed as described,
+  and the clean run above passed. This incidentally proves
+  `restore.sh` in the production shape.
+
+### Final host state
+
+- `/srv/sagabreaker/` contains `.env` (canonical secrets),
+  `deploy/` (the five files above, `.env.example`,
+  `README.md`, the `.env` symlink, and the initial backup
+  tarball `sagabreaker-backup-initial-20261213073514.tgz`),
+  and `maintenance/` (inert rollback leftover). No other
+  files were added; no save tarball remains anywhere.
+- Containers: `sagabreaker-sagabreaker-1` Up (healthy) plus
+  the eight unchanged siblings. Images retained on the host:
+  `sagabreaker:39c430e` and `sagabreaker:local` (identical
+  digest) and `nginx:alpine` (maintenance rollback).
+
+### Rollback
+
+**This was the first Sagabreaker release on the host** — no
+previous `sagabreaker` image existed before this deploy, so
+there is no prior application release to roll back to.
+Rollback targets are (a) the pre-T8.5 maintenance page and
+(b), for future releases, the retained immutable image tags.
+
+1. **Back to maintenance (pre-T8.5 state).** Stop the real
+   service first (it carries the same `Host` rule — never run
+   both), then recreate the maintenance container exactly
+   (on foleyflow, root SSH; DNS and Traefik need no change):
+
+   ```sh
+   docker compose -f deploy/docker-compose.yml \
+     -f deploy/docker-compose.prod.yml stop sagabreaker
+   docker run -d --name sagabreaker-maintenance \
+     --network proxy --restart unless-stopped \
+     -v /srv/sagabreaker/maintenance:/usr/share/nginx/html:ro \
+     -l traefik.enable=true \
+     -l 'traefik.http.routers.sagabreaker.rule=Host(`sagabreaker.nryn.dev`)' \
+     -l traefik.http.routers.sagabreaker.entrypoints=websecure \
+     -l traefik.http.routers.sagabreaker.tls.certresolver=letsencrypt \
+     -l traefik.http.services.sagabreaker.loadbalancer.server.port=80 \
+     nginx:alpine
+   ```
+
+   Traefik picks the router up from the labels; verify
+   origin-direct `/` is the maintenance page and siblings
+   still answer. The data volume is retained untouched stop-
+   only (`stop`, not `down`/`volume rm`) — roll forward with
+   step “Activation” (2) after removing the maintenance
+   container again.
+2. **Future release rollback (image).** Compose pins
+   `image: sagabreaker:local` — there is **no**
+   `SAGABREAKER_IMAGE` env override — so rollback is a retag
+   of an immutable tag retained on the host (this release's
+   `sagabreaker:39c430e` stays on foleyflow alongside
+   `:local`). After a fresh backup (below):
+   `docker tag sagabreaker:<prev-shortsha> sagabreaker:local`,
+   then `docker compose -f deploy/docker-compose.yml
+   -f deploy/docker-compose.prod.yml up -d --force-recreate
+   sagabreaker`, then re-verify `/healthz` (`configured`),
+   `/` UI and asset. Roll forward by retagging
+   `sagabreaker:39c430e` back to `:local` the same way.
+   Downgrades are not migration-safe (see “Upgrade” above):
+   if the newer release already migrated the schema, restore
+   the pre-upgrade backup instead of running the older image
+   against it.
+3. **Data rollback (backup/restore).** Back up before every
+   deploy/retag, e.g. from `deploy/`:
+   `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+   ./backup.sh /srv/sagabreaker/deploy/sagabreaker-backup-<stamp>.tgz`.
+   Restore with the same `COMPOSE_FILE` form:
+   `./restore.sh --force <archive>` (verified in production
+   during the smoke recovery above; `--force` is required
+   once the volume is non-empty). Treat backup tarballs as
+   sensitive (private originals inside); the initial T8.5
+   backup is
+   `/srv/sagabreaker/deploy/sagabreaker-backup-initial-20261213073514.tgz`.
+4. **Full site rollback** (backend + DNS) remains the T8.4
+   procedure above; T8.5 changed no DNS.
