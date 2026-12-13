@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/nrynss/keel/id"
+	"github.com/nrynss/keel/stream"
 	"github.com/nrynss/keel/wire"
+	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/ingest"
 	"github.com/nrynss/sagabreaker/internal/reader"
 	"github.com/nrynss/sagabreaker/internal/store"
@@ -38,17 +41,66 @@ var (
 type api struct {
 	db     *store.Store
 	reader *reader.Reader
+	eraser *reader.Eraser
 }
 
-func Register(mux *http.ServeMux, db *store.Store) {
-	a := &api{db, reader.New(db)}
-	a.register(mux, nil, nil, nil, nil, nil, nil)
+// Register builds the works-only HTTP surface and returns its
+// handler. It now returns an error (and no handler) when the eraser
+// cannot be wired or a persisted incomplete erasure cannot be
+// resumed at startup: a half-wired surface must never serve DELETE
+// traffic whose invalidation would run on the wrong Cache instance
+// or whose resume error was silently dropped (the earlier
+// best-effort form). Mount the returned handler wherever the works
+// routes belong; patterns are absolute paths.
+func Register(db *store.Store) (http.Handler, error) {
+	rd := reader.New(db)
+	eraser, err := buildEraser(db, rd)
+	if err != nil {
+		return nil, err
+	}
+	a := &api{db: db, reader: rd, eraser: eraser}
+	return a.handler(nil, nil, nil, nil, nil, nil), nil
+}
+
+// buildEraser wires a standalone eraser for the works-only surface:
+// its own cache and job runner (no stage coordinator exists on this
+// surface, so no in-flight makers share the cache instance -- the
+// one-instance invalidation guarantee is scoped to makers this
+// process actually runs) plus the startup resume of persisted
+// incomplete erasures, whose error is propagated to the caller.
+func buildEraser(db *store.Store, rd *reader.Reader) (*reader.Eraser, error) {
+	cache, err := analysis.OpenCache(context.Background(), db)
+	if err != nil {
+		return nil, err
+	}
+	runner, keelEraser, err := reader.OpenEraseRunner(context.Background(), db, stream.New(stream.Config{}), 4, cache)
+	if err != nil {
+		return nil, err
+	}
+	e := reader.NewEraser(reader.EraseConfig{Store: db, Reader: rd, Cache: cache, Runner: runner, Keel: keelEraser})
+	if err := e.ResumeIncomplete(context.Background()); err != nil {
+		return nil, err
+	}
+	return e, nil
 }
 
 func (a *api) register(mux *http.ServeMux, questions *QuestionAPI, create http.Handler, atlasAPI *AtlasAPI, atlasCreate http.Handler, recapAPI *RecapAPI, recapCreate http.Handler) {
+	handler := a.handler(questions, create, atlasAPI, atlasCreate, recapAPI, recapCreate)
+	mux.Handle("/works", handler)
+	mux.Handle("/works/", handler)
+	if questions != nil {
+		mux.Handle("/questions/", handler)
+	}
+}
+
+// handler builds the shared inner mux (works, questions, atlas and
+// recap routes behind cross-origin and query hygiene guards) without
+// mounting it, so Register can return it directly.
+func (a *api) handler(questions *QuestionAPI, create http.Handler, atlasAPI *AtlasAPI, atlasCreate http.Handler, recapAPI *RecapAPI, recapCreate http.Handler) http.Handler {
 	routes := http.NewServeMux()
 	routes.HandleFunc("POST /works", a.create)
 	routes.HandleFunc("POST /works/{work}/open", a.open)
+	routes.HandleFunc("DELETE /works/{work}", a.deleteWork)
 	const session = "/works/{work}/sessions/{session}"
 	routes.HandleFunc("POST "+session+"/limit", a.limit)
 	routes.HandleFunc("GET "+session+"/source", a.source)
@@ -79,11 +131,7 @@ func (a *api) register(mux *http.ServeMux, questions *QuestionAPI, create http.H
 		}
 		routes.ServeHTTP(w, r)
 	}))
-	mux.Handle("/works", handler)
-	mux.Handle("/works/", handler)
-	if questions != nil {
-		mux.Handle("/questions/", handler)
-	}
+	return handler
 }
 
 func fail(w http.ResponseWriter, err error) {
@@ -307,6 +355,32 @@ func (a *api) open(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, http.StatusOK, out)
+}
+
+// deleteWork erases the caller's footprint on one work (T6.1): a
+// private book whole, or only the caller's own analyses, sessions and
+// caller-scoped cache keys on a public edition (see reader.Eraser).
+// The owner comes only from the saga_reader cookie, exactly like
+// every other route; a foreign or missing book is the shared 404.
+// Erasure is synchronous and resumable: a failure leaves access
+// revoked and the operation persisted for the next attempt, so a
+// retried DELETE continues where the last one stopped, and a DELETE
+// of an already-erased book answers 204 again.
+func (a *api) deleteWork(w http.ResponseWriter, r *http.Request) {
+	if a.eraser == nil {
+		_ = wire.WriteError(w, 503, "disabled", "Book deletion is unavailable.", nil)
+		return
+	}
+	who, err := owner(w, r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if _, err := a.eraser.Erase(r.Context(), who, r.PathValue("work")); err != nil {
+		fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *api) newSession(r *http.Request, who string, work store.Work, through int) (index, error) {

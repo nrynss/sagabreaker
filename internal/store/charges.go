@@ -95,6 +95,17 @@ func (s *Store) ReserveCharge(ctx context.Context, b Billing, limits Limits, p R
 	if err := tx.QueryRowContext(ctx, "SELECT date('now')").Scan(&day); err != nil {
 		return err
 	}
+	// A work whose erasure has begun must never dispatch paid work
+	// again, even if a caller reaches admission without a live view.
+	var erased bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM works WHERE id=? AND erasing=1)
+		OR EXISTS(SELECT 1 FROM erase_operations WHERE owner=? AND work_id=? AND state<>'done')`,
+		b.Work, b.Reader, b.Work).Scan(&erased); err != nil {
+		return err
+	}
+	if erased {
+		return ErrNotFound
+	}
 	var pool, readerUsed, workUsed cost.Price
 	err = tx.QueryRowContext(ctx, `SELECT coalesce(sum(amount),0),
  coalesce(sum(amount) FILTER (WHERE reader_hash=?),0),

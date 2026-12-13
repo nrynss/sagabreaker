@@ -31,7 +31,8 @@ func (s *Store) CreateAnalysis(ctx context.Context, owner, workID string) (strin
 		return "", err
 	}
 	err = s.insertOwned(ctx, `INSERT INTO analyses(id,work_id,owner)
- SELECT ?,id,? FROM works WHERE id=? AND (owner=? OR public=1)`, key, owner, workID, owner)
+ SELECT ?,id,? FROM works WHERE id=? AND (owner=? OR public=1) AND erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=? AND eo.work_id=works.id AND eo.state<>'done')`, key, owner, workID, owner, owner)
 	if err != nil {
 		return "", err
 	}
@@ -47,7 +48,9 @@ func (s *Store) CreateJob(ctx context.Context, owner, analysisID, stage string) 
 		return "", err
 	}
 	err = s.insertOwned(ctx, `INSERT INTO analysis_jobs(id,analysis_id,stage)
- SELECT ?,id,? FROM analyses WHERE id=? AND owner=?`, key, stage, analysisID, owner)
+ SELECT ?,a.id,? FROM analyses a JOIN works w ON w.id=a.work_id
+ WHERE a.id=? AND a.owner=? AND w.erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')`, key, stage, analysisID, owner)
 	if err != nil {
 		return "", err
 	}
@@ -58,8 +61,9 @@ func (s *Store) Job(ctx context.Context, owner, key string) (Job, error) {
 	var j Job
 	var body []byte
 	err := s.db.Reader().QueryRowContext(ctx, `SELECT j.id,j.analysis_id,j.stage,coalesce(j.revision,0),j.projection
- FROM analysis_jobs j JOIN analyses a ON j.analysis_id=a.id
- WHERE j.id=? AND a.owner=?`, key, owner).Scan(&j.ID, &j.AnalysisID, &j.Stage, &j.Revision, &body)
+ FROM analysis_jobs j JOIN analyses a ON j.analysis_id=a.id JOIN works w ON w.id=a.work_id
+ WHERE j.id=? AND a.owner=? AND w.erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')`, key, owner).Scan(&j.ID, &j.AnalysisID, &j.Stage, &j.Revision, &body)
 	j.Projection = body
 	return j, err
 }
@@ -79,7 +83,9 @@ func (s *Store) CommitStage(ctx context.Context, owner, jobID string, expected i
 	var revision int64
 	var done bool
 	err = tx.QueryRowContext(ctx, `SELECT a.id,a.revision,j.revision IS NOT NULL
- FROM analyses a JOIN analysis_jobs j ON j.analysis_id=a.id WHERE j.id=? AND a.owner=?`, jobID, owner).Scan(&analysisID, &revision, &done)
+ FROM analyses a JOIN analysis_jobs j ON j.analysis_id=a.id JOIN works w ON w.id=a.work_id
+ WHERE j.id=? AND a.owner=? AND w.erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')`, jobID, owner).Scan(&analysisID, &revision, &done)
 	if err != nil {
 		return 0, err
 	}
@@ -102,8 +108,11 @@ func (s *Store) CommitStage(ctx context.Context, owner, jobID string, expected i
 func (s *Store) Snapshot(ctx context.Context, owner, key string) (Snapshot, error) {
 	// A single SELECT pins the revision and all its stages to the same read.
 	rows, err := s.db.Reader().QueryContext(ctx, `SELECT a.work_id,a.revision,j.id,j.stage,j.revision,j.projection
- FROM analyses a LEFT JOIN analysis_jobs j ON j.analysis_id=a.id AND j.revision IS NOT NULL
- WHERE a.id=? AND a.owner=? ORDER BY j.revision`, key, owner)
+ FROM analyses a JOIN works w ON w.id=a.work_id
+ LEFT JOIN analysis_jobs j ON j.analysis_id=a.id AND j.revision IS NOT NULL
+ WHERE a.id=? AND a.owner=? AND w.erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')
+ ORDER BY j.revision`, key, owner)
 	if err != nil {
 		return Snapshot{}, err
 	}

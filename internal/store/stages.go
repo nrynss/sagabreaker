@@ -103,7 +103,9 @@ func (s *Store) CreateStageJob(ctx context.Context, owner string, in StageJobInp
 	err = s.insertOwned(ctx, `INSERT INTO analysis_jobs(id,analysis_id,stage,cache_key,scope_key,session_id,
 	owner_scope,stage_version,prompt_version,schema_name,schema_hash,model,range_lo,range_hi,registry_hash,
 	through_chapter,status)
-	SELECT ?,id,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending' FROM analyses WHERE id=? AND owner=?
+	SELECT ?,a.id,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending' FROM analyses a JOIN works w ON w.id=a.work_id
+	WHERE a.id=? AND a.owner=? AND w.erasing=0
+	AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')
 	ON CONFLICT(analysis_id,cache_key) DO NOTHING`,
 		key, in.Stage, in.CacheKey, in.ScopeKey, in.SessionID, in.OwnerScope, in.StageVersion,
 		in.PromptVersion, in.SchemaName, in.SchemaHash, in.Model, in.RangeLo, in.RangeHi,
@@ -114,15 +116,17 @@ func (s *Store) CreateStageJob(ctx context.Context, owner string, in StageJobInp
 	// A conflict (rows affected 0) and a missing parent both arrive here;
 	// the lookup decides, without distinguishing a foreign analysis.
 	return scanStage(s.db.Reader().QueryRowContext(ctx, `SELECT `+stageColumns+`
-	 FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id
-	 WHERE j.analysis_id=? AND a.owner=? AND j.cache_key=?`, in.AnalysisID, owner, in.CacheKey))
+	 FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id
+	 WHERE j.analysis_id=? AND a.owner=? AND j.cache_key=? AND w.erasing=0
+	 AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')`, in.AnalysisID, owner, in.CacheKey))
 }
 
 // StageJobByID reads one stage row for its owner only.
 func (s *Store) StageJobByID(ctx context.Context, owner, jobID string) (StageJob, error) {
 	return scanStage(s.db.Reader().QueryRowContext(ctx, `SELECT `+stageColumns+`
-	 FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id
-	 WHERE j.id=? AND a.owner=?`, jobID, owner))
+	 FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id
+	 WHERE j.id=? AND a.owner=? AND w.erasing=0
+	 AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')`, jobID, owner))
 }
 
 // StageByKeelJob resolves a Keel job id to its stage row for the owning
@@ -137,8 +141,9 @@ func (s *Store) StageByKeelJob(ctx context.Context, owner, keelJobID string) (St
 		return StageJob{}, ErrNotFound
 	}
 	return scanStage(s.db.Reader().QueryRowContext(ctx, `SELECT `+stageColumns+`
-	 FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id
-	 WHERE j.keel_job_id=? AND a.owner=?`, keelJobID, owner))
+	 FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id
+	 WHERE j.keel_job_id=? AND a.owner=? AND w.erasing=0
+	 AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')`, keelJobID, owner))
 }
 
 // StageJobs lists one owner's stage rows for an analysis at one stored
@@ -152,7 +157,8 @@ func (s *Store) StageJobs(ctx context.Context, owner, analysisID string, through
 		return nil, ErrNotFound
 	}
 	var exists bool
-	if err := s.db.Reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses WHERE id=? AND owner=?)`,
+	if err := s.db.Reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses a JOIN works w ON w.id=a.work_id WHERE a.id=? AND a.owner=? AND w.erasing=0
+		AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done'))`,
 		analysisID, owner).Scan(&exists); err != nil {
 		return nil, err
 	}
@@ -162,8 +168,9 @@ func (s *Store) StageJobs(ctx context.Context, owner, analysisID string, through
 	q := `SELECT j.id,j.analysis_id,j.stage,coalesce(j.cache_key,''),j.scope_key,j.session_id,
 	j.owner_scope,j.stage_version,j.prompt_version,j.schema_name,j.schema_hash,j.model,
 	j.range_lo,j.range_hi,j.registry_hash,j.through_chapter,j.status,j.keel_job_id,j.error,coalesce(j.revision,0)
-	FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id
-	WHERE j.analysis_id=? AND a.owner=?`
+	FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id
+	WHERE j.analysis_id=? AND a.owner=? AND w.erasing=0
+	AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')`
 	args := []any{analysisID, owner}
 	if through >= 0 {
 		q += ` AND j.through_chapter=?`
@@ -200,7 +207,7 @@ func (s *Store) StageJobs(ctx context.Context, owner, analysisID string, through
 // semantics check with StageJobByID.
 func (s *Store) updateStageOwned(ctx context.Context, owner, jobID, set string, extra string, args ...any) (bool, error) {
 	q := `UPDATE analysis_jobs SET ` + set + ` WHERE id=? AND revision IS NULL` + extra +
-		` AND EXISTS(SELECT 1 FROM analyses a WHERE a.id=analysis_jobs.analysis_id AND a.owner=?)`
+		` AND EXISTS(SELECT 1 FROM analyses a JOIN works w ON w.id=a.work_id WHERE a.id=analysis_jobs.analysis_id AND a.owner=? AND w.erasing=0 AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done'))`
 	full := append([]any{}, args...)
 	full = append(full, jobID, owner)
 	res, err := s.db.Writer().ExecContext(ctx, q, full...)
@@ -251,7 +258,7 @@ func (s *Store) SetStageValidated(ctx context.Context, owner, jobID string, proj
 func (s *Store) MarkStageCommitted(ctx context.Context, owner, jobID string) error {
 	res, err := s.db.Writer().ExecContext(ctx, `UPDATE analysis_jobs SET status='committed',error=''
 	 WHERE id=? AND revision IS NOT NULL
-	 AND EXISTS(SELECT 1 FROM analyses a WHERE a.id=analysis_jobs.analysis_id AND a.owner=?)`, jobID, owner)
+	 AND EXISTS(SELECT 1 FROM analyses a JOIN works w ON w.id=a.work_id WHERE a.id=analysis_jobs.analysis_id AND a.owner=? AND w.erasing=0 AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done'))`, jobID, owner)
 	if err != nil {
 		return err
 	}
@@ -309,7 +316,7 @@ func (s *Store) RebindStageScope(ctx context.Context, owner, jobID, sessionID, s
 	}
 	res, err := s.db.Writer().ExecContext(ctx, `UPDATE analysis_jobs SET session_id=?,scope_key=?
 	 WHERE id=? AND revision IS NULL
-	 AND EXISTS(SELECT 1 FROM analyses a WHERE a.id=analysis_jobs.analysis_id AND a.owner=?)`,
+	 AND EXISTS(SELECT 1 FROM analyses a JOIN works w ON w.id=a.work_id WHERE a.id=analysis_jobs.analysis_id AND a.owner=? AND w.erasing=0 AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done'))`,
 		sessionID, scopeKey, jobID, owner)
 	if err != nil {
 		return false, err
@@ -330,22 +337,45 @@ func (s *Store) RebindStageScope(ctx context.Context, owner, jobID, sessionID, s
 // SetStageKeelJob links a stage row to the Keel job executing it. The
 // job may already have finished and committed by the time the caller
 // records the link, so committed rows accept it too (unlike the
-// pre-publication updates above).
+// pre-publication updates above). The linkage is also appended to
+// stage_keel_jobs in the same transaction: analysis_jobs.keel_job_id
+// holds only the latest attempt, and a second RunAsync overwrites
+// it, orphaning the first job's id (whose runner-side result erasure
+// must still scrub and whose cancellation revocation may still
+// need). The append is skipped only if the linkage table is absent
+// (a database that somehow never migrated -- store.Open always
+// does).
 func (s *Store) SetStageKeelJob(ctx context.Context, owner, jobID, keelJobID string) error {
 	if strings.TrimSpace(keelJobID) == "" {
 		return ErrInvalid
 	}
-	res, err := s.db.Writer().ExecContext(ctx, `UPDATE analysis_jobs SET keel_job_id=?
-	 WHERE id=? AND EXISTS(SELECT 1 FROM analyses a WHERE a.id=analysis_jobs.analysis_id AND a.owner=?)`,
+	tx, err := s.db.BeginWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE analysis_jobs SET keel_job_id=?
+	 WHERE id=? AND EXISTS(SELECT 1 FROM analyses a JOIN works w ON w.id=a.work_id WHERE a.id=analysis_jobs.analysis_id AND a.owner=? AND w.erasing=0 AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done'))`,
 		keelJobID, jobID, owner)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		_ = tx.Rollback()
 		_, err = s.StageJobByID(ctx, owner, jobID)
 		return err
 	}
-	return nil
+	var haveLinkage bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage_keel_jobs')`).Scan(&haveLinkage); err != nil {
+		return err
+	}
+	if haveLinkage {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO stage_keel_jobs(analysis_job_id,keel_job_id) VALUES(?,?)`,
+			jobID, keelJobID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // CommitStageScoped publishes one projection only while the reading
@@ -443,8 +473,9 @@ func (s *Store) CommitStageScoped(ctx context.Context, owner, jobID string, expe
 func (s *Store) CallsForJob(ctx context.Context, owner, jobID string) ([]Call, error) {
 	rows, err := s.db.Reader().QueryContext(ctx, `SELECT c.id,c.job_id,c.model,r.body
 	 FROM model_calls c JOIN analysis_jobs j ON j.id=c.job_id
-	 JOIN analyses a ON a.id=j.analysis_id LEFT JOIN raw_replies r ON r.call_id=c.id
-	 WHERE c.job_id=? AND a.owner=? ORDER BY c.rowid`, jobID, owner)
+	 JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id LEFT JOIN raw_replies r ON r.call_id=c.id
+	 WHERE c.job_id=? AND a.owner=? AND w.erasing=0
+	 AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done') ORDER BY c.rowid`, jobID, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -474,11 +505,13 @@ const uncertainWhere = `j.revision IS NULL AND coalesce(j.validated_projection,'
 func (s *Store) HasPendingAttempt(ctx context.Context, owner, jobID string) (bool, error) {
 	var found bool
 	err := s.db.Reader().QueryRowContext(ctx, `SELECT EXISTS(
-	 SELECT 1 FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id
+	 SELECT 1 FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id
 	 JOIN model_calls c ON c.job_id=j.id
 	 LEFT JOIN raw_replies r ON r.call_id=c.id
 	 LEFT JOIN inference_charges ch ON ch.ref=c.id
-	 WHERE j.id=? AND a.owner=? AND `+uncertainWhere+`)`, jobID, owner).Scan(&found)
+	 WHERE j.id=? AND a.owner=? AND w.erasing=0
+	 AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')
+	 AND `+uncertainWhere+`)`, jobID, owner).Scan(&found)
 	return found, err
 }
 
@@ -493,11 +526,13 @@ type UncertainAttempt struct {
 // projection.
 func (s *Store) UncertainAttempts(ctx context.Context, owner string) ([]UncertainAttempt, error) {
 	rows, err := s.db.Reader().QueryContext(ctx, `SELECT j.id,j.analysis_id,j.stage,c.id,c.model,j.status
-	 FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id
+	 FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id
 	 JOIN model_calls c ON c.job_id=j.id
 	 LEFT JOIN raw_replies r ON r.call_id=c.id
 	 LEFT JOIN inference_charges ch ON ch.ref=c.id
-	 WHERE a.owner=? AND `+uncertainWhere+` ORDER BY c.rowid`, owner)
+	 WHERE a.owner=? AND w.erasing=0
+	 AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')
+	 AND `+uncertainWhere+` ORDER BY c.rowid`, owner)
 	if err != nil {
 		return nil, err
 	}

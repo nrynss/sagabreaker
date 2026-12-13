@@ -56,15 +56,25 @@ func RegisterReader(mux *http.ServeMux, db *store.Store, admission *analysis.Adm
 	// Atlas reads are always available over stored projections; the
 	// gated detail POST needs the shared admission stages. Building
 	// them here keeps app wiring to this one registration call. One
-	// Stages coordinator (one Cache) is shared by the atlas detail
-	// promoter and the recap service.
+	// Stages coordinator (one Cache, one job Runner) is shared by the
+	// atlas detail promoter, the recap service and the eraser: the
+	// eraser invalidates cache keys on that same Cache instance (the
+	// Keel invalidation guarantee covers one instance -- see
+	// reader/erase.go) and cancels stage jobs on that same Runner.
+	// The cache and runner open even with admission disabled so
+	// DELETE /works/{work} can still invalidate durable entries and
+	// resume persisted erasures.
+	cache, err := analysis.OpenCache(context.Background(), db)
+	if err != nil {
+		return nil, err
+	}
+	runner, keelEraser, err := reader.OpenEraseRunner(context.Background(), db, stream.New(stream.Config{}), 4, cache)
+	if err != nil {
+		return nil, err
+	}
 	var stages *analysis.Stages
 	if admission != nil {
-		cache, err := analysis.OpenCache(context.Background(), db)
-		if err != nil {
-			return nil, err
-		}
-		stages = analysis.NewStages(db, admission, cache, nil)
+		stages = analysis.NewStages(db, admission, cache, runner)
 	}
 	atlasAPI, atlasCreate, err := newAtlasAPI(db, r, admission, g, stages)
 	if err != nil {
@@ -79,9 +89,20 @@ func RegisterReader(mux *http.ServeMux, db *store.Store, admission *analysis.Adm
 	if err != nil {
 		return nil, err
 	}
+	eraser := reader.NewEraser(reader.EraseConfig{
+		Store: db, Reader: r, Cache: cache, Runner: runner, Keel: keelEraser, Detail: atlasAPI.detail,
+	})
 	h.ctx, h.cancel = context.WithCancel(context.Background())
-	a := &api{db, r}
+	a := &api{db: db, reader: r, eraser: eraser}
 	a.register(mux, h, create, atlasAPI, atlasCreate, recapAPI, recapCreate)
+	// Restart resume (T6.1): replay every persisted incomplete
+	// erasure before serving. Access to those footprints has stayed
+	// revoked since their BeginErase committed; a failure here is
+	// returned rather than serving a half-erased library as healthy.
+	if err := eraser.ResumeIncomplete(context.Background()); err != nil {
+		atlasAPI.Close()
+		return nil, err
+	}
 	return h, nil
 }
 

@@ -52,8 +52,9 @@ func (s *Store) VerifyEvidence(ctx context.Context, owner, analysisID string, th
 func (s *Store) Evidence(ctx context.Context, owner, analysisID string, through int, key string) (evidence.Passage, error) {
 	var data string
 	err := s.db.Reader().QueryRowContext(ctx, `SELECT e.passage FROM evidence e
- JOIN analyses a ON a.id=e.analysis_id
- WHERE a.owner=? AND a.id=? AND e.through_chapter=? AND e.id=? AND e.status='exact'`,
+ JOIN analyses a ON a.id=e.analysis_id JOIN works w ON w.id=a.work_id
+ WHERE a.owner=? AND a.id=? AND e.through_chapter=? AND e.id=? AND e.status='exact' AND w.erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')`,
 		owner, analysisID, through, key).Scan(&data)
 	if err != nil {
 		return evidence.Passage{}, err

@@ -715,7 +715,8 @@ func (s *Store) Cast(ctx context.Context, owner, analysisID string, through int)
 	}
 	defer tx.Rollback()
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses WHERE id=? AND owner=?)`,
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses a JOIN works w ON w.id=a.work_id WHERE a.id=? AND a.owner=? AND w.erasing=0
+		AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done'))`,
 		analysisID, owner).Scan(&exists); err != nil {
 		return StoredCast{}, err
 	}
@@ -948,7 +949,8 @@ func (s *Store) EvidenceByPassage(ctx context.Context, owner, analysisID string,
 	}
 	defer tx.Rollback()
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses WHERE id=? AND owner=?)`,
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses a JOIN works w ON w.id=a.work_id WHERE a.id=? AND a.owner=? AND w.erasing=0
+		AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done'))`,
 		analysisID, owner).Scan(&exists); err != nil {
 		return "", err
 	}
@@ -995,8 +997,9 @@ func (s *Store) StageProjection(ctx context.Context, owner, analysisID, stage st
 	var data []byte
 	var rev int64
 	err := s.db.Reader().QueryRowContext(ctx, `SELECT j.projection,j.revision FROM analysis_jobs j
-		JOIN analyses a ON a.id=j.analysis_id
-		WHERE a.owner=? AND a.id=? AND j.stage=? AND j.through_chapter=? AND j.revision IS NOT NULL
+		JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id
+		WHERE a.owner=? AND a.id=? AND j.stage=? AND j.through_chapter=? AND j.revision IS NOT NULL AND w.erasing=0
+		AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')
 		ORDER BY j.revision DESC LIMIT 1`, owner, analysisID, stage, through).Scan(&data, &rev)
 	if err != nil {
 		return nil, 0, err
@@ -1024,7 +1027,8 @@ func (s *Store) CastRegistryHash(ctx context.Context, owner, analysisID string, 
 	}
 	defer tx.Rollback()
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses WHERE id=? AND owner=?)`,
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analyses a JOIN works w ON w.id=a.work_id WHERE a.id=? AND a.owner=? AND w.erasing=0
+		AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done'))`,
 		analysisID, owner).Scan(&exists); err != nil {
 		return "", err
 	}

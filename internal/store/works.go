@@ -79,14 +79,16 @@ func (s *Store) createWork(ctx context.Context, owner, title string, source []by
 func (s *Store) Work(ctx context.Context, owner, key string) (Work, error) {
 	var w Work
 	err := s.db.Reader().QueryRowContext(ctx, `SELECT id,title,edition_hash,size_bytes,public FROM works
- WHERE id=? AND (owner=? OR public=1)`, key, owner).Scan(&w.ID, &w.Title, &w.EditionHash, &w.SizeBytes, &w.Public)
+ WHERE id=? AND (owner=? OR public=1) AND erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=? AND eo.work_id=works.id AND eo.state<>'done')`, key, owner, owner).Scan(&w.ID, &w.Title, &w.EditionHash, &w.SizeBytes, &w.Public)
 	return w, err
 }
 
 func (s *Store) Original(ctx context.Context, owner, key string) ([]byte, error) {
 	var blob, author string
 	err := s.db.Reader().QueryRowContext(ctx, `SELECT original_id,owner FROM works
- WHERE id=? AND (owner=? OR public=1)`, key, owner).Scan(&blob, &author)
+ WHERE id=? AND (owner=? OR public=1) AND erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=? AND eo.work_id=works.id AND eo.state<>'done')`, key, owner, owner).Scan(&blob, &author)
 	if err != nil {
 		return nil, err
 	}

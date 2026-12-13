@@ -116,7 +116,8 @@ func (s *Store) questionByKey(ctx context.Context, owner, key string, in Questio
 const visibleQuestion = `SELECT q.snapshot FROM questions q
  JOIN reading_sessions s ON s.id=q.session_id AND s.owner=q.owner AND q.scope_revision=s.scope_revision
  JOIN works w ON w.id=s.work_id
- WHERE q.owner=? AND q.id=? AND (w.owner=s.owner OR w.public=1)`
+ WHERE q.owner=? AND q.id=? AND (w.owner=s.owner OR w.public=1) AND w.erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=q.owner AND eo.work_id=w.id AND eo.state<>'done')`
 
 func (s *Store) Question(ctx context.Context, owner, ref string) (Question, error) {
 	var data string
