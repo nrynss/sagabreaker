@@ -35,13 +35,20 @@ export function openWork(source: ImportSource, through: number, signal: AbortSig
   if ('id' in source) {
     path += '/' + encodeURIComponent(source.id.trim()) + '/open'
   } else {
-    const file =
+    const picked =
       'file' in source
         ? source.file
         : new File([source.text], (source.title.trim() || 'Untitled') + '.txt', { type: 'text/plain' })
-    if (!file.size) throw new Error('Choose a file with some text.')
-    if (file.size > 5 * 1024 * 1024) throw new Error('Choose a text file of 5 MiB or less.')
-    if (!file.name.toLowerCase().endsWith('.txt')) throw new Error('Choose a UTF-8 .txt file.')
+    if (!picked.size) throw new Error('Choose a file with some text.')
+    if (picked.size > 5 * 1024 * 1024) throw new Error('Choose a file of 5 MiB or less.')
+    const lowerName = picked.name.toLowerCase()
+    const isEPUB = lowerName.endsWith('.epub')
+    if (!isEPUB && !lowerName.endsWith('.txt')) throw new Error('Choose a UTF-8 .txt or .epub file.')
+    // Browsers label .epub files inconsistently; the API expects an
+    // epub (or octet-stream) multipart part, so normalize the type.
+    const file = isEPUB
+      ? new File([picked], picked.name, { type: 'application/epub+zip' })
+      : picked
     body = new FormData()
     body.set('file', file)
   }

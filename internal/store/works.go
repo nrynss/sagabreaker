@@ -11,6 +11,7 @@ import (
 
 	"github.com/nrynss/keel/id"
 	"github.com/nrynss/keel/mediastore"
+	"github.com/nrynss/sagabreaker/internal/ingest/epub"
 )
 
 type Work struct {
@@ -50,9 +51,13 @@ func (s *Store) createWork(ctx context.Context, owner, title string, source []by
 		return Work{}, err
 	}
 	w := Work{ID: key, Title: title, EditionHash: fmt.Sprintf("%x", sha256.Sum256(source)), SizeBytes: len(source), Public: public}
+	contentType := "text/plain"
+	if epub.IsEPUB(source) {
+		contentType = "application/epub+zip"
+	}
 	// Even public editions use private blobs. Only a work lookup grants access.
 	blob, err := s.media.Persist(ctx, bytes.NewReader(source), mediastore.Put{
-		Owner: owner, Group: key, ContentType: "text/plain", Visibility: mediastore.Private,
+		Owner: owner, Group: key, ContentType: contentType, Visibility: mediastore.Private,
 	})
 	if err != nil {
 		return Work{}, err

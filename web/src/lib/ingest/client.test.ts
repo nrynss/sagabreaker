@@ -31,6 +31,18 @@ it('loads public IDs and rejects unsupported or oversized files before sending',
   expect(spy).toHaveBeenCalledTimes(1)
 })
 
+it('sends .epub uploads as application/epub+zip multipart parts', async () => {
+  const spy = vi.spyOn(window, 'fetch').mockResolvedValue(Response.json(work))
+  const signal = new AbortController().signal
+  await openWork({ file: new File(['PK\x03\x04fake'], 'bell.epub') }, 0, signal)
+  expect(spy).toHaveBeenCalledTimes(1)
+  const options = spy.mock.calls[0][1] as RequestInit
+  const body = options.body as FormData
+  const part = body.get('file') as File
+  expect(part.name).toBe('bell.epub')
+  expect(part.type).toBe('application/epub+zip')
+})
+
 it.each([false, true])('highlights original UTF-8 text, preamble = %s', async (preamble) => {
   const user = userEvent.setup()
   const before = (preamble ? 'Prologue' : 'Chapter 1') + '\n\nCafé 🌊 greeted '

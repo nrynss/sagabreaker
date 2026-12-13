@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/nrynss/sagabreaker/internal/ingest"
+	"github.com/nrynss/sagabreaker/internal/ingest/epub"
 )
 
 // Document rebuilds the reversible map from immutable source bytes on demand.
@@ -18,9 +19,20 @@ func (s *Store) Document(ctx context.Context, owner, workID string) (*ingest.Doc
 	if err != nil {
 		return nil, err
 	}
-	d, err := ingest.Parse(raw)
-	if err != nil {
-		return nil, err
+	var d *ingest.Document
+	if epub.IsEPUB(raw) {
+		// The stored original stays the EPUB archive; the document
+		// indexes its extracted text with the archive hash identity.
+		res, perr := epub.Parse(raw)
+		if perr != nil {
+			return nil, perr
+		}
+		d = res.Document
+	} else {
+		d, err = ingest.Parse(raw)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if d.EditionHash != w.EditionHash {
 		return nil, errors.New("original edition checksum mismatch")
