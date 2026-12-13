@@ -27,20 +27,46 @@ describe('auth api client', () => {
     )
     await expect(fetchSession(enabled.fetchFn)).resolves.toEqual({
       email_enabled: true,
-      account: { email: 'a@x.dev' },
+      operator: false,
+      account: { email: 'a@x.dev', operator: false },
     })
     expect(enabled.calls[0]?.url).toBe('/auth/session')
 
     const disabled = recorder(() => Response.json({ email_enabled: false, account: null }))
     await expect(fetchSession(disabled.fetchFn)).resolves.toEqual({
       email_enabled: false,
+      operator: false,
       account: null,
     })
 
     const signedOut = recorder(() => Response.json({ email_enabled: true, account: null }))
     await expect(fetchSession(signedOut.fetchFn)).resolves.toEqual({
       email_enabled: true,
+      operator: false,
       account: null,
+    })
+
+    // Operator flag (T9.2): either the account-level or the
+    // top-level field marks the session as an operator.
+    const operator = recorder(() =>
+      Response.json({
+        email_enabled: true,
+        operator: true,
+        account: { email: 'op@x.dev', operator: true },
+      }),
+    )
+    await expect(fetchSession(operator.fetchFn)).resolves.toEqual({
+      email_enabled: true,
+      operator: true,
+      account: { email: 'op@x.dev', operator: true },
+    })
+    const operatorTopOnly = recorder(() =>
+      Response.json({ email_enabled: true, operator: true, account: { email: 'op@x.dev' } }),
+    )
+    await expect(fetchSession(operatorTopOnly.fetchFn)).resolves.toEqual({
+      email_enabled: true,
+      operator: true,
+      account: { email: 'op@x.dev', operator: true },
     })
   })
 

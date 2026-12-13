@@ -31,6 +31,69 @@ func (s *Store) CreatePublicEdition(ctx context.Context, owner, title string, so
 	return s.createWork(ctx, owner, title, source, true, nil)
 }
 
+// PublishWork marks one of the caller's own works public (T9.2,
+// operator publish). The caller passes its account id (resolved
+// server-side from the account session by the HTTP layer); the work
+// must be owned by exactly that id — an anonymous-owned work does
+// not qualify until sign-in migration has moved it to the account.
+// It reports whether the work was already public, so a repeat publish
+// is idempotent. A missing work, a foreign work and an erasing/erased
+// work are all ErrNotFound, indistinguishable to callers. Publishing
+// changes only works.public: it does not share the owner's analyses
+// or sessions — other readers provision their own on the now-public
+// work (T8.2), and the owner's later erasure takes the existing
+// public-reader footprint path (works row and blob preserved).
+func (s *Store) PublishWork(ctx context.Context, accountID, workID string) (alreadyPublic bool, err error) {
+	if strings.TrimSpace(accountID) == "" || strings.TrimSpace(workID) == "" {
+		return false, ErrInvalid
+	}
+	tx, err := s.db.BeginWrite(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var owner string
+	var public, erasing int
+	err = tx.QueryRowContext(ctx, `SELECT owner,public,erasing FROM works WHERE id=?`, workID).
+		Scan(&owner, &public, &erasing)
+	if err != nil {
+		return false, err
+	}
+	if owner != accountID {
+		return false, ErrNotFound
+	}
+	if erasing != 0 {
+		return false, errErased()
+	}
+	var erasingForOwner bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM erase_operations
+		WHERE owner=? AND work_id=? AND state<>'done')`, accountID, workID).Scan(&erasingForOwner); err != nil {
+		return false, err
+	}
+	if erasingForOwner {
+		return false, errErased()
+	}
+	if public != 0 {
+		return true, nil
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE works SET public=1
+		WHERE id=? AND owner=? AND erasing=0`, workID, accountID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
 // ImportWork owns a new private upload until finish hands it to the reader.
 // If indexing, opening the session or delivery fails, remove only this new
 // work and its dependents. Existing works never take this path.

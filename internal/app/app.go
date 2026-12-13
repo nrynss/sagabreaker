@@ -22,6 +22,9 @@ type Settings struct {
 	apiKey, passcode string
 	rates            store.Rates
 	email            *httpapi.EmailConfig
+	// operators is the canonical-email publish allowlist (T9.2);
+	// empty means nobody can publish.
+	operators map[string]bool
 }
 
 func LoadSettings(getenv func(string) string) (Settings, error) {
@@ -51,6 +54,14 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 		return Settings{}, err
 	}
 	s.email = email
+	// Operator publish allowlist (T9.2): comma-separated canonical
+	// emails; empty/unset means nobody is an operator. A malformed
+	// entry fails startup (see httpapi.ParseOperatorEmails).
+	operators, err := httpapi.ParseOperatorEmails(getenv("SAGABREAKER_OPERATOR_EMAILS"))
+	if err != nil {
+		return Settings{}, err
+	}
+	s.operators = operators
 	return s, nil
 }
 
@@ -78,7 +89,7 @@ func New(s Settings) (*Service, error) {
 	if err != nil {
 		return nil, errors.Join(err, storage.Close())
 	}
-	questions, err := httpapi.RegisterReaderWithAuth(mux, storage, admission, s.passcode, s.email)
+	questions, err := httpapi.RegisterReaderWithAuthAndOperators(mux, storage, admission, s.passcode, s.email, s.operators)
 	if err != nil {
 		return nil, errors.Join(err, storage.Close())
 	}

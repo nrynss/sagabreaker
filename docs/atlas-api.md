@@ -425,6 +425,61 @@ POST /auth/logout                             → 200 { "ok": true }
   still send `X-Passcode` (or the `passcode` cookie) as before;
   clients send the header only when a passcode is set.
 
+## Operator publish (T9.2)
+
+An operator — a signed-in account whose email is on the
+server-side `SAGABREAKER_OPERATOR_EMAILS` allowlist (comma-separated
+canonical emails: trimmed, NFC-normalised, wholly lower-cased;
+empty/unset means nobody is an operator, and a malformed entry
+fails startup) — can publish one of their own uploaded books:
+
+```
+POST /works/{work}/publish        (empty body, or {} as JSON)
+  → 200 { "public": true, "already": bool, "work_id": "…" }
+```
+
+- **Authorization is account + allowlist only.** The caller must
+  resolve to a valid `__Host-saga_account` session whose stored
+  email is allowlisted. The anonymous `saga_reader` identity never
+  qualifies — not with the shared passcode either: a passcode is
+  not an identity an allowlist can name. An anonymous upload
+  becomes publishable after its owner signs in from the same
+  browser, because sign-in migration moves the work to the account.
+- **Ownership is exact.** The work's stored `owner` must equal the
+  caller's account id; the flip to `public=1` happens in the same
+  write transaction that checks this.
+- **Indistinguishable refusals.** Signed out, non-operator,
+  foreign work, missing work and erasing/erased work all answer
+  the shared `404 not_found` ("Book or session unavailable."),
+  identical to every other works route — the endpoint reveals
+  neither the allowlist nor a work's existence. Publishing is
+  idempotent: an already-public own work answers
+  `200 {public:true, already:true}`.
+- **Session flag.** `GET /auth/session` reports the flag
+  server-side (`account.operator`, mirrored as top-level
+  `operator`; `false` when signed out), which only gates the web
+  client's Publish button. The endpoint re-checks on every call.
+- **No retroactive sharing.** Publishing flips visibility only: it
+  does not share the publisher's analyses, sessions or stage rows.
+  Other readers open the now-public work and provision their own
+  analyses on it (T8.2) — a fresh reader gets `created:true`, and
+  public whole-work stages still replay through the shared public
+  stage cache exactly as for corpus editions.
+- **Erasure afterwards is the public-edition rule.** The
+  publisher's `DELETE /works/{id}` removes only their own
+  footprint (analyses, sessions, caller-scoped cache keys) and
+  preserves the works row, blob and every other reader — the same
+  `public_reader` path corpus-imported editions take (see
+  `docs/privacy-erase.md` and “Erasure interaction” in
+  `docs/operations.md`). Removing a published edition itself
+  remains an operator action on the data volume.
+
+The relationship export panel's rendered diagram preview is
+client-only: the exporter text (visible cast only, reader limits
+enforced by the scoped inputs) is rendered locally by a
+lazy-loaded Mermaid chunk under `securityLevel:'strict'`, with the
+code preview always available below it.
+
 ## Fixture mode
 
 With `SAGABREAKER_FIXTURE=true` no API key is required and no

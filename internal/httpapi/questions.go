@@ -53,11 +53,20 @@ func RegisterReader(mux *http.ServeMux, db *store.Store, admission *analysis.Adm
 // while email was enabled still resolve and still satisfy the paid
 // gate (via protectPaid).
 func RegisterReaderWithAuth(mux *http.ServeMux, db *store.Store, admission *analysis.Admission, passcode string, emailCfg *EmailConfig) (*QuestionAPI, error) {
+	return RegisterReaderWithAuthAndOperators(mux, db, admission, passcode, emailCfg, nil)
+}
+
+// RegisterReaderWithAuthAndOperators is RegisterReaderWithAuth plus
+// the operator allowlist for publish (T9.2, canonical addresses from
+// ParseOperatorEmails). A nil/empty set means nobody is an operator:
+// POST /works/{work}/publish then refuses everyone with the shared
+// 404 and /auth/session reports operator:false.
+func RegisterReaderWithAuthAndOperators(mux *http.ServeMux, db *store.Store, admission *analysis.Admission, passcode string, emailCfg *EmailConfig, operators map[string]bool) (*QuestionAPI, error) {
 	g, err := gate.New(gate.Config{Passcode: passcode, TrustedProxies: []netip.Prefix{}})
 	if err != nil {
 		return nil, err
 	}
-	auth, err := NewAuthService(db, emailCfg)
+	auth, err := NewAuthServiceWithOperators(db, emailCfg, operators)
 	if err != nil {
 		return nil, err
 	}

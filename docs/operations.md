@@ -92,6 +92,7 @@ All configuration is environment variables
 | `SAGABREAKER_RESEND_API_KEY_FILE` | *(unset)* | Path to a file holding the Resend key (container secret). The file is trimmed; an unreadable or empty file fails startup. |
 | `SAGABREAKER_EMAIL_FROM` | `Sagabreaker <sign-in@send.nryn.dev>` | Sender for sign-in codes; an address or `Name <address>` on one line. Invalid values fail startup. The domain must be verified in Resend (shared with Keystone). |
 | `SAGABREAKER_RESEND_API_BASE` | `https://api.resend.com` | Resend API base URL (tests point it at a fake Resend). |
+| `SAGABREAKER_OPERATOR_EMAILS` | *(unset/empty = nobody is an operator)* | Comma-separated canonical emails allowed to publish their own uploads via `POST /works/{id}/publish` (T9.2). Entries are trimmed/NFC/lower-cased; a malformed entry fails startup. Publish requires an account session on this list — the passcode alone never qualifies. See “Operator publish (T9.2)” below. |
 | `SAGABREAKER_LIVE_CHECK` | *(unset)* | One-off paid savant live check only (`docs/provider.md`); not a service setting. |
 | `SAGABREAKER_PROXY` | `http://127.0.0.1:8080` | Vite dev-server proxy target only. |
 | `SAGABREAKER_BIND` | `127.0.0.1:8080` | Compose only: host bind for the published port. |
@@ -149,6 +150,23 @@ while the anonymous passcode flow is unchanged. Rotating the Resend
 key follows “Rotating secrets” below; existing account sessions stay
 valid across a key rotation (only new codes use the new key) and are
 revoked only by sign-out or expiry.
+
+### Operator publish (T9.2)
+
+`SAGABREAKER_OPERATOR_EMAILS` lists the account emails allowed to
+publish their own uploads (`POST /works/{id}/publish`, see
+`docs/atlas-api.md` “Operator publish (T9.2)”): a signed-in
+operator marks their own work public, idempotently; everyone else
+gets the shared indistinguishable 404. To enable it on a host, put
+the operator's sign-in email on that one line in
+`/srv/sagabreaker/.env` and recreate the service — an empty value
+is the safe default (nobody can publish) and is what
+`deploy/.env.example` ships. Publishing flips only `works.public`:
+it does not share the publisher's analyses (other readers
+provision their own, T8.2), and erasure afterwards follows the
+public-edition rule below — the publisher's DELETE removes only
+their footprint and preserves the edition for other readers,
+exactly like a corpus-imported public work.
 
 ## Run (Compose + Traefik)
 
@@ -383,6 +401,10 @@ newer schema.
 whole, or only the caller's footprint on a public edition —
 analyses, sessions, questions and caller-scoped cache keys —
 while the edition and other readers remain (`docs/privacy-erase.md`).
+A work an operator published from their own upload (T9.2) follows
+the same public-edition rule: the publisher's erasure removes
+only their footprint and preserves the edition and its blob for
+every other reader.
 Erasure is resumable across restarts (persisted ledger; startup
 replays incomplete operations before serving) and access stays
 revoked throughout. Corpus precompute artifacts for a public
@@ -2523,3 +2545,57 @@ transferred digest-verified, retagged, force-recreated; rollbacks
 backup to use it) and `t89-castfix` retained. Post-deploy healthy/
 `configured`, edge `/auth/session` `email_enabled:true`, `email`
 column confirmed dropped, siblings untouched, ledger still **25**.
+
+## Mermaid preview + operator publish deploy (T9.2, #80)
+
+Deployed 2026-12-13 on foleyflow: lazy rendered Mermaid preview in
+the relationship export panel (visibility-gated dynamic import,
+strict security, sanitised SVG, code fallback) and operator
+publish (`POST /works/{id}/publish` behind
+`SAGABREAKER_OPERATOR_EMAILS`, `/auth/session` `operator` flag,
+header Publish button for operators). Image
+`sha256:63b0df8ef64667458155886b4e8d7c20bef5fb0362babb5b013b266c7a9c19be`
+(tags `sagabreaker:t92-mermaid` + `:local`) after pre-deploy backup
+`sagabreaker-backup-pre-t92mermaid-20261213.tgz` (693,407 bytes,
+sha256 `f59a077d455fff41a262b13a4d30aeeae80b92002abcacba9c914d6f8de56f28`),
+transferred digest-verified identical on the host, retagged,
+force-recreated; rollback `t91-fix` (`b8e6e8e9…`) retained. An
+empty `SAGABREAKER_OPERATOR_EMAILS=` line was added to
+`/srv/sagabreaker/.env` (one line, value length 0, verified by
+count/length only): **nobody is an operator in production yet** —
+the repo owner must put their own sign-in email on that line and
+recreate the service to enable publishing; until then every
+publish attempt is the shared 404, and the mechanism itself is
+covered by the fake-Resend Go suite plus the `operator:false`
+session/manual checks below. Post-deploy: container healthy/
+`configured`, edge `/auth/session` →
+`{"email_enabled":true,"operator":false,"account":null}`,
+siblings untouched (`kindread` 200, `ripple` 401, container
+uptimes continuous), and a real-browser check on
+`sagabreaker.nryn.dev` showed zero Mermaid-chunk requests before
+the export panel scrolled into view, one `mermaid.core` chunk
+after, and the rendered relationship diagram (Ana Ruiz/Ivo/Sana/
+Tomas Vale/Mina/Rue/Lúcia Vale with mentor/estranged/kin edges)
+above the unchanged code preview; the main index chunk contains
+no `mermaidAPI` strings. Charge ledger: **26 rows before and
+after this deploy** (unchanged by it; no provider calls were
+made — note the count was already 26 when this deploy began, one
+row above the 25 recorded at the T9.1 remediation).
+
+**Remediation redeploy (same day, T9.2 round 2):** stale-preview
+invalidation, rendered-diagram entity fix (decode exporter
+entities for the render input only; the code preview is
+unchanged), sanitizer `url()`/`<handler>` hardening, and reactive
+theme re-rendering. Image
+`sha256:b2c2eabb04a622bd18c6ebb0ec507fc1a071b27e9104cb64fc2287210123523b`
+(tags `sagabreaker:t92-renderfix` + `:local`) after pre-deploy
+backup `sagabreaker-backup-pre-t92renderfix-20261213.tgz`
+(693,399 bytes, sha256
+`add618797d28e08b86da5d2ad102683694ce2b8813c2cfbe0934de0431c695dc`),
+transferred digest-verified, retagged, force-recreated; rollback
+`t92-mermaid` (`63b0df8e…`) retained. Post-deploy healthy/
+`configured`, edge `/auth/session` `operator:false`, main index
+chunk has no `mermaidAPI` strings, real-browser check on
+`sagabreaker.nryn.dev` rendered the relationship diagram with
+zero Mermaid requests before scroll, siblings untouched, ledger
+**26 before and after** (no provider calls this round).

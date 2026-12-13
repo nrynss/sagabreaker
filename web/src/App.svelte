@@ -39,6 +39,7 @@
     type ExplorerData,
   } from './lib/atlas/explorer/fixtures'
   import OpenBook from './lib/ingest/OpenBook.svelte'
+  import PublishButton from './lib/ingest/PublishButton.svelte'
   import Questions from './lib/reader/Questions.svelte'
   import RecapPanel from './lib/recap/Recap.svelte'
   import {
@@ -224,14 +225,27 @@
   // sending X-Passcode only when it is set.
   let accountEmail = $state<string | null>(null)
   let emailEnabled = $state(false)
+  // Operator allowlist flag (T9.2), server-computed in
+  // /auth/session; only gates the header Publish button. Refreshed
+  // after sign-in (the verify response carries no operator flag).
+  let accountOperator = $state(false)
   function onAccountSignedIn(email: string) {
     accountEmail = email
     passcodeNeeded = false
     passcodeRejected = false
     provisionRetry++
+    fetchSession()
+      .then((session) => {
+        accountOperator = session.operator
+        accountEmail = session.account?.email ?? email
+      })
+      .catch(() => {
+        accountOperator = false
+      })
   }
   function onAccountSignedOut() {
     accountEmail = null
+    accountOperator = false
   }
   function needsPasscode(error: unknown): boolean {
     return (
@@ -720,6 +734,7 @@
       .then((session) => {
         emailEnabled = session.email_enabled
         accountEmail = session.account?.email ?? null
+        accountOperator = session.operator
         if (accountEmail) {
           passcodeNeeded = false
           passcodeRejected = false
@@ -770,6 +785,9 @@
   </label>
   <div class="tools">
     <Account {emailEnabled} {accountEmail} onSignedIn={onAccountSignedIn} onSignedOut={onAccountSignedOut} />
+    {#key remote?.id ?? ''}
+      <PublishButton workId={remote?.id ?? null} operator={accountOperator} />
+    {/key}
     <OpenBook
       onopen={(work) => {
         imported = work

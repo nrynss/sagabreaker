@@ -352,6 +352,11 @@ func tokenHash(token string) string {
 type AuthService struct {
 	db  *store.Store
 	cfg *EmailConfig
+	// operators is the canonical-email allowlist for operator
+	// publish (T9.2): canonicalAddress forms of the configured
+	// SAGABREAKER_OPERATOR_EMAILS entries. Empty/nil means nobody is
+	// an operator.
+	operators map[string]bool
 
 	mu          sync.Mutex
 	now         func() time.Time
@@ -365,6 +370,14 @@ type AuthService struct {
 }
 
 func NewAuthService(db *store.Store, cfg *EmailConfig) (*AuthService, error) {
+	return NewAuthServiceWithOperators(db, cfg, nil)
+}
+
+// NewAuthServiceWithOperators is NewAuthService plus the operator
+// allowlist for publish (T9.2): operators holds canonical addresses
+// (see ParseOperatorEmails). A nil/empty set means nobody is an
+// operator, so publishing is unavailable to everyone.
+func NewAuthServiceWithOperators(db *store.Store, cfg *EmailConfig, operators map[string]bool) (*AuthService, error) {
 	if cfg != nil {
 		if cfg.From == "" {
 			cfg.From = defaultFrom
@@ -379,7 +392,7 @@ func NewAuthService(db *store.Store, cfg *EmailConfig) (*AuthService, error) {
 			return nil, err
 		}
 	}
-	a := &AuthService{db: db, cfg: cfg, byAddress: map[string][]time.Time{}, byIP: map[string][]time.Time{}, byVerifyIP: map[string][]time.Time{}}
+	a := &AuthService{db: db, cfg: cfg, operators: operators, byAddress: map[string][]time.Time{}, byIP: map[string][]time.Time{}, byVerifyIP: map[string][]time.Time{}}
 	if cfg != nil && cfg.Now != nil {
 		a.now = cfg.Now
 	} else {
@@ -926,19 +939,31 @@ func (a *AuthService) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 type sessionResponse struct {
-	EmailEnabled bool            `json:"email_enabled"`
-	Account      *sessionAccount `json:"account"`
+	EmailEnabled bool `json:"email_enabled"`
+	// Operator mirrors account.operator at the top level so clients
+	// can read the publish affordance without unwrapping the account
+	// (T9.2). True only for a resolved account session whose email is
+	// on the operator allowlist.
+	Operator bool            `json:"operator"`
+	Account  *sessionAccount `json:"account"`
 }
 
 type sessionAccount struct {
 	Email string `json:"email"`
+	// Operator reports whether this account's email is on the
+	// server-side SAGABREAKER_OPERATOR_EMAILS allowlist (T9.2); it
+	// only gates the client's Publish affordance — the publish
+	// endpoint re-checks server-side on every call.
+	Operator bool `json:"operator"`
 }
 
 func (a *AuthService) session(w http.ResponseWriter, r *http.Request) {
 	out := sessionResponse{EmailEnabled: a.enabled()}
 	if hasCookie(r, accountCookie, legacyAccountCookie) {
 		if _, email, ok := a.accountFromRequest(r); ok {
-			out.Account = &sessionAccount{Email: email}
+			operator := a.IsOperatorEmail(email)
+			out.Operator = operator
+			out.Account = &sessionAccount{Email: email, Operator: operator}
 		} else {
 			// Expired or revoked: report signed-out and clear both names.
 			a.clearAccountCookie(w, r)
