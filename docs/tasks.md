@@ -62,7 +62,7 @@ Connect a navigable storyline, answer panel, evidence drawer and chapter-safe re
 
 ## P6 Scale and release
 
-Measure long-context quality, test private deletion, deploy and prepare the entry.
+Measure long-context quality, test private deletion, package the service and prepare the entry.
 
 | Issue | Requires | Size | Tier |
 |---|---|---|---|
@@ -81,3 +81,19 @@ Extend the atlas with additional formats, continuity analysis, chronology and ex
 | [T7.2 Import EPUB files through the existing ingestion contract](https://github.com/nrynss/sagabreaker/issues/27) | T2.4 | M | mid |
 | [T7.3 Compare telling order with story chronology and export small graphs](https://github.com/nrynss/sagabreaker/issues/28) | T5.2 | M | mid |
 | [T7.4 Optional constellation and reproducible demo capture](https://github.com/nrynss/sagabreaker/issues/29) | T5.2 | M | mid |
+
+## P8 Production deployment
+
+Deploy the reader at `sagabreaker.nryn.dev`, verify the public atlas from a fresh browser and record the production demo. Track release evidence in [Operations](operations.md).
+
+| Issue | Requires | Size | Tier |
+|---|---|---|---|
+| [T8.1 Audit production infrastructure and confirm the deployment target](https://github.com/nrynss/sagabreaker/issues/59) | T6.3 | S | mid |
+| [T8.2 Provision analyses over HTTP and open public atlases](https://github.com/nrynss/sagabreaker/issues/60) | T4.5, T3.5 | L | frontier |
+| [T8.3 Configure production storage, secrets and service settings](https://github.com/nrynss/sagabreaker/issues/61) | T8.1 | M | frontier |
+| [T8.4 Configure DNS, Traefik routing and TLS for sagabreaker.nryn.dev](https://github.com/nrynss/sagabreaker/issues/62) | T8.1 | M | mid |
+| [T8.5 Build and deploy the production container](https://github.com/nrynss/sagabreaker/issues/63) | T8.2, T8.3 | M | frontier |
+| [T8.6 Validate live Savant and precompute public editions](https://github.com/nrynss/sagabreaker/issues/64) | T8.5 | L | frontier |
+| [T8.7 Verify the public reader end to end](https://github.com/nrynss/sagabreaker/issues/65) | T8.4, T8.6 | M | frontier |
+| [T8.8 Set up production monitoring, scheduled backups and rollback](https://github.com/nrynss/sagabreaker/issues/66) | T8.5 | M | mid |
+| [T8.9 Record the production demo and finalize submission materials](https://github.com/nrynss/sagabreaker/issues/67) | T8.7 | M | mid |

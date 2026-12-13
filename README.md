@@ -113,5 +113,6 @@ Size describes the scope of the change. Tier suggests the level of reasoning req
 | [P3 Savant and interactive reading](https://github.com/nrynss/sagabreaker/milestone/3) | 5 | Answer questions before atlas extraction, recover streams and bound paid inference. |
 | [P4 Atlas extraction](https://github.com/nrynss/sagabreaker/milestone/4) | 5 | Produce a scoped overview, cast, threads, scenes and relationship changes from a whole work. |
 | [P5 Reader experience](https://github.com/nrynss/sagabreaker/milestone/5) | 3 | Connect a navigable storyline, answer panel, evidence drawer and chapter-safe recaps. |
-| [P6 Scale and release](https://github.com/nrynss/sagabreaker/milestone/6) | 4 | Measure long-context quality, test private deletion, deploy and prepare the entry. |
+| [P6 Scale and release](https://github.com/nrynss/sagabreaker/milestone/6) | 4 | Measure long-context quality, test private deletion, package the service and prepare the entry. |
 | [P7 Optional extensions](https://github.com/nrynss/sagabreaker/milestone/7) | 4 | Extend the atlas with additional formats, continuity analysis, chronology and exports independently of the core release. |
+| [P8 Production deployment](https://github.com/nrynss/sagabreaker/milestone/8) | 9 | Deploy the public reader, verify live inference and recovery, and record the production demo. |
