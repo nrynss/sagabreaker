@@ -46,6 +46,8 @@ export interface MentionCastEntry {
   name: string
   aliases?: (string | AtlasAlias)[]
   unresolved?: boolean
+  /** Earliest telling chapter, preserved for constellation depth (T7.4). */
+  first_chapter?: number
 }
 
 /**
@@ -57,13 +59,25 @@ export interface MentionCastEntry {
 export function overviewCastCharacters(data: Pick<StorylineData, 'characters'>): MentionCastEntry[] {
   return (data.characters ?? [])
     .filter((c) => !!c && typeof c.id === 'string')
-    .map((c) => ({ id: c.id, name: c.name, aliases: c.aliases, unresolved: c.unresolved }))
+    .map((c) => ({
+      id: c.id,
+      name: c.name,
+      aliases: c.aliases,
+      unresolved: c.unresolved,
+      first_chapter: c.first_chapter,
+    }))
 }
 
 /** Visible cast: present in at least one scene (cast order), or the whole cast when no scenes exist yet. */
 export function visibleCastCharacters(data: Pick<StorylineData, 'characters' | 'scenes'>): MentionCastEntry[] {
   const characters = (data.characters ?? []).filter((c) => !!c && typeof c.id === 'string')
-  if (!data.scenes?.length) return characters.map((c) => ({ id: c.id, name: c.name, aliases: c.aliases }))
+  if (!data.scenes?.length)
+    return characters.map((c) => ({
+      id: c.id,
+      name: c.name,
+      aliases: c.aliases,
+      first_chapter: c.first_chapter,
+    }))
   const present = new Set<string>()
   for (const scene of data.scenes) {
     for (const p of scene.participants ?? []) {
@@ -71,7 +85,12 @@ export function visibleCastCharacters(data: Pick<StorylineData, 'characters' | '
     }
   }
   const visible = characters.filter((c) => present.has(c.id))
-  return (visible.length ? visible : []).map((c) => ({ id: c.id, name: c.name, aliases: c.aliases }))
+  return (visible.length ? visible : []).map((c) => ({
+    id: c.id,
+    name: c.name,
+    aliases: c.aliases,
+    first_chapter: c.first_chapter,
+  }))
 }
 
 async function getJson<T>(url: string, signal: AbortSignal | undefined, fetchFn: FetchLike | undefined): Promise<T> {

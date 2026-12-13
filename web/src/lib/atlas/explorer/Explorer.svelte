@@ -6,6 +6,7 @@
   import type { RelationTransition } from '../relationships/fold'
   import Chronology from '../chronology/Chronology.svelte'
   import RelationshipExport from '../chronology/RelationshipExport.svelte'
+  import Constellation from '../constellation/Constellation.svelte'
   import AnswerMentions from './AnswerMentions.svelte'
   import {
     overviewCastCharacters,
@@ -415,6 +416,19 @@
         scenes={scopedData.scenes}
         slider={explorer.slider}
         scopeKey={scopeKey}
+      />
+
+      <!-- T7.4: opt-in 3D constellation over the same scoped cast,
+           transitions and slider. Three.js loads lazily on explicit
+           open only; the static fallback keeps the panel usable
+           without WebGL. -->
+      <Constellation
+        characters={visibleCast}
+        transitions={transitionsList}
+        scenes={scopedData.scenes}
+        slider={explorer.slider}
+        scopeKey={scopeKey}
+        throughChapter={partial ? partialThroughChapter : 0}
       />
 
       {#if answerText}

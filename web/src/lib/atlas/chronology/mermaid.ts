@@ -49,6 +49,8 @@ export interface MermaidEdge {
   to: string
   kind: string
   direction: string
+  /** Winning folded transition's chapter, when known. Export text ignores it. */
+  chapter?: number
 }
 
 export interface MermaidGraph {
@@ -466,6 +468,7 @@ export function buildRelationshipGraph(input: RelationshipGraphInput): Relations
       to: edge.to_character_id,
       kind: edge.kind,
       direction: edge.direction,
+      chapter: edge.chapter,
     })),
   }
   const warning = graphSizeWarning(graph.nodes.length, graph.edges.length)
