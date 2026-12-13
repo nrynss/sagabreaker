@@ -636,7 +636,7 @@ type StageStatus struct {
 
 // knownAtlasStages are reported, in this order, even when no row
 // exists yet, so clients can render a stable partial picture.
-var knownAtlasStages = []string{"overview", "beats", "scenes"}
+var knownAtlasStages = []string{"overview", "beats", "scenes", "continuity"}
 
 // StageStatuses aggregates durable stage rows for one analysis at the
 // scope's effective limit, one entry per stage name: committed wins

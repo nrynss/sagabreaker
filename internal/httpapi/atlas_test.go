@@ -296,6 +296,44 @@ func charByName(t *testing.T, ov atlas.Overview, name string) atlas.Character {
 	return atlas.Character{}
 }
 
+// T7.1: the continuity GET serves stored tentative findings at the
+// session limit (here whole-work), maps unknown analyses to 404,
+// and never calls the provider on read.
+func TestAtlasContinuityRoute(t *testing.T) {
+	f := setupAtlas(t)
+	f.seedOverview(t, f.sessionID)
+	const contJSON = `{"findings":[{"key":"k1","kind":"identity","claim":"My name is Lúcia Vale came home on the final crossing of the Heron exactly six passengers","character_refs":["char2"],"quote_a":"On the final crossing of the Heron, exactly six passengers came home.","chapter_a":2,"before_a":"","after_a":"","quote_b":"My name is Lúcia Vale.","chapter_b":3,"before_b":"","after_b":"","alternative":"","alt_quote":"","alt_chapter":0,"alt_before":"","alt_after":""}]}`
+	f.ft.setHandler(func(body []byte) string {
+		if bytes.Contains(body, []byte("Audit the supplied source only")) {
+			return contJSON
+		}
+		return atlasFixtureHandler(body)
+	})
+	if _, err := f.api.atlas.atlas.RunContinuity(t.Context(), f.owner, f.analysisID, f.sessionID, atlas.ContinuityRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.ft.count()
+
+	w := f.req(t, f.cookie, "GET", f.atlasPath(f.sessionID)+"/continuity?analysis_id="+f.analysisID, "", 200, nil)
+	out := read[struct {
+		Findings []atlas.ContinuityFindingView `json:"findings"`
+	}](t, w)
+	if len(out.Findings) != 1 {
+		t.Fatalf("findings = %+v, want the one seeded tentative finding", out.Findings)
+	}
+	got := out.Findings[0]
+	if got.Kind != "identity" || got.Status != "tentative" || !strings.HasPrefix(got.ID, "cont_") {
+		t.Fatalf("finding = %+v, want identity/tentative with a Go cont_ ID", got)
+	}
+	if got.EvidenceA.Passage == nil || got.EvidenceB.Passage == nil {
+		t.Fatalf("finding anchors must carry verified passages: %+v", got)
+	}
+	f.req(t, f.cookie, "GET", f.atlasPath(f.sessionID)+"/continuity?analysis_id=unknown", "", 404, nil)
+	if f.ft.count() != calls {
+		t.Fatalf("GET continuity dispatched provider calls: %d -> %d", calls, f.ft.count())
+	}
+}
+
 // Done-when (1): an overview loads with scenes (and detail) missing.
 func TestAtlasOverviewPartialWithMissingScenes(t *testing.T) {
 	f := setupAtlas(t)
