@@ -238,19 +238,26 @@ export function chronologyGroups(entries: readonly ChronologyEntry[]): Chronolog
   return groups
 }
 
-/** One-line comparison label, e.g. `told ch3 · happens ch1`. */
+/**
+ * One-line comparison label in plain language, stated once:
+ * `Happens in chapter 1 · Told in chapter 3`. When the text states
+ * no story-time chapter, the label says so instead of guessing.
+ */
 export function chronologyLabel(entry: ChronologyEntry): string {
-  const told = `told ch${entry.beat.chapter}`
   if (!entry.known || entry.chronologyChapter === null) {
-    return `${told} · story-time order unknown`
+    return `Told in chapter ${entry.beat.chapter} · when it happens in the story isn't stated`
   }
-  return `${told} · happens ch${entry.chronologyChapter}`
+  if (entry.chronologyChapter === entry.beat.chapter) {
+    return `Happens and is told in chapter ${entry.beat.chapter}`
+  }
+  return `Happens in chapter ${entry.chronologyChapter} · Told in chapter ${entry.beat.chapter}`
 }
 
 /**
- * Movement wording for the chronology lane, from the chapter
- * comparison (`moved`), or null when happens and told chapters
- * agree or story time is unknown.
+ * Movement wording from the chapter comparison (`moved`), or null
+ * when happens and told chapters agree or story time is unknown.
+ * The chronology UI no longer renders this as a second pill: the
+ * label above already states both chapters once.
  */
 export function movementLabel(entry: ChronologyEntry): string | null {
   if (entry.moved === 'earlier') return 'happens in an earlier chapter than told'

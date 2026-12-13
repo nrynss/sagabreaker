@@ -203,6 +203,29 @@ func (s *Store) ListPublicWorks(ctx context.Context) ([]PublicWork, error) {
 	return out, nil
 }
 
+// WorkVisibility is the gate-facing visibility of one work: who owns
+// it and whether it is a public edition. It performs no identity
+// minting and no scope resolution — the HTTP gate layer peeks the
+// caller's cookies separately (T9.4 final authorization policy).
+type WorkVisibility struct {
+	Owner  string
+	Public bool
+}
+
+// WorkVisibility returns the visibility of workID, or ErrNotFound /
+// sql.ErrNoRows when no such (non-erasing) work exists.
+func (s *Store) WorkVisibility(ctx context.Context, workID string) (WorkVisibility, error) {
+	var vis WorkVisibility
+	var public int
+	err := s.db.Reader().QueryRowContext(ctx, `SELECT owner, public FROM works
+	WHERE id=? AND erasing=0`, workID).Scan(&vis.Owner, &public)
+	if err != nil {
+		return WorkVisibility{}, err
+	}
+	vis.Public = public != 0
+	return vis, nil
+}
+
 func (s *Store) Work(ctx context.Context, owner, key string) (Work, error) {
 	var w Work
 	err := s.db.Reader().QueryRowContext(ctx, `SELECT id,title,edition_hash,size_bytes,public FROM works

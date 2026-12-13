@@ -4,7 +4,6 @@
     chronologyGroups,
     chronologyLabel,
     compareChronology,
-    movementLabel,
     type ChronologyEntry,
   } from './chronology'
 
@@ -91,7 +90,7 @@
       out.push({
         kind: 'heading',
         text: 'Order unknown',
-        note: 'No story-time chapter is asserted for these beats, so they are not placed in the chronology.',
+        note: "The text doesn't state when these happen in the story, so they aren't placed in the chronology.",
       })
       for (const entry of comparison.unknown) out.push({ kind: 'entry', entry })
     }
@@ -108,7 +107,7 @@
   )
   const announcement = $derived(
     selectedEntry
-      ? `${selectedEntry.beat.title || 'Untitled beat'}, ${chronologyLabel(selectedEntry)}`
+      ? `${selectedEntry.beat.title || 'Untitled moment'}. ${chronologyLabel(selectedEntry)}`
       : '',
   )
 
@@ -179,7 +178,7 @@
 <section class="chronology" aria-labelledby="chronology-title">
   <div class="heading">
     <h3 id="chronology-title">Story chronology</h3>
-    <div class="mode-toggle" role="group" aria-label="Beat order">
+    <div class="mode-toggle" role="group" aria-label="Moment order">
       <button
         type="button"
         class="tool"
@@ -192,30 +191,31 @@
         aria-pressed={mode === 'chronology'}
         disabled={comparison.chronological.length === 0}
         title={comparison.chronological.length === 0
-          ? 'Unavailable — no beats have an asserted story-time chapter'
+          ? 'Unavailable — no moment has a stated story-time chapter'
           : undefined}
         onclick={() => (mode = 'chronology')}
       >Story chronology</button>
     </div>
   </div>
   <p class="note">
-    Telling order is where the book tells each beat; story chronology uses only beats with an
-    asserted story-time chapter. Order unknown beats are listed separately, never placed by guess.
+    Telling order is the order the book tells you things. Story chronology is the order things
+    happened in the story — shown only when the text states it. Moments whose story time
+    isn&rsquo;t stated are listed separately, never guessed.
   </p>
   {#if comparison.telling.length > 0 && comparison.chronological.length === 0}
     <p class="note">
-      Story chronology is unavailable for this scope — no beats have an asserted story-time
+      Story chronology isn&rsquo;t available here yet — no moment has a stated story-time
       chapter.
     </p>
   {/if}
 
   {#if comparison.telling.length === 0}
-    <p class="muted">No beats in this scope yet.</p>
+    <p class="muted">Nothing has been mapped in this part of the book yet.</p>
   {:else}
     {#if mode === 'chronology' && comparison.chronological.length === 0}
-      <p class="muted">No beats in this scope have an asserted story-time chapter.</p>
+      <p class="muted">No moment here has a stated story-time chapter.</p>
     {/if}
-    <ul class="beat-list" aria-label={mode === 'telling' ? 'Beats in telling order' : 'Beats in story chronology'}>
+    <ul class="beat-list" aria-label={mode === 'telling' ? 'Moments in telling order' : 'Moments in story chronology'}>
       {#each rows as row (row.kind === 'entry' ? row.entry.beat.id : row.text)}
         {#if row.kind === 'heading'}
           <li class="group-heading">
@@ -234,14 +234,8 @@
               onclick={() => select(entry.beat.id)}
               onkeydown={(event) => beatKeydown(event, entry.beat.id)}
             >
-              <span class="beat-title">{entry.beat.title || '(untitled beat)'}</span>
+              <span class="beat-title">{entry.beat.title || '(untitled moment)'}</span>
               <span class="beat-meta">{chronologyLabel(entry)}</span>
-              {#if movementLabel(entry)}
-                <span class="moved">{movementLabel(entry)}</span>
-              {/if}
-              {#if !entry.known && mode !== 'chronology'}
-                <span class="tag">order unknown</span>
-              {/if}
             </button>
           </li>
         {/if}
@@ -249,7 +243,8 @@
     </ul>
     <p class="announcer" aria-live="polite">{announcement}</p>
     <p class="help">
-      Arrow keys move between beats. Enter opens a beat's source. Esc clears the beat selection.
+      Arrow keys move between moments. Enter reads the selected moment&rsquo;s passage. Esc
+      clears the selection.
     </p>
   {/if}
 </section>
@@ -329,17 +324,16 @@
     color: var(--dim);
     font-size: 13px;
   }
-  .moved {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--accent);
-  }
-  .tag {
-    font-size: 11px;
-    color: var(--dim);
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    padding: 0 6px;
+  @media (max-width: 640px) {
+    .beat {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      padding: 10px 12px;
+    }
+    .beat-title {
+      font-weight: 600;
+    }
   }
   .tool {
     border: 1px solid var(--line);

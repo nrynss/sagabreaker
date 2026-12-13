@@ -2895,3 +2895,121 @@ siblings untouched.
   httpapi/app/atlas(+analysis) pass; full `go test ./...`
   pass; web check 0 errors, build pass (index chunk clean of
   `mermaidAPI`; lazy chunks unchanged).
+
+### Landing page + zero-inference gating (T9.4, #84) — current release
+
+Deployed image `sagabreaker:t94-landing` =
+`sha256:06a88495658e205a918f239b0f8e93cd22be0e2e024c975294c521465a99b1a3`,
+superseding `t93-fix2` (`c6f64c85…`) as the current `:local` (older
+tags retained on the host for rollback, usual
+retag-to-`:local` + force-recreate). Pre-deploy backup
+`sagabreaker-backup-pre-t94landing-20261214013000.tgz` (5.8M,
+sha256
+`6261f715138ef1e7112da2552bd1cc30cae96231dfba21a3f459fde5e34e5131`);
+digest-verified transfer (`Loaded image` ID identical on the
+host), retag, force-recreate, healthy/`configured`.
+
+- **Landing (no work open):** hero with stat strip computed from
+  the `GET /works/public` shelf (18 public editions at deploy;
+  hero showcase = largest edition within the 3.9M oversize
+  threshold, Monte Cristo 2,697,487 bytes ≈ 2.7M tokens = 67%
+  of the 4M context — the Bible at 4,336,576 bytes is larger
+  overall and is labelled on its shelf card instead), three-step
+  how-it-works, the recorded demo film
+  (`/demo.mp4`, copied from the VPS recording, SHA-256
+  `28d515ac…58156` matches `docs/submission.md`; poster from
+  `docs/assets/t8.9/q1-citation.png`), server-fed shelf cards
+  (size/≈tokens/% of 4M; loading/error-with-retry/empty states),
+  the bundled Bell demo as a distinct labelled card, the existing
+  Open Book dialog (upload/paste/Book ID with token estimates),
+  an honest feature grid, and footer credits (SubQ Savant
+  `subq-savant-1.4`, Keel, Chaaya; repo link). The header's
+  one-item work `<select>` (only the bundled Bell Book since
+  Scarlet moved to the server shelf in T9.3) is gone: the header
+  shows the open work's title plus a Library button, and the
+  brand returns to the landing. Reader behaviour after opening a
+  book is unchanged, except the chapter/passage dialog is now a
+  centred modal instead of a right-side drawer, and beat surfaces
+  use plain language ("What happened", happens/told stated once,
+  no duplicate movement/order-unknown pills).
+- **Gate policy (final):** zero-inference paths — provision
+  `start:false`, committed recap/detail replays, all GETs — are
+  rate-limited only. Dispatch paths (provision `start:true`,
+  question create, recap generate, detail dispatch) are allowed
+  by rate limit alone when the work is public, the caller holds
+  an account session for their own migrated library, or the
+  caller owns the work via the anonymous `saga_reader` cookie;
+  everyone else (including a signed-in non-owner on a private
+  work) needs the shared passcode (`403 passcode_required`).
+  The web reader provisions `start:false` on open (the stored
+  atlas renders with no unlock prompt), starts extraction only
+  via the explicit **Start atlas extraction** button, and shows
+  its single unlock prompt only for a refused live action on a
+  non-owner private work. See `docs/atlas-api.md` for the table.
+- **Passcode location (operator note):** the shared passcode is
+  now break-glass only (generated host-side in T8.3). The
+  operator can read it on the host at `/srv/sagabreaker/.env`
+  (`ssh root@167.233.247.107`) if the anonymous private path ever
+  needs it — the env var is `SAGABREAKER_PASSCODE` (see
+  `deploy/.env.example`). Public-book abuse bound is the keel
+  rate limiter plus free-tier admission.
+- **Live verification (fresh Playwright profile, edge IP via
+  host-resolver):** landing hero rendered, no work dropdown,
+  shelf loaded (18 cards); opening *A Study in Scarlet* sent
+  provision `{start:false}` with **no** `X-Passcode` header and
+  showed no unlock prompt (stages honestly pending, extraction
+  not clicked); `HEAD /demo.mp4` via the edge returned 200.
+  Ledger **41 → 46** across verification only: Bell recap
+  generate +1 (committed), the whole-work recap replay POST +3
+  (the pre-existing reader Generate/Get whole-work projection
+  validity mismatch dispatched three fallback calls instead of
+  replaying — the Δ0 replay mechanism itself is proven by the
+  backend gate-matrix tests; no reader recap logic changed this
+  round), and one Scarlet live question +1 (answer completed,
+  no prompt ever). Sibling containers untouched (IDs unchanged).
+- **Tests:** `gofmt`/`go vet` clean; `go test ./...` passes
+  except the pre-existing `internal/ingest`
+  `TestOfflineEditions` failure, reproduced identically at
+  clean HEAD `7a95a59` (unrelated to this change); web suite
+  301/301 (run with a 30s test timeout for verification under
+  host load — three default-timeout flakes pass isolated);
+  svelte-check 0 errors; production build pass with mermaid and
+  three still lazy-loaded chunks.
+
+#### Remediation round 2 (same day) — current release
+
+Deployed image `sagabreaker:t94-fix` =
+`sha256:54becd5daac43ab70531a97f4d37cb92f0a8f02885a0f1b90b421c79442ef6d6`,
+superseding `t94-landing` (`06a88495…`) as `:local` (rollback
+tags retained). Pre-deploy backup
+`sagabreaker-backup-pre-t94fix-20261214014500.tgz` (5.8M,
+sha256
+`24125ffed78c72f65e0cd830bb2d95f4dd0a6780a9d497787d5f8e7420781108`);
+digest-verified transfer, retag, force-recreate,
+healthy/`configured`. Ledger **57 before and after** (GETs
+only this round — no dispatching clicks).
+
+- **Limiter proxy parity:** `limiterOnlyHandler` now builds its
+  gate with `TrustedProxies: []netip.Prefix{}` like the main
+  gate, instead of keel's nil default (loopback/RFC1918 peers
+  trusted, X-Forwarded-For believed). Rotating XFF from a
+  private peer no longer mints fresh per-client buckets on the
+  ungated branches; per-request exactly-once limiting and
+  per-rule bucket separation unchanged. Regression test in
+  `TestProvisionGateSplitsStartFromBrowsing`.
+- **Hero stat cap:** showcase = largest shelf edition at/below
+  the 3.9M-token oversize threshold (Monte Cristo, 67%), never
+  the 4.3M-token Bible at 108%; oversize shelf cards carry
+  "larger than a single 4M call — read & search work, atlas
+  building doesn't".
+- **Verified live (fresh profile, edge):** landing screenshots
+  (desktop + mobile, viewed) show `18 public editions · The
+  Count of Monte Cristo ≈ 2.7M tokens · 67% of the 4M context`;
+  `/auth/session` and the 18-edition shelf answer; zero app
+  POSTs and zero provider calls (ledger 57 unchanged); sibling
+  container IDs unchanged.
+- **Tests:** `gofmt`/`go vet` clean; focused `-race`
+  (httpapi+app) pass; full `go test ./...` pass (16 packages,
+  including the corpus/ingest fix now on this branch); web
+  check 0 errors, `App.test.ts` green twice consecutively,
+  full web suite 301/301, production build pass.

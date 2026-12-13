@@ -195,7 +195,7 @@ it('M1: Sana node clears token beat/thread; Wren node keeps it', async () => {
   const beat = await screen.findByRole('option', { name: /A token changes hands/ })
   beat.focus()
   await user.keyboard('{Enter}')
-  await screen.findByText('Thread: The brass token')
+  await screen.findByText('Story thread: The brass token')
   expect(props.explorer.selectedBeatId).toBe('beat-token')
 
   await user.click(screen.getByRole('button', { name: 'Select Lúcia Vale in the atlas' }))
@@ -206,7 +206,7 @@ it('M1: Sana node clears token beat/thread; Wren node keeps it', async () => {
   expect(props.explorer.selectedBeatId).toBeNull()
   expect(props.explorer.selectedThreadId).toBeNull()
   expect(props.explorer.threadTitle).toBeNull()
-  expect(document.body.textContent).not.toContain('Thread:')
+  expect(document.body.textContent).not.toContain('Story thread:')
   expect(document.body.textContent).not.toContain('A token changes hands · Chapter')
 })
 
@@ -218,7 +218,7 @@ it('M1: ledger beat selected, then chapter-1 citation clears beat/thread per tar
   const ledger = await screen.findByRole('option', { name: /The ledger opens/ })
   ledger.focus()
   await user.keyboard('{Enter}')
-  await screen.findByText('Thread: The ledger')
+  await screen.findByText('Story thread: The ledger')
   expect(props.explorer.selectedBeatId).toBe('beat-ledger-opens')
 
   await user.click(screen.getByRole('button', { name: /Verified · Chapter 1/ }))
@@ -226,7 +226,7 @@ it('M1: ledger beat selected, then chapter-1 citation clears beat/thread per tar
   expect(props.explorer.selectedThreadId).toBeNull()
   expect(props.explorer.threadTitle).toBeNull()
   expect(props.explorer.highlightedPassage).toMatchObject({ chapter: 1 })
-  expect(document.body.textContent).not.toContain('Thread:')
+  expect(document.body.textContent).not.toContain('Story thread:')
 })
 
 it('every fixture transition quote is verbatim in its claimed chapter', () => {
@@ -342,7 +342,7 @@ it('scope switch clears selection, labels, thread title, suggestions and moves f
   const beat = screen.getByRole('option', { name: /A token changes hands/ })
   beat.focus()
   await user.keyboard('{Enter}')
-  await screen.findByText('Thread: The brass token')
+  await screen.findByText('Story thread: The brass token')
 
   const node = screen.getByRole('button', { name: 'Select Mina in the atlas' })
   node.focus()
@@ -367,7 +367,7 @@ it('scope switch clears selection, labels, thread title, suggestions and moves f
   const text = view.container.textContent ?? ''
   expect(text).not.toContain('Lúcia Vale')
   expect(text).not.toContain('Ask about Lúcia Vale?')
-  expect(text).not.toContain('Thread:')
+  expect(text).not.toContain('Story thread:')
   expect(text).not.toContain('A token changes hands · Chapter')
 
   // Restricted-only naming is shown instead.

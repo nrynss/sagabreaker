@@ -267,9 +267,7 @@
   const emptyMessage = $derived(
     scenesStage?.status === 'committed'
       ? 'No scenes recorded yet.'
-      : scenesStage
-        ? `Scene extraction hasn't run for this edition yet. (Scene stage: ${scenesStage.status}.)`
-        : "Scene extraction hasn't run for this edition yet.",
+      : "Scene extraction hasn't run for this edition yet — scenes will appear here once it has.",
   )
 
   const range = $derived(visibleAxisRange(axis, PLOT_WIDTH))
@@ -322,12 +320,20 @@
     }),
   )
 
+  /** Plain-language chapter line for a moment: told where, and when it happens if stated. */
+  function beatMeta(beat: AtlasBeat): string {
+    const told = `Told in chapter ${beat.chapter}`
+    return beat.chronology_chapter && beat.chronology_chapter !== beat.chapter
+      ? `${told} · happens in chapter ${beat.chronology_chapter}`
+      : told
+  }
+
   const announcement = $derived(
     [
       selectedCharacter
         ? `${selectedCharacter.name} selected${selectedCharacter.pinned ? ', pinned' : ''}${selectedCharacter.visible ? '' : ', lane not shown'}`
         : '',
-      selectedBeat ? `${selectedBeat.title}, chapter ${selectedBeat.chapter}` : '',
+      selectedBeat ? `${selectedBeat.title}. ${beatMeta(selectedBeat)}` : '',
     ]
       .filter(Boolean)
       .join('. '),
@@ -539,6 +545,11 @@
   {:else if displayStatus === 'empty' || !layout}
     <p class="state">{emptyMessage}</p>
   {:else}
+    <p class="intro">
+      A beat is a moment that matters in the story. Each line follows a character through those
+      moments; pick one in the list to see where it&rsquo;s told &mdash; and, when the text says
+      so, when it happens.
+    </p>
     <div class="toolbar" role="group" aria-label="Storyline controls">
       <button type="button" class="tool" onclick={() => zoomBy(1.5)}>Zoom in</button>
       <button type="button" class="tool" onclick={() => zoomBy(1 / 1.5)}>Zoom out</button>
@@ -558,24 +569,24 @@
         class="tool"
         disabled={!selectedBeat || !hasStoredChildren(effectiveData as StorylineData, selectedBeat.id)}
         title={!selectedBeat
-          ? 'Select a beat first'
+          ? 'Select a moment first'
           : hasStoredChildren(effectiveData as StorylineData, selectedBeat.id)
             ? undefined
-            : 'This beat has no stored detail to expand'}
+            : 'This moment has no finer detail stored'}
         onclick={() => selectedBeat && toggleExpand(selectedBeat.id)}
       >
         {selectedBeat && expandedBeatIds.includes(selectedBeat.id)
-          ? 'Collapse selected beat'
-          : 'Expand selected beat'}
+          ? 'Hide finer detail'
+          : 'Show finer detail'}
       </button>
       <button
         type="button"
         class="tool"
         disabled={!selectedBeat}
-        title={selectedBeat ? undefined : 'Select a beat first'}
+        title={selectedBeat ? undefined : 'Select a moment first'}
         onclick={() => selectedBeat && openBeat(selectedBeat.id)}
       >
-        Open selected beat source
+        Read the passage
       </button>
     </div>
 
@@ -633,8 +644,9 @@
 
     <p class="announcer" aria-live="polite">{announcement}</p>
     <p class="help">
-      Arrow keys move in a list. Enter opens a beat's source. P pins the selected character. E expands a beat
-      with stored detail. Esc clears the beat selection, then expanded beats, then zoom, then the character selection.
+      Arrow keys move through the lists. Enter reads the selected moment&rsquo;s passage. P pins
+      the selected character. E shows finer detail. Esc clears in steps: moment, finer detail,
+      zoom, character.
     </p>
 
     <div class="lists">
@@ -666,11 +678,11 @@
         </div>
       </div>
       <div class="list-column">
-        <h3>Beats</h3>
-        <div class="list" role="listbox" aria-label="Beats">
+        <h3>What happened</h3>
+        <div class="list" role="listbox" aria-label="What happened">
           {#if filteredBeats.length === 0}
             <p class="no-beats">
-              {selectedCharacter ? `No beats for ${selectedCharacter.name} yet.` : 'No beats recorded yet.'}
+              {selectedCharacter ? `No moments for ${selectedCharacter.name} yet.` : 'No moments recorded yet.'}
             </p>
           {:else}
             {#each filteredBeats as vb, i}
@@ -687,9 +699,9 @@
                 onfocus={() => (focusedBeatId = vb.beat.id)}
                 onkeydown={(event) => beatKeydown(event, vb.beat.id)}
               >
-                <span>{vb.beat.title}</span>
-                <span class="muted">Chapter {vb.beat.chapter}</span>
-                {#if vb.depth > 0}<span class="tag">detail</span>{/if}
+                <span class="beat-title">{vb.beat.title}</span>
+                <span class="muted">{beatMeta(vb.beat)}</span>
+                {#if vb.depth > 0}<span class="tag">finer detail</span>{/if}
               </div>
             {/each}
           {/if}
@@ -850,9 +862,23 @@
   .no-beats {
     padding: 10px;
   }
+  .intro {
+    color: var(--dim);
+    font-size: 13px;
+    max-width: 68ch;
+    margin: 0 0 4px;
+  }
   @media (max-width: 640px) {
     .lists {
       grid-template-columns: 1fr;
+    }
+    .option {
+      flex-wrap: wrap;
+      padding-block: 10px;
+    }
+    .beat-title {
+      flex: 1 1 100%;
+      font-weight: 600;
     }
   }
 </style>

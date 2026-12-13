@@ -6,10 +6,10 @@
     ArrowUp,
     ArrowUpRight,
     BookOpen,
-    ChevronDown,
     ChevronLeft,
     ChevronRight,
     Keyboard,
+    Library,
     List,
     Map,
     MessageCircle,
@@ -18,6 +18,7 @@
     Sun,
     X,
   } from '@lucide/svelte'
+  import Landing from './lib/landing/Landing.svelte'
   import Atlas from './lib/Atlas.svelte'
   import {
     AtlasApiError,
@@ -63,7 +64,6 @@
   import { fixtureContinuityForThrough } from './lib/continuity/fixtures'
   import {
     estimateTokens,
-    fetchPublicWorks,
     formatCount,
     formatTokenPercent,
     openWork,
@@ -100,31 +100,53 @@
   let center: HTMLElement
   const mode = fixtureState(new URLSearchParams(location.search).get('state'))
   let selection = $state({ work: 0, chapter: 0, character: -1, thread: -1 })
+  // Landing vs reader (T9.4): a fresh visit starts on the landing
+  // page with no work open. A host deep link (?state= / ?analysis_id=)
+  // implies a work is already open and lands in the reader directly.
+  const deepLink = new URLSearchParams(location.search)
+  let view = $state<'landing' | 'reader'>(
+    deepLink.has('analysis_id') || deepLink.has('state') ? 'reader' : 'landing',
+  )
   let imported = $state<Work>()
   // True when the currently imported work arrived as an EPUB upload
   // this session: its size_bytes are compressed archive bytes, so
   // the status line labels them instead of estimating tokens (T9.3 r2).
   let importedEpub = $state(false)
-  // Public library shelf (T9.3): editions listed by the server at
-  // GET /works/public (no hardcoded ids in the web bundle). Opening
-  // one goes through the existing Book-ID flow (openWork by id).
-  let publicWorks = $state<PublicWork[]>([])
-  let shelfBusyId = $state('')
-  let shelfError = $state('')
-  async function openPublicWork(work: PublicWork) {
-    if (shelfBusyId) return
-    shelfBusyId = work.id
-    shelfError = ''
-    try {
-      const opened = await openWork({ id: work.id }, 0, new AbortController().signal)
-      imported = opened
-      importedEpub = false
-      switchWork(books.length)
-    } catch (error) {
-      shelfError = error instanceof Error ? error.message : 'This edition could not be opened.'
-    } finally {
-      shelfBusyId = ''
-    }
+  // Landing open flows (T9.4): shelf editions go through the
+  // existing Book-ID flow (openWork by id); the bundled demo opens
+  // the local fixture book. Both flip to the reader and only then
+  // switch works, so the reader DOM (chapter scroller) exists.
+  async function openShelfWork(work: PublicWork) {
+    const opened = await openWork({ id: work.id }, 0, new AbortController().signal)
+    imported = opened
+    importedEpub = false
+    view = 'reader'
+    await tick()
+    switchWork(books.length)
+  }
+  async function openBundled() {
+    view = 'reader'
+    await tick()
+    switchWork(0)
+  }
+  async function handleOpenedWork(work: Work, format: 'epub' | 'text' | 'id') {
+    imported = work
+    importedEpub = format === 'epub'
+    view = 'reader'
+    await tick()
+    switchWork(books.length)
+  }
+  // Brand/Library return: back to the landing with no work open.
+  // The reader unmounts (its effects abort via the remote-derived
+  // guards); selection resets without touching reader DOM refs.
+  function goLanding() {
+    if (view === 'landing') return
+    view = 'landing'
+    parts = undefined
+    range = undefined
+    selection = { work: 0, chapter: 0, character: -1, thread: -1 }
+    messages = []
+    draft = ''
   }
   let remote = $derived(selection.work === books.length ? imported : undefined)
   let book = $derived(remote ?? books[selection.work])
@@ -233,11 +255,11 @@
   // remote work provisions (get-or-creates) the analysis bound to
   // its reading session over HTTP — server-side binding, so a reload
   // in the same session returns the same analysis with no client
-  // storage. The provision call requests a background overview start
-  // (start:true): a stored public atlas re-derives from the shared
-  // stage cache at zero inference, a fresh upload extracts through
-  // admission while questions stay interactive, and reads remain
-  // partial until the stage commits. `remoteAnalysisId` is reactive
+  // storage. The provision call on open is start:false (T9.4):
+  // row-only, zero inference, never unlock-gated, so the stored
+  // atlas renders immediately. Extraction starts only from the
+  // explicit Start atlas extraction action (gated, below), and
+  // reads remain partial until that stage commits. `remoteAnalysisId` is reactive
   // state: recap/continuity/storyline effects below refetch with the
   // provisioned id as soon as it lands.
   const urlAnalysisId = recapAnalysisIdFromSearch(location.search)
@@ -275,6 +297,10 @@
     passcodeNeeded = false
     passcodeRejected = false
     provisionRetry++
+    // A live action refused moments ago retries account-only now.
+    const retry = unlockRetry
+    unlockRetry = null
+    retry?.()
     fetchSession()
       .then((session) => {
         accountOperator = session.operator
@@ -295,8 +321,57 @@
       (error.code === 'passcode_required' || error.code === undefined)
     )
   }
+  // The single unlock prompt (T9.4): shown only when a LIVE action
+  // (question, recap generate, chapter detail, extraction start) was
+  // refused for want of passcode/sign-in. Browsing and provisioning
+  // (start:false) never trigger it. `unlockRetry` replays the refused
+  // action once with the entered passcode; questions retry from their
+  // own Retry button against the same shared passcode state.
+  let unlockRetry: (() => void) | null = null
+  function needUnlock(retry?: () => void) {
+    passcodeNeeded = true
+    passcodeRejected = passcode !== ''
+    unlockRetry = retry ?? null
+  }
   function unlockAtlas() {
-    provisionRetry++
+    passcodeNeeded = false
+    passcodeRejected = false
+    const retry = unlockRetry
+    unlockRetry = null
+    retry?.()
+  }
+  function dismissUnlock() {
+    passcodeNeeded = false
+    passcodeRejected = false
+    unlockRetry = null
+  }
+  function focusHeaderSignIn() {
+    document.querySelector<HTMLButtonElement>('#site-account .account-toggle')?.click()
+  }
+  // Explicit extraction start (the only provision path that can spend
+  // inference): wired to the Explorer's Start atlas extraction button
+  // for remote books. A passcode refusal surfaces the single unlock
+  // prompt and retries account/passcode-only from there.
+  async function startExtraction() {
+    const work = remote
+    if (!work) return
+    try {
+      const receipt = await provisionAnalysis(work, { start: true, passcode })
+      provisionExtraction = receipt.extraction ?? ''
+      provisionedFor = work.id + ':' + work.session
+      remoteAnalysisId = receipt.analysis_id
+      passcodeNeeded = false
+      passcodeRejected = false
+      unlockRetry = null
+      storylineReload++
+    } catch (error) {
+      if (needsPasscode(error)) {
+        needUnlock(() => {
+          void startExtraction().catch(() => {})
+        })
+      }
+      throw error
+    }
   }
   // Chapter-detail promotion (T9.3): wired through Atlas → Explorer
   // "Request chapter detail" for remote books. Explicit user action
@@ -316,7 +391,7 @@
   async function handleRequestDetail(request: { chapter: number; scopeKey: string }) {
     const work = remote
     const analysisId = remoteAnalysisId
-    if (!work || !analysisId) throw new Error('Unlock the atlas first.')
+    if (!work || !analysisId) throw new Error('Open the book first.')
     const seq = ++detailSeq
     const scopeAtStart = explorerScopeKey
     const current = () =>
@@ -338,8 +413,9 @@
       )
     } catch (error) {
       if (needsPasscode(error)) {
-        passcodeNeeded = true
-        passcodeRejected = passcode !== ''
+        needUnlock(() => {
+          void handleRequestDetail(request).catch(() => {})
+        })
       }
       throw error
     }
@@ -437,8 +513,7 @@
     }
     const controller = new AbortController()
     provisionError = ''
-    const attemptPasscode = untrack(() => passcode)
-    provisionAnalysis(work, { start: true, signal: controller.signal, passcode: attemptPasscode })
+    provisionAnalysis(work, { start: false, signal: controller.signal })
       .then((provisioned) => {
         if (controller.signal.aborted) return
         provisionExtraction = provisioned.extraction ?? ''
@@ -447,17 +522,11 @@
         passcodeNeeded = false
         passcodeRejected = false
       })
-      .catch((error) => {
+      .catch(() => {
         if (controller.signal.aborted) return
-        if (needsPasscode(error)) {
-          // Expected first-visit state on a passcode-configured
-          // deployment: prompt (and retry from there), never the
-          // permanent unavailable error.
-          passcodeNeeded = true
-          passcodeRejected = attemptPasscode !== ''
-        } else {
-          provisionError = 'Atlas preparation unavailable.'
-        }
+        // Browsing provision (start:false) is never unlock-gated, so
+        // a refusal here is genuine unavailability, never a prompt.
+        provisionError = 'Atlas preparation unavailable.'
       })
     return () => controller.abort()
   })
@@ -682,12 +751,13 @@
         recapData = null
         recapError = 'Recap unavailable.'
         // A passcode-less generate on a gated deployment must not
-        // dead-end here: surface the same unlock prompt as
-        // provisioning; after unlocking, the panel's Retry replays
-        // this identical idempotency key with the passcode sent.
+        // dead-end here: surface the single unlock prompt; after
+        // unlocking, generation replays this identical idempotency
+        // key with the passcode sent.
         if (needsPasscode(error)) {
-          passcodeNeeded = true
-          passcodeRejected = passcode !== ''
+          needUnlock(() => {
+            void generateRecapDemo()
+          })
         }
       }
     }
@@ -872,7 +942,7 @@
       id: key,
       description,
       handler: (event) => {
-        if (document.querySelector('dialog[open]')) return
+        if (view !== 'reader' || document.querySelector('dialog[open]')) return
         event.preventDefault()
         action()
       },
@@ -888,13 +958,6 @@
     else input?.focus()
   })
   onMount(() => {
-    fetchPublicWorks()
-      .then((works) => {
-        publicWorks = works
-      })
-      .catch(() => {
-        publicWorks = []
-      })
     fetchSession()
       .then((session) => {
         emailEnabled = session.email_enabled
@@ -924,7 +987,12 @@
 </script>
 
 <header>
-  <div class="brand">
+  <button
+    class="brand"
+    aria-label="Sagabreaker home"
+    title="Sagabreaker home"
+    onclick={goLanding}
+  >
     <svg width="31" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
       <path d="M2 6q8 0 12 5v17Q8 24 2 24Zm28 0q-8 0-12 5v17q6-4 12-4Z" fill="currentColor" />
       <path
@@ -935,31 +1003,26 @@
       <path d="M16 1v6M10 2l2 4m10-4-2 4" stroke="currentColor" stroke-width="1.8" />
     </svg>
     <span>Sagabreaker</span>
-  </div>
-  <label class="work">
-    <BookOpen size={17} />
-    <select
-      aria-label="Select work"
-      value={selection.work}
-      onchange={(e) => switchWork(Number(e.currentTarget.value))}
-    >
-      {#each books as option, i}<option value={i}>{option.title}</option>{/each}
-      {#if imported}<option value={books.length}>{imported.title}</option>{/if}
-    </select>
-    <ChevronDown size={15} />
-  </label>
+  </button>
+  {#if view === 'reader'}
+    <span class="work" title={book.title}>
+      <BookOpen size={17} />
+      <span class="work-title">{book.title}</span>
+    </span>
+  {/if}
   <div class="tools">
-    <Account {emailEnabled} {accountEmail} onSignedIn={onAccountSignedIn} onSignedOut={onAccountSignedOut} />
+    {#if view === 'reader'}
+      <button class="library-link" onclick={goLanding}><Library size={17} /><span>Library</span></button>
+    {/if}
+    <span id="site-account">
+      <Account {emailEnabled} {accountEmail} onSignedIn={onAccountSignedIn} onSignedOut={onAccountSignedOut} />
+    </span>
     {#key remote?.id ?? ''}
       <PublishButton workId={remote?.id ?? null} operator={accountOperator} />
     {/key}
-    <OpenBook
-      onopen={(work, format) => {
-        imported = work
-        importedEpub = format === 'epub'
-        switchWork(books.length)
-      }}
-    />
+    {#if view === 'reader'}
+      <OpenBook onopen={handleOpenedWork} />
+    {/if}
     <button
       class="icon shortcuts"
       aria-label="Keyboard shortcuts"
@@ -978,7 +1041,7 @@
     </button>
   </div>
 </header>
-{#if mobile}
+{#if mobile && view === 'reader'}
   <div bind:this={tablist} role="tablist" aria-label="Reader" class="tabs">
     {#each tabs as name, i}
       <button
@@ -1018,6 +1081,7 @@
     </button>
   </div>
 {/snippet}
+{#if view === 'reader'}
 <div class="layout">
   <div
     id="panel0"
@@ -1090,44 +1154,35 @@
               unlockAtlas()
             }}
           >
+            <p>
+              Live questions on private books need the owner session, sign-in, or the operator
+              passcode. Enter the unlock passcode, or sign in with email.
+            </p>
             <label>
-              Reader passcode
+              Unlock passcode
               <input
                 type="password"
-                aria-label="Reader passcode"
+                aria-label="Unlock passcode"
                 autocomplete="off"
                 bind:value={passcode}
               />
             </label>
-            <button type="submit">Unlock atlas</button>
-            {#if emailEnabled}<small>or sign in with email above</small>{/if}
+            <button type="submit">Unlock</button>
+            {#if emailEnabled}<button type="button" class="signin-shortcut" onclick={focusHeaderSignIn}
+                >Sign in with email</button
+              >{/if}
+            <button
+              type="button"
+              class="icon"
+              aria-label="Dismiss unlock prompt"
+              onclick={dismissUnlock}
+            >
+              <X size={16} />
+            </button>
             {#if passcodeRejected}<span role="alert">Passcode not accepted — try again.</span>{/if}
           </form>
         {/if}
       {:else if states[analysis]}<p class="status" role="status">{states[analysis]}</p>{/if}
-      {#if !remote && publicWorks.length}
-        <section class="library" aria-label="Library">
-          <h2>Library</h2>
-          <div class="shelf">
-            {#each publicWorks as work (work.id)}
-              <button
-                class="shelf-book"
-                disabled={shelfBusyId !== ''}
-                onclick={() => void openPublicWork(work)}
-              >
-                <span class="shelf-title">{work.title}</span>
-                <span class="shelf-meta">
-                  {work.chapter_count}
-                  {work.chapter_count === 1 ? 'chapter' : 'chapters'} · {formatCount(work.size_bytes)} bytes · ~{formatCount(
-                    estimateTokens(work.size_bytes),
-                  )} tokens ({formatTokenPercent(work.size_bytes)} of 4M)
-                </span>
-              </button>
-            {/each}
-          </div>
-          {#if shelfError}<p role="alert">{shelfError}</p>{/if}
-        </section>
-      {/if}
       {#if mapped}
         <Atlas
           {chapter}
@@ -1137,6 +1192,7 @@
           partial={remote ? false : analysis === 'partial'}
           select={choose}
           onRequestDetail={remote ? handleRequestDetail : undefined}
+          onStartExtraction={remote ? startExtraction : undefined}
           {relationsLoading}
           openSource={(target) => {
             const match = storylineMatchForTarget(target, book.chapters.length)
@@ -1239,6 +1295,7 @@
           bind:passcode
           work={remote}
           askDisabled={!remoteAnalysisId}
+          onPasscodeRequired={() => needUnlock()}
           {chapter}
           {read}
           {explorer}
@@ -1316,6 +1373,17 @@
     {/if}
   </div>
 </div>
+{:else}
+  <Landing
+    bundledTitle={books[0]?.title ?? null}
+    onOpenWork={openShelfWork}
+    onOpenBundled={() => void openBundled()}
+  >
+    {#snippet ownBook()}
+      <OpenBook label="Open your own book" onopen={handleOpenedWork} />
+    {/snippet}
+  </Landing>
+{/if}
 <dialog bind:this={help} aria-label="Keyboard shortcuts">
   <div class="row">
     <h2>Keyboard shortcuts</h2>

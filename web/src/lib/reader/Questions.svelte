@@ -22,10 +22,12 @@
     askDisabled = false,
     resolveMentions: resolveMentionsForAnswer,
     onSelectCharacter,
-    // Shared with the host app (T8.7 F1): the passcode entered here —
-    // or in the app's atlas-unlock prompt — is reused for provision,
-    // recap generation and detail promotion, so a reader unlocks once.
+    // Shared with the host app (T8.7 F1): the passcode entered in the
+    // app's single unlock prompt is reused for questions, recap
+    // generation, detail promotion and extraction starts, so a
+    // reader unlocks once. This component shows no second field.
     passcode = $bindable(''),
+    onPasscodeRequired,
   }: {
     work: Work
     chapter: number
@@ -39,6 +41,8 @@
     resolveMentions?: (text: string) => readonly ResolvedMention[]
     onSelectCharacter?: (characterId: string) => void
     passcode?: string
+    /** A live question was refused for want of unlock/sign-in: the host shows its single prompt. */
+    onPasscodeRequired?: () => void
   } = $props()
 
   function openCitation(p: { chapter: number; original: NonNullable<Match['range']>; highlight: string }) {
@@ -160,8 +164,9 @@
     } catch (error) {
       if (signal.aborted) return
       turn.needPasscode = error instanceof QuestionError && error.status === 403
+      if (turn.needPasscode) onPasscodeRequired?.()
       turn.error = turn.needPasscode
-        ? 'Enter the reader passcode, then retry.'
+        ? 'Live questions on private books need the owner session, sign-in, or the operator passcode. Enter the unlock passcode in the prompt above, or sign in, then Retry.'
         : error instanceof QuestionError || (!turn.request && error instanceof Error)
           ? error.message
           : 'Could not confirm delivery. Retry to check the same question.'
@@ -288,15 +293,6 @@
     {#if turn.error}
       <p role="alert">{turn.error}</p>
       {#if turn.request && !busy}
-        {#if turn.needPasscode}
-          <input
-            class="passcode"
-            type="password"
-            aria-label="Reader passcode"
-            autocomplete="off"
-            bind:value={passcode}
-          />
-        {/if}
         <button class="cite" onclick={() => run(turn)}>{turn.id ? 'Reconnect' : 'Retry'}</button>
       {/if}
     {/if}
@@ -330,14 +326,14 @@
     <button
       aria-label={literal ? 'Find passage' : 'Send question'}
       disabled={busy || !draft.trim() || (askDisabled && !literal)}
-      title={askDisabled && !literal ? 'Unlock the atlas first' : undefined}
+      title={askDisabled && !literal ? 'Opening the atlas first' : undefined}
     >
       <ArrowUp size={19} />
     </button>
   {/if}
 </form>
 <small>
-  {#if askDisabled && !literal}Unlock the atlas first · {/if}{work.through
+  {#if askDisabled && !literal}Opening the atlas… · {/if}{work.through
     ? 'Through chapter ' + work.through
     : 'Whole book'} · {literal ? 'Local search' : 'Source-based answers'}
 </small>
@@ -395,9 +391,5 @@
   }
   .note:empty {
     display: none;
-  }
-  .passcode {
-    border: 1px solid var(--line);
-    border-radius: 6px;
   }
 </style>

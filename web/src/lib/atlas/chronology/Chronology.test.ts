@@ -34,18 +34,17 @@ it('shows telling order by default with told/happens labels and movement', async
     'detail-name-reveal',
   ])
   const flashback = screen.getByRole('button', { name: /tool chest/ })
-  expect(flashback.textContent).toContain('told ch3 · happens ch1')
-  expect(flashback.textContent).toContain('happens in an earlier chapter than told')
-  // The ledger entry is told and happens in ch2: no movement claim,
-  // even though asserted peers reorder its rank in the lane.
+  // Plain happens/told stated once; no second movement pill repeats it.
+  expect(flashback.textContent).toContain('Happens in chapter 1 · Told in chapter 3')
+  expect(flashback.textContent).not.toContain('happens in an earlier chapter than told')
+  // The ledger entry happens and is told in ch2, stated once.
   const ledgerEntry = beatButtons(view.container).find(
     (el) => el.dataset.beatId === 'detail-ledger-entry',
   )
-  expect(ledgerEntry?.textContent).toContain('told ch2 · happens ch2')
-  expect(ledgerEntry?.textContent).not.toContain('happens in a')
+  expect(ledgerEntry?.textContent).toContain('Happens and is told in chapter 2')
   const token = beatButtons(view.container)[0]
-  expect(token.textContent).toContain('story-time order unknown')
-  expect(token.textContent).toContain('order unknown')
+  expect(token.textContent).toContain("when it happens in the story isn't stated")
+  expect(token.querySelector('.tag')).toBeNull()
 })
 
 it('story chronology mode moves the flashback earlier and groups unknown beats separately', async () => {
@@ -69,7 +68,7 @@ it('story chronology mode moves the flashback earlier and groups unknown beats s
   expect(screen.getByText('Happens in chapter 1')).toBeTruthy()
   expect(screen.getByText(/no finer story-time order is claimed/)).toBeTruthy()
   expect(screen.getByText('Order unknown')).toBeTruthy()
-  expect(screen.getByText(/not placed in the chronology/)).toBeTruthy()
+  expect(screen.getByText(/placed in the chronology/)).toBeTruthy()
   // No duplicate per-row "order unknown" pill inside the unknown
   // group (the group heading already says it).
   const unknownRow = beatButtons(view.container).find((el) => el.dataset.beatId === 'beat-token')
@@ -82,7 +81,7 @@ it('disables the story-mode toggle with a reason when nothing is asserted', asyn
   await screen.findByRole('button', { name: /tool chest|token changes/ })
   const toggle = screen.getByRole('button', { name: 'Story chronology' }) as HTMLButtonElement
   expect(toggle.disabled).toBe(true)
-  expect(screen.getByText(/Story chronology is unavailable for this scope/)).toBeTruthy()
+  expect(screen.getByText(/Story chronology isn’t available here yet/)).toBeTruthy()
 })
 
 it('is keyboard operable: arrows move selection, Enter opens source, Esc clears', async () => {

@@ -41,7 +41,7 @@ it('flashback fixture: told in ch3, happens ch1, moves earlier in chronology lan
   expect(flashback.chronologyChapter).toBe(1)
   expect(flashback.moved).toBe('earlier')
   expect(flashback.delta).toBe(-1)
-  expect(chronologyLabel(flashback)).toBe('told ch3 · happens ch1')
+  expect(chronologyLabel(flashback)).toBe('Happens in chapter 1 · Told in chapter 3')
   expect(movementLabel(flashback)).toBe('happens in an earlier chapter than told')
 
   // Groups: ch1 same-chapter group in telling order, then ch2.
@@ -65,7 +65,7 @@ it('unknown-order beats are an explicit separate group, never interpolated', () 
   for (const entry of result.unknown) {
     expect(entry.known).toBe(false)
     expect(entry.chronologyIndex).toBeNull()
-    expect(chronologyLabel(entry)).toContain('story-time order unknown')
+    expect(chronologyLabel(entry)).toContain("when it happens in the story isn't stated")
   }
   // No unknown beat appears in the chronology lane at all.
   expect(ids(result.chronological)).not.toContain('beat-token')
@@ -168,7 +168,7 @@ it('a story-time chapter beyond the limit degrades to unknown, never displayed',
   // Whole-work the stored assertion stands.
   const whole = compareChronology(beats)
   expect(ids(whole.chronological)).toEqual(['future-story'])
-  expect(chronologyLabel(whole.chronological[0])).toBe('told ch2 · happens ch4')
+  expect(chronologyLabel(whole.chronological[0])).toBe('Happens in chapter 4 · Told in chapter 2')
 })
 
 it('telling order breaks chapter ties by passage position, chronology groups same-chapter beats', () => {
@@ -198,7 +198,7 @@ it('movement is chapter-based: same-chapter beats get no label despite rank shif
   expect(ledger!.chronologyChapter).toBe(2)
   expect(ledger!.moved).toBe('same')
   expect(movementLabel(ledger!)).toBeNull()
-  expect(chronologyLabel(ledger!)).toBe('told ch2 · happens ch2')
+  expect(chronologyLabel(ledger!)).toBe('Happens and is told in chapter 2')
   // …while the internal rank diagnostic still records the peer
   // reorder (asserted telling rank 0 → chronology rank 2). It must
   // not be labelled to readers.
@@ -254,7 +254,7 @@ it('a foretold beat (happens later than told) is labelled later regardless of pe
   const entry = paired.chronological.find((e) => e.beat.id === 'foretold')!
   expect(entry.moved).toBe('later')
   expect(movementLabel(entry)).toBe('happens in a later chapter than told')
-  expect(chronologyLabel(entry)).toBe('told ch1 · happens ch3')
+  expect(chronologyLabel(entry)).toBe('Happens in chapter 3 · Told in chapter 1')
 })
 
 it('malformed limits fail closed: only undefined/0 mean whole work', () => {

@@ -133,7 +133,7 @@ func newAtlasAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admissi
 		a.provisionHandler = http.HandlerFunc(a.provisionAnalysis)
 		return a, http.HandlerFunc(a.createDetail), nil
 	}
-	create, err := protectPaid(auth, passcode, g, gate.Rule{Name: "atlas-detail", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, http.HandlerFunc(a.createDetail))
+	create, err := protectReplayOrPaid(auth, db, passcode, g, gate.Rule{Name: "atlas-detail", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, http.HandlerFunc(a.createDetail), a.detailReplayable, http.HandlerFunc(a.replayCommittedDetail))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -141,8 +141,10 @@ func newAtlasAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admissi
 	// spam loop against a failed stage is rate-limited (429) instead
 	// of repaying a provider attempt per POST, while the burst still
 	// admits the concurrent legit starts that coalesce onto one
-	// dispatch.
-	provision, err := protectPaid(auth, passcode, g, gate.Rule{Name: "atlas-provision", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, http.HandlerFunc(a.provisionAnalysis))
+	// dispatch. protectProvision gates only the start:true branch
+	// (potential inference); start:false browsing is rate-limited
+	// only, never unlock-gated (T9.4).
+	provision, err := protectProvision(auth, db, passcode, g, gate.Rule{Name: "atlas-provision", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, http.HandlerFunc(a.provisionAnalysis))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -682,6 +684,69 @@ type detailCreateInput struct {
 	RangeLo       int    `json:"range_lo,omitempty"`
 	RangeHi       int    `json:"range_hi,omitempty"`
 	ScopeRevision int64  `json:"scope_revision"`
+}
+
+// committedDetailFor is the silent probe behind the zero-inference
+// replay gate (T9.4): peeked owner/scope resolution (never minting,
+// never writing) plus DetailService.CommittedReplay. The body is
+// restored for whichever handler ultimately serves the request; any
+// mismatch is simply "not replayable" and the gated create answers.
+func (a *AtlasAPI) committedDetailFor(r *http.Request) (analysis.DetailJob, store.ReadingScope, bool) {
+	if a.detail == nil || !a.detail.Enabled() {
+		return analysis.DetailJob{}, store.ReadingScope{}, false
+	}
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) != 1 || strings.TrimSpace(keys[0]) == "" || len(keys[0]) > 256 {
+		return analysis.DetailJob{}, store.ReadingScope{}, false
+	}
+	kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || kind != "application/json" || !validCharset(params) || r.Header.Get("Content-Encoding") != "" {
+		return analysis.DetailJob{}, store.ReadingScope{}, false
+	}
+	raw := readAndRestoreBody(r)
+	if len(raw) == 0 || len(raw) > 32<<10 {
+		return analysis.DetailJob{}, store.ReadingScope{}, false
+	}
+	var in detailCreateInput
+	if decode(raw, &in) != nil || in.ScopeRevision < 1 {
+		return analysis.DetailJob{}, store.ReadingScope{}, false
+	}
+	who := peekOwner(a.auth, r)
+	if who == "" {
+		return analysis.DetailJob{}, store.ReadingScope{}, false
+	}
+	scope, err := a.db.Scope(r.Context(), who, r.PathValue("session"))
+	if err != nil || scope.WorkID != r.PathValue("work") || scope.Revision != in.ScopeRevision {
+		return analysis.DetailJob{}, store.ReadingScope{}, false
+	}
+	job, ok, err := a.detail.CommittedReplay(r.Context(), who, scope, analysis.SelectedDetailRequest{
+		AnalysisID: in.AnalysisID, Chapter: in.Chapter, ParentBeatID: in.ParentBeatID,
+		RangeLo: in.RangeLo, RangeHi: in.RangeHi,
+	}, keys[0])
+	if err != nil || !ok {
+		return analysis.DetailJob{}, store.ReadingScope{}, false
+	}
+	return job, scope, true
+}
+
+func (a *AtlasAPI) detailReplayable(r *http.Request) bool {
+	_, _, ok := a.committedDetailFor(r)
+	return ok
+}
+
+// replayCommittedDetail serves the committed detail job (202, Δ0)
+// through the limiter-only branch, with the same Location header
+// createDetail sets. A re-check failure (an erasure racing the
+// probe) answers the busy shape createDetail uses.
+func (a *AtlasAPI) replayCommittedDetail(w http.ResponseWriter, r *http.Request) {
+	job, scope, ok := a.committedDetailFor(r)
+	if !ok {
+		_ = wire.WriteError(w, 503, "busy", "Atlas detail is temporarily unavailable.", nil)
+		return
+	}
+	w.Header().Set("Location", fmt.Sprintf("/works/%s/sessions/%s/atlas/detail/%s",
+		scope.WorkID, scope.ID, job.ID))
+	_ = respond(w, http.StatusAccepted, job)
 }
 
 // createDetail promotes one selected chapter's detail under

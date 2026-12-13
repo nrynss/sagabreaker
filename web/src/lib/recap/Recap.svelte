@@ -112,7 +112,7 @@
       <button
         class="generate"
         disabled={generateDisabled}
-        title={generateDisabled ? 'Unlock the atlas first' : undefined}
+        title={generateDisabled ? 'Opening the atlas first' : undefined}
         onclick={() => void retry()}>Retry</button
       >
     {/if}
@@ -122,10 +122,10 @@
       <button
         class="generate"
         disabled={generateDisabled}
-        title={generateDisabled ? 'Unlock the atlas first' : undefined}
+        title={generateDisabled ? 'Opening the atlas first' : undefined}
         onclick={() => void onGenerate()}
       >
-        {generateDisabled ? 'Unlock the atlas first' : 'Generate recap'}
+        {generateDisabled ? 'Opening the atlas…' : 'Generate recap'}
       </button>
     {/if}
   {:else}

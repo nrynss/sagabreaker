@@ -72,7 +72,7 @@ func RegisterReaderWithAuthAndOperators(mux *http.ServeMux, db *store.Store, adm
 	}
 	r := reader.New(db)
 	h := &QuestionAPI{db: db, reader: r, questions: reader.NewQuestions(r, admission), enabled: admission != nil, broker: stream.New(stream.Config{Buffer: 16, Replay: 1}), running: make(map[string]context.CancelFunc), auth: auth}
-	create, err := protectPaid(auth, passcode, g, gate.Rule{Name: "questions", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, http.HandlerFunc(h.create))
+	create, err := protectPaid(auth, db, passcode, g, gate.Rule{Name: "questions", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, http.HandlerFunc(h.create))
 	if err != nil {
 		return nil, err
 	}

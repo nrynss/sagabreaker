@@ -11,9 +11,12 @@
   } from './client'
   let {
     onopen,
+    label = 'Open book',
   }: {
     /** `format` lets the host label EPUB archive-byte sizes honestly. */
     onopen: (work: Work, format: 'epub' | 'text' | 'id') => void
+    /** Visible trigger text; the accessible name stays "Open book". */
+    label?: string
   } = $props()
   let dialog: HTMLDialogElement
   let method = $state('Paste')
@@ -90,7 +93,7 @@
 </script>
 
 <button class="open" aria-label="Open book" title="Open book" onclick={() => dialog.showModal()}>
-  <BookPlus size={18} /><span>Open book</span>
+  <BookPlus size={18} /><span>{label}</span>
 </button>
 <dialog bind:this={dialog} aria-label="Open book" onclose={cancel}>
   <div class="row">
