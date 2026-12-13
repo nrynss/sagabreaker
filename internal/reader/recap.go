@@ -995,86 +995,100 @@ func parseOneSection(reg recapRegistry, doc *ingest.Document, through int, secti
 	if len(stmts) > maxStatementsPerSection {
 		return nil, counts, recapFieldErr("%s over bound", section)
 	}
+	// Per-statement filtering (T8.9): a statement failing fields,
+	// evidence, reference or grounding checks is DROPPED and the rest
+	// of the section still publishes (the section may become empty;
+	// provenance is unchanged). Evidence counts are tallied at
+	// resolution time exactly as before, so a dropped statement still
+	// counts its evidence outcome. Whole-candidate rejection now lives
+	// in parseRecapCandidate (zero survivors). Published bytes
+	// re-parsed via parsePublishedRecap stay strict: a statement
+	// dropped there surfaces as a section size mismatch.
 	parsed := make([]parsedStatement, 0, len(stmts))
 	for i := range stmts {
-		c := stmts[i]
-		text := strings.TrimSpace(c.Text)
-		if text == "" || len(c.Text) > maxStatementTextBytes || !utf8.ValidString(c.Text) ||
-			len(c.Quote) > maxQuoteBytes || len(c.Before) > maxAnchorBytes || len(c.After) > maxAnchorBytes ||
-			c.CharacterRefs == nil || c.ThreadRefs == nil || c.BeatRefs == nil {
-			return nil, counts, recapFieldErr("%s statement %d fields", section, i)
-		}
-		c.Text = text
-		if c.Chapter < 0 || c.Chapter > through {
-			counts.Rejected++
-			return nil, counts, recapFieldErr("%s statement %d chapter hint out of range", section, i)
-		}
-		res, err := evidence.Resolve(doc, through, evidence.Candidate{
-			Quote: c.Quote, Chapter: c.Chapter, Before: c.Before, After: c.After,
-		})
-		if err != nil {
-			counts.Rejected++
-			return nil, counts, recapFieldErr("%s statement %d evidence resolution failed", section, i)
-		}
-		switch res.Status {
-		case evidence.Exact:
-			counts.Exact++
-		case evidence.Ambiguous:
-			counts.Ambiguous++
-		default:
-			counts.Rejected++
-		}
-		if res.Status != evidence.Exact || res.Passage == nil {
-			return nil, counts, recapFieldErr("%s statement %d quote is %s inside the limit", section, i, res.Status)
-		}
-		ps := parsedStatement{cand: c, passage: res.Passage, charIDs: []string{}, threadIDs: []string{}, beatIDs: []string{}}
-		seen := make(map[string]bool)
-		for _, ref := range c.CharacterRefs {
-			idx, ok := reg.charByRef[ref]
-			if !ok || seen[ref] {
-				return nil, counts, recapFieldErr("%s statement %d character reference", section, i)
+		ps, keep := func() (parsedStatement, bool) {
+			c := stmts[i]
+			text := strings.TrimSpace(c.Text)
+			if text == "" || len(c.Text) > maxStatementTextBytes || !utf8.ValidString(c.Text) ||
+				len(c.Quote) > maxQuoteBytes || len(c.Before) > maxAnchorBytes || len(c.After) > maxAnchorBytes ||
+				c.CharacterRefs == nil || c.ThreadRefs == nil || c.BeatRefs == nil {
+				return parsedStatement{}, false
 			}
-			seen[ref] = true
-			ch := reg.chars[idx]
-			if !groundedInPermitted(chapters, ch.name) {
-				return nil, counts, recapFieldErr("%s statement %d character name not in the permitted source", section, i)
+			c.Text = text
+			if c.Chapter < 0 || c.Chapter > through {
+				counts.Rejected++
+				return parsedStatement{}, false
 			}
-			ps.charIDs = append(ps.charIDs, ch.id)
+			res, err := evidence.Resolve(doc, through, evidence.Candidate{
+				Quote: c.Quote, Chapter: c.Chapter, Before: c.Before, After: c.After,
+			})
+			if err != nil {
+				counts.Rejected++
+				return parsedStatement{}, false
+			}
+			switch res.Status {
+			case evidence.Exact:
+				counts.Exact++
+			case evidence.Ambiguous:
+				counts.Ambiguous++
+			default:
+				counts.Rejected++
+			}
+			if res.Status != evidence.Exact || res.Passage == nil {
+				return parsedStatement{}, false
+			}
+			ps := parsedStatement{cand: c, passage: res.Passage, charIDs: []string{}, threadIDs: []string{}, beatIDs: []string{}}
+			seen := make(map[string]bool)
+			for _, ref := range c.CharacterRefs {
+				idx, ok := reg.charByRef[ref]
+				if !ok || seen[ref] {
+					return parsedStatement{}, false
+				}
+				seen[ref] = true
+				ch := reg.chars[idx]
+				if !groundedInPermitted(chapters, ch.name) {
+					return parsedStatement{}, false
+				}
+				ps.charIDs = append(ps.charIDs, ch.id)
+			}
+			seen = make(map[string]bool)
+			for _, ref := range c.ThreadRefs {
+				idx, ok := reg.threadByRef[ref]
+				if !ok || seen[ref] {
+					return parsedStatement{}, false
+				}
+				seen[ref] = true
+				th := reg.threads[idx]
+				if section == "open_threads" && th.status != store.ThreadOpen {
+					return parsedStatement{}, false
+				}
+				ps.threadIDs = append(ps.threadIDs, th.id)
+			}
+			seen = make(map[string]bool)
+			for _, ref := range c.BeatRefs {
+				idx, ok := reg.beatByRef[ref]
+				if !ok || seen[ref] {
+					return parsedStatement{}, false
+				}
+				seen[ref] = true
+				ps.beatIDs = append(ps.beatIDs, reg.beats[idx].id)
+			}
+			if reg.hasProjection {
+				if section == "last_appearances" && len(ps.charIDs) == 0 {
+					return parsedStatement{}, false
+				}
+				if section == "open_threads" && len(ps.threadIDs) == 0 {
+					return parsedStatement{}, false
+				}
+			}
+			if err := checkStatementGrounding(chapters, tokenSet, nameTokens, section, i, c.Text); err != nil {
+				return parsedStatement{}, false
+			}
+			return ps, true
+		}()
+		if keep {
+			parsed = append(parsed, ps)
 		}
-		seen = make(map[string]bool)
-		for _, ref := range c.ThreadRefs {
-			idx, ok := reg.threadByRef[ref]
-			if !ok || seen[ref] {
-				return nil, counts, recapFieldErr("%s statement %d thread reference", section, i)
-			}
-			seen[ref] = true
-			th := reg.threads[idx]
-			if section == "open_threads" && th.status != store.ThreadOpen {
-				return nil, counts, recapFieldErr("%s statement %d thread is not open at this limit", section, i)
-			}
-			ps.threadIDs = append(ps.threadIDs, th.id)
-		}
-		seen = make(map[string]bool)
-		for _, ref := range c.BeatRefs {
-			idx, ok := reg.beatByRef[ref]
-			if !ok || seen[ref] {
-				return nil, counts, recapFieldErr("%s statement %d beat reference", section, i)
-			}
-			seen[ref] = true
-			ps.beatIDs = append(ps.beatIDs, reg.beats[idx].id)
-		}
-		if reg.hasProjection {
-			if section == "last_appearances" && len(ps.charIDs) == 0 {
-				return nil, counts, recapFieldErr("%s statement %d has no character reference", section, i)
-			}
-			if section == "open_threads" && len(ps.threadIDs) == 0 {
-				return nil, counts, recapFieldErr("%s statement %d has no thread reference", section, i)
-			}
-		}
-		if err := checkStatementGrounding(chapters, tokenSet, nameTokens, section, i, c.Text); err != nil {
-			return nil, counts, err
-		}
-		parsed = append(parsed, ps)
 	}
 	return parsed, counts, nil
 }
@@ -1115,6 +1129,16 @@ func parseRecapCandidate(reg recapRegistry, doc *ingest.Document, through int, r
 	counts = counts2
 	if err != nil {
 		return parsedRecap{}, counts, err
+	}
+	// Per-statement filtering above may drop every proposed statement;
+	// a candidate that proposed statements but has zero survivors has
+	// nothing to publish and is rejected whole. A candidate that
+	// proposed none (all-empty sections) still publishes empty, as
+	// before (mixed generation and stored empty recaps rely on it).
+	proposed := len(cand.RecentEvents) + len(cand.LastAppearances) + len(cand.OpenThreads)
+	surviving := len(parsed["recent_events"]) + len(parsed["last_appearances"]) + len(parsed["open_threads"])
+	if proposed > 0 && surviving == 0 {
+		return parsedRecap{}, counts, recapFieldErr("no statements survive grounding or evidence checks")
 	}
 	return parsedRecap{recent: parsed["recent_events"], last: parsed["last_appearances"], open: parsed["open_threads"]}, counts, nil
 }

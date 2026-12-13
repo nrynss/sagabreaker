@@ -570,7 +570,11 @@ func TestFallbackQAAWhenProjectionIncomplete(t *testing.T) {
 	}
 }
 
-func TestInvalidRecapCandidateRejectedNothingPublished(t *testing.T) {
+// T8.9: per-statement filtering — one bad statement is dropped and the
+// rest of the candidate publishes (previously the whole candidate was
+// rejected). Each case mutates exactly one statement of an otherwise
+// valid restricted candidate.
+func TestBadRecapStatementDroppedOthersPublish(t *testing.T) {
 	decomposedText, _ := json.Marshal("Lu\u0301cia Vale set down a brass token.")
 	cases := map[string]string{
 		"ungrounded quote": strings.Replace(restrictedCandidateJSON,
@@ -612,23 +616,136 @@ func TestInvalidRecapCandidateRejectedNothingPublished(t *testing.T) {
 			analysisID, err := db.CreateAnalysis(ctx, owner, in.WorkID)
 			check(t, err)
 
-			_, err = svc.Generate(ctx, owner, analysisID, in.SessionID, "k1")
-			if !errors.Is(err, savant.ErrOutput) {
-				t.Fatalf("generate err = %v, want savant.ErrOutput", err)
-			}
-			if _, _, err := db.StageProjection(ctx, owner, analysisID, reader.RecapStageName, 2); !errors.Is(err, store.ErrNotFound) {
-				t.Fatalf("invalid candidate published a projection: %v", err)
-			}
-			if _, err := svc.Get(ctx, owner, analysisID, in.SessionID); !errors.Is(err, store.ErrNotFound) {
-				t.Fatalf("invalid candidate left a stored recap: %v", err)
-			}
-			snap, err := db.Snapshot(ctx, owner, analysisID)
+			res, err := svc.Generate(ctx, owner, analysisID, in.SessionID, "k1")
 			check(t, err)
-			if len(snap.Stages) != 0 {
-				t.Fatalf("invalid candidate committed stages: %+v", snap.Stages)
+			recap := res.Recap
+			if total := len(statementsOf(recap)); total != 4 {
+				t.Fatalf("surviving statements = %d, want 4 (one dropped): %+v", total, recap)
+			}
+			raw, err := json.Marshal(recap)
+			check(t, err)
+			for _, leak := range []string{"Lúcia", "seven passengers", "gleams", "mina wren", "silver moon"} {
+				if strings.Contains(string(raw), leak) {
+					t.Fatalf("dropped statement leaked %q: %s", leak, raw)
+				}
+			}
+			assertPassagesOpen(t, db, r, in.SessionID, recap, 2)
+			got, err := svc.Get(ctx, owner, analysisID, in.SessionID)
+			check(t, err)
+			if !reflect.DeepEqual(got, recap) {
+				t.Fatal("stored recap differs from generated recap")
+			}
+			if ft.count() != 1 {
+				t.Fatalf("provider calls = %d, want 1 stage call", ft.count())
 			}
 		})
 	}
+}
+
+// T8.9: a candidate whose every statement fails grounding/evidence is
+// rejected whole — nothing publishes.
+func TestAllBadRecapCandidateRejectedNothingPublished(t *testing.T) {
+	ctx := t.Context()
+	db := library(t, t.TempDir())
+	allBad := `{
+  "recent_events":[
+   {"text":"Wrenward sailed beneath a silver moon.","quote":"Mina sailed beneath a silver moon.","chapter":1,"before":"","after":"","character_refs":["char2"],"thread_refs":[],"beat_refs":[]}
+  ],
+  "last_appearances":[
+   {"text":"Wrenward sailed beneath a silver moon.","quote":"Mina sailed beneath a silver moon.","chapter":1,"before":"","after":"","character_refs":["char2"],"thread_refs":[],"beat_refs":[]}
+  ],
+  "open_threads":[
+   {"text":"Wrenward sailed beneath a silver moon.","quote":"Mina sailed beneath a silver moon.","chapter":2,"before":"","after":"","character_refs":["char1"],"thread_refs":["thread1"],"beat_refs":[]}
+  ]
+ }`
+	ft := &recapTransport{handler: func(string, bool) string { return allBad }}
+	fake := &fakeAtlas{byThrough: map[int]reader.AtlasProjection{}}
+	r, svc := setupRecap(t, db, ft, fake)
+	in := bell(t, db, r)
+	fake.byThrough[2] = restrictedProjection(t, db, in.WorkID)
+	analysisID, err := db.CreateAnalysis(ctx, owner, in.WorkID)
+	check(t, err)
+
+	if _, err := svc.Generate(ctx, owner, analysisID, in.SessionID, "k1"); err == nil {
+		t.Fatal("all-bad candidate generated a recap")
+	}
+	if _, _, err := db.StageProjection(ctx, owner, analysisID, reader.RecapStageName, 2); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("all-bad candidate published a projection: %v", err)
+	}
+	if _, err := svc.Get(ctx, owner, analysisID, in.SessionID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("all-bad candidate left a stored recap: %v", err)
+	}
+}
+
+// T8.9: the fallback path shares parseRecapCandidate, so a fallback
+// statement whose text is ungrounded (invented token, exact quote) is
+// dropped at parse while the other fallback sections publish.
+func TestFallbackUngroundedStatementDroppedAtParse(t *testing.T) {
+	ctx := t.Context()
+	db := library(t, t.TempDir())
+	handler := func(body string, streaming bool) string {
+		if !streaming {
+			return restrictedCandidateJSON
+		}
+		var env struct {
+			Input string
+		}
+		if json.Unmarshal([]byte(body), &env) != nil {
+			return `{"claims":[]}`
+		}
+		var input struct {
+			Task string
+		}
+		if json.Unmarshal([]byte(env.Input), &input) != nil {
+			return `{"claims":[]}`
+		}
+		var task struct {
+			Question string
+		}
+		_ = json.Unmarshal([]byte(input.Task), &task)
+		claim := func(answer, quote string, chapter int) string {
+			data, _ := json.Marshal(map[string]any{
+				"claims": []any{map[string]any{
+					"answer": answer,
+					"source": map[string]any{"quote": quote, "chapter": chapter},
+				}},
+			})
+			return string(data)
+		}
+		switch {
+		case strings.Contains(task.Question, "most recent events"):
+			// Exact quote, but the answer text invents a token.
+			return claim("Wrenward sailed beneath a silver moon.", sixQuote, 2)
+		case strings.Contains(task.Question, "last appeared"):
+			return claim("Mina read the last entry aloud.", "Mina read the last entry aloud.", 2)
+		case strings.Contains(task.Question, "remain unresolved"):
+			return claim(sixQuote, sixQuote, 2)
+		default:
+			return `{"claims":[]}`
+		}
+	}
+	ft := &recapTransport{handler: handler}
+	fake := &fakeAtlas{byThrough: map[int]reader.AtlasProjection{}} // fallback at every limit
+	r, svc := setupRecap(t, db, ft, fake)
+	in := bell(t, db, r)
+	analysisID, err := db.CreateAnalysis(ctx, owner, in.WorkID)
+	check(t, err)
+
+	res, err := svc.Generate(ctx, owner, analysisID, in.SessionID, "k1")
+	check(t, err)
+	recap := res.Recap
+	if len(recap.RecentEvents) != 0 {
+		t.Fatalf("ungrounded fallback statement survived: %+v", recap.RecentEvents)
+	}
+	if len(recap.LastAppearances) != 1 || len(recap.OpenThreads) != 1 {
+		t.Fatalf("surviving fallback sections wrong: %+v", recap)
+	}
+	for section, prov := range recap.Provenance {
+		if prov != reader.ProvenanceFallbackQA {
+			t.Fatalf("provenance %s = %q, want fallback_qa", section, prov)
+		}
+	}
+	assertPassagesOpen(t, db, r, in.SessionID, recap, 2)
 }
 
 func TestThreadTitleNeverSentAndSuggestionFiltered(t *testing.T) {

@@ -2241,3 +2241,188 @@ log file, other checks still reporting independently):
   would be needed to re-prove cast replay post-restore.
 - Retention prunes only the scheduled-backup directory;
   hand-made `deploy/*.tgz` backups still expire manually.
+
+## Demo recording remediation: alias-drop fix, redeploy, final attempt (T8.9)
+
+Done 2026-12-13 (issue #67) on branch `codex/t8-9-demo-finalize`
+(uncommitted at time of writing). No secret values appear here.
+
+### Failure fixed (code)
+
+The T8.9 rerun’s restricted overview failed whole-candidate on one bad
+alias quote: `character "c2" alias 0: atlas: invalid overview
+candidate: quote is rejected inside the limit`. Fix in
+`internal/atlas/cast.go` (`parseCandidate`): an alias whose fields/name
+are malformed, whose quote does not verify Exact inside the limit, or
+whose quote does not contain the alias token is now **dropped**
+(candidate order preserved minus dropped aliases; `c.Aliases` filtered
+in place so all parallel alias indices stay aligned) and the character
+publishes on its first-appearance evidence. First-appearance quote
+failure stays fatal. Dropped alias quotes were already tallied by the
+evidence resolver (rejected/ambiguous; exact when only the
+contains-alias check fails); structurally dropped aliases never reach
+resolution. The strict published-projection path stays fail-closed via
+its alias-count mismatch check. No prompt edit: `prompts/overview.md`
+already requires an exact quote containing the alias, and the prompt
+version is hashed into stage cache keys — editing it would have busted
+the whole-work public replay the recording budget relied on.
+
+Tests: new `TestBadAliasQuoteDropsAliasNotCandidate` (invented alias
+quote at through=2 → Wren publishes alias-free, rejected tallied;
+exact-quote-without-alias-token → dropped; malformed alias entries →
+dropped; bad first quote → still rejected; wrong-hint alias quote →
+kept at resolved chapter 1). `go vet ./...` clean;
+`go test ./internal/atlas/` pass, `-race` pass, full `go test ./...`
+pass.
+
+### Redeploy
+
+- Image built locally: tags `sagabreaker:t89-fix` + `sagabreaker:local`,
+  digest **`sha256:457bed2fc8afeca84a538e504e3ece0b7a156e9d470e39774d84483e480de418`**;
+  local fixture smoke (healthz fixture, UI 200) before transfer.
+- Pre-deploy backup (production `COMPOSE_FILE` form):
+  `sagabreaker-backup-pre-t89fix-20261213101759.tgz` (314,450 bytes,
+  sha256 `f79b9798bdd299eb541942720b3e8ac28ae89417155f496d113e3f205765ca8f`).
+- Transferred digest-verified identical on foleyflow, retagged
+  `:local`, `docker compose -f deploy/docker-compose.yml
+  -f deploy/docker-compose.prod.yml up -d --force-recreate
+  sagabreaker`. Rollback retained: `sagabreaker:t88` =
+  `sha256:f3628686…` on the host. Post-deploy: container `(healthy)`,
+  in-container and edge `/healthz` `configured`, UI 200 (bundle
+  `assets/index-DOvlDsLL.js` unchanged), all eight sibling containers
+  untouched, charge ledger still **17** at that point.
+
+### Final recording attempt (ledger 17 → 20, Δ3/3 spent)
+
+Single fresh-profile take, 1280×800: whole unlock (Δ0) → Q1 “Where is
+Teo?” (+1 → 18, Verified · Chapter 2 citation opened) → restricted
+overview dispatch (+1 → 19) polled past transient `uncertain` via DOM +
+DB stage status — **committed in ~100 s** (the alias-drop fix working;
+API gate VALID: cast Mina/Wren/Teo, 9 beats, 6 threads at through=2,
+DOM + network marker sweeps zero) → **Generate recap** (+1 → 20,
+projection path, exactly one call) → panel `Recap unavailable. Retry`:
+the recap stage failed validation, verbatim (stored error text):
+`savant: output failed schema validation: reader: invalid recap
+candidate: recent_events statement 0 has words the permitted source does not`.
+The take continued Δ0: whole reopen (replay, ledger 20) → chronology
+name-reveal beat → chapter-4 passage with “My name is Lúcia Vale…”
+highlighted → Wren node selection → “The brass token” storyline lane →
+Relationships slider honestly disabled at `0 edges`.
+
+The take is retained **locally only** as partial evidence (WebM VP9
+1280×800, 219.1 s, 17,737,424 bytes, SHA-256
+`e6977ffb921c8040c371607b0393a5af54a588394a9c7d668262379731f04590`);
+it was **not** converted or uploaded to `/srv/sagabreaker/demo/` and no
+poster screenshots were committed, because its central recap beat
+visibly fails on camera. Final charge ledger: **20 rows**, all settled
+at 0 nanos (`free` rates), none pending. The done-when for #67 (a
+published demo recording) remains unmet; the analogous recap-side
+brittleness (one ungrounded statement rejecting the whole recap
+candidate) is the next remediation candidate, and any further recording
+attempt needs fresh budget authorization. Detail in
+[demo](demo.md) and [submission](submission.md) §7.
+
+### Round 4: recap statement filtering, redeploy, final attempt
+
+Same day, a recap-side remediation followed the alias-drop pattern:
+in `internal/reader/recap.go`, `parseOneSection` now **drops
+individual statements** failing fields, evidence (non-Exact in limit),
+reference (character/thread/beat, including dangling thread refs and
+not-open threads) or grounding (every-token, name-pair, canonical-name
+rules) checks, publishing the survivors with provenance unchanged; a
+candidate that proposed statements but has zero survivors is still
+rejected whole, while a candidate that proposed none still publishes
+empty as before. The fallback Q&A path shares `parseRecapCandidate`,
+so its statements get the same filter, and strict published parsing is
+unchanged (a dropped statement there surfaces as a section size
+mismatch). The old whole-candidate rejection test was repurposed to
+the new semantics (8 mutated-candidate cases now publish minus the bad
+statement), plus new all-bad-rejected and fallback-filter tests:
+`go vet ./...` clean, reader/atlas packages pass, `-race` pass, full
+`go test ./...` pass.
+
+Redeployed as image
+`sha256:8da08a18d8a161c0acb13ef54eb9e3ab0cd7dbe61643b2fcffca0aff7b0f437c`
+(tags `sagabreaker:t89-recapfix` + `:local`; local fixture smoke OK)
+after pre-deploy backup
+`sagabreaker-backup-pre-t89recapfix-20261213102944.tgz` (368,002 bytes,
+sha256 `9c8d91c312ecef725ae38120d2dc6568f59695e0334a450df5884d7263266e52`),
+transferred digest-verified, retagged, force-recreated; rollback
+`t89-fix` (`457bed2fc8af…`) retained. Post-deploy healthy/`configured`,
+siblings untouched, ledger still **20**.
+
+Final recording attempt (authorized Δ≤3, spent Δ2): whole unlock (Δ0)
+→ Q1 “Where is Teo?” (+1 → 21, Verified · Chapter 2 citation) →
+restricted overview dispatch (+1 → 22) → DB stage **failed** within
+~60 s, verbatim: `savant: output failed schema validation: character
+"c2" first appearance: atlas: invalid overview candidate: quote is
+rejected inside the limit`. Note the failure moved past aliases (the
+alias-drop fix worked) to the core first-appearance quote, which stays
+fatal by design — this is model-output nondeterminism, not the fixed
+brittleness. Per instructions: no retry, **Generate recap** never
+clicked, 1 authorized call unspent. Partial take retained locally only
+(WebM VP9 1280×800, 81.9 s, 7,027,641 bytes, SHA-256
+`5b48249385f4dea5397bc72b789843e0f1fc2e99a89aa008b91e95c0ba2ffaf8`);
+not converted/uploaded, no posters committed. Final charge ledger:
+**22 rows**, all settled at 0 nanos, none pending. The done-when for
+#67 remains unmet: a further attempt needs fresh authorization
+(expected Δ3 from the re-read baseline) and luck on the model’s
+first-appearance quote — or a product decision to relax first-quote
+fatalities, which this task deliberately did not assume. Detail in
+[demo](demo.md) and [submission](submission.md) §7.
+
+
+### Round 5: per-character filtering, redeploy, completed recording
+
+Same day, per-character filtering completed the brittleness series:
+in `internal/atlas/cast.go` (`parseCandidate`), a character whose
+fields/name are malformed, whose canonical name is ungrounded, or
+whose first-appearance quote fails Exact-in-limit (or does not name
+them) is now **dropped with its aliases** instead of rejecting the
+whole overview. Cascade: beats referencing a dropped character are
+dropped; beats referencing dropped threads keep the beat with the ref
+filtered; threads referenced only by dropped beats are dropped
+(standalone threads survive on their own evidence). References to
+never-existent keys in surviving items, duplicate entity keys, and
+caps stay fatal — the dropped set is known, invented refs are schema
+failures. The candidate publishes iff ≥1 character survives; dropped
+quotes were already tallied by the resolver before the drop decision.
+Candidate slices are filtered to survivors at return so every
+parallel ov/cand index in the package stays aligned (an early version
+panicked in `buildPublished` on misaligned indices — caught by tests
+before deploy). Tests: new `TestBadFirstQuoteDropsCharacterCascade`
+(c2 drop + beat/thread cascade both directions, all-bad rejected,
+unknown-ref fatal), plus updated ungrounded/late-reveal/invalid
+suites to the new semantics: vet clean, atlas+analysis+reader+store
+pass, `-race` pass, full suite pass.
+
+Redeployed as image
+`sha256:7d7e6a7fa494733bab41068bcde00aedb100fafdfeb9ef15a988135964bf4bfa`
+(tags `sagabreaker:t89-castfix` + `:local`; local fixture smoke OK)
+after pre-deploy backup
+`sagabreaker-backup-pre-t89castfix-20261213104001.tgz` (400,696 bytes,
+sha256 `29c3829e89fd180ad698fde173e980e6f6381474240d0d7074587661167587c4`),
+transferred digest-verified, retagged, force-recreated; rollbacks
+`t89-recapfix`/`t89-fix`/`t88` retained. Post-deploy healthy/
+`configured`, siblings untouched, ledger still **22**.
+
+Final recording (authorized Δ≤3, spent Δ3): whole unlock (Δ0) → Q1
+“Where is Teo?” (+1 → 23, Verified · Chapter 2) → restricted overview
+(+1 → 24) **committed** (API gate VALID: Mina/Wren/Teo, 10 beats, 5
+threads at through=2; DOM+network sweeps zero) → **Generate recap**
+(+1 → 25, projection; rendered `From story map` with Recent
+events/Open threads evidence buttons — Last appearances published
+empty after filtering — evidence click → passage highlight; sweeps
+zero) → whole reopen (Δ0 replay) → chronology name-reveal beat →
+chapter-4 naming passage highlighted → Wren selection, brass-token
+lane, honest `0 edges` slider. Post-processing: idle overview-poll
+span trimmed via ffmpeg trim/concat (≈54 s cut, documented in
+[demo](demo.md)), MP4 H.264 faststart 1280×800, 111.1 s, 2,079,317
+bytes, SHA-256
+`28d515ac1df8bde96be42453545ef0d4516f82a7fc62d14f3523a86a38c58156`,
+stored at `/srv/sagabreaker/demo/demo.mp4` (0644, digest verified on
+host) plus local evidence copy; posters in `docs/assets/t8.9/`
+(363,525 bytes total, all viewed — passcode dots only). The video is
+not committed to git and not yet published; the owner publishes it and
+fills the video URL in [submission](submission.md). Final charge
+ledger: **25 rows**, all settled at 0 nanos, none pending.

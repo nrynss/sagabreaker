@@ -616,13 +616,6 @@ func TestInvalidCandidatesRejected(t *testing.T) {
 		{"duplicate local keys", func(c *candidate) {
 			c.Characters[1].Key = c.Characters[0].Key
 		}},
-		{"unverified quote", func(c *candidate) {
-			c.Characters[0].FirstQuote = "Mina sailed beneath a silver moon."
-		}},
-		{"ambiguous quote", func(c *candidate) {
-			c.Characters[0].FirstQuote = "“Mind the step.”"
-			c.Characters[0].FirstChapter = 0
-		}},
 		{"over-cap cast", func(c *candidate) {
 			for len(c.Characters) < MaxCharacters+1 {
 				i := len(c.Characters)
@@ -632,15 +625,6 @@ func TestInvalidCandidatesRejected(t *testing.T) {
 					FirstQuote: "Mina opened the ferry office for the first time in eleven years.",
 				})
 			}
-		}},
-		{"reveal before evidence", func(c *candidate) {
-			c.Beats[3].RevealChapter = 2
-		}},
-		{"alias equal to name", func(c *candidate) {
-			c.Characters[1].Aliases = []candAlias{{
-				Name: "Lúcia Vale", Context: "same name repeated",
-				Quote: "My name is Lúcia Vale.", Chapter: 4,
-			}}
 		}},
 	}
 	for _, tc := range cases {
@@ -670,9 +654,43 @@ func TestInvalidCandidatesRejected(t *testing.T) {
 	}
 }
 
-// A candidate citing a late reveal is rejected when validated inside a
-// restricted limit, even though the same candidate is valid whole-work.
-func TestLateRevealCandidateRejectedUnderRestriction(t *testing.T) {
+// T8.9: per-character filtering at the service level — a candidate
+// whose Mina first quote is unverified publishes the surviving cast
+// instead of failing the whole overview stage.
+func TestDroppedCharacterPublishesSurvivors(t *testing.T) {
+	cand := bellCandidate(0)
+	cand.Characters[0].FirstQuote = "Mina sailed beneath a silver moon."
+	text := mustJSON(t, cand)
+	ft := &fakeTransport{handler: func(int, []byte) string { return text }}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	if _, err := h.svc.Run(t.Context(), "alice", analysisID, session); err != nil {
+		t.Fatal("candidate with one bad first quote rejected whole", err)
+	}
+	if ft.count() != 1 {
+		t.Fatalf("provider calls = %d", ft.count())
+	}
+	ov, err := h.svc.Get(t.Context(), "alice", analysisID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make(map[string]bool)
+	for _, c := range ov.Characters {
+		names[c.Name] = true
+	}
+	if names["Mina"] {
+		t.Fatal("dropped character Mina published")
+	}
+	if !names["Lúcia Vale"] {
+		t.Fatalf("surviving cast missing Lúcia Vale: %v", names)
+	}
+}
+
+// A candidate citing a late reveal is filtered to its in-limit subset
+// when validated inside a restricted limit (late characters, beats and
+// quotes are dropped, never published), even though the same candidate
+// is valid whole-work.
+func TestLateRevealCandidateFilteredUnderRestriction(t *testing.T) {
 	doc, err := ingest.Parse(bellSource(t))
 	if err != nil {
 		t.Fatal(err)
@@ -681,8 +699,25 @@ func TestLateRevealCandidateRejectedUnderRestriction(t *testing.T) {
 	if _, _, _, err := parseCandidate("analysis-1", doc, 4, []byte(whole)); err != nil {
 		t.Fatal("whole-work candidate rejected", err)
 	}
-	if _, _, _, err := parseCandidate("analysis-1", doc, 2, []byte(whole)); !errors.Is(err, ErrInvalid) {
-		t.Fatal("late reveal accepted under restriction", err)
+	ov, _, _, err := parseCandidate("analysis-1", doc, 2, []byte(whole))
+	if err != nil {
+		t.Fatal("restricted parse of whole candidate failed", err)
+	}
+	raw, err := json.Marshal(ov)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "Lúcia") || strings.Contains(string(raw), "seven") {
+		t.Fatalf("late reveal leaked under restriction: %s", raw)
+	}
+	foundMina := false
+	for _, c := range ov.Characters {
+		if c.Name == "Mina" {
+			foundMina = true
+		}
+	}
+	if !foundMina {
+		t.Fatal("in-limit character Mina missing from filtered overview")
 	}
 }
 
