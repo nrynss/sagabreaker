@@ -1,0 +1,3 @@
+# Real secrets live in .env next to .env.example; never track it.
+.env
+*.tgz

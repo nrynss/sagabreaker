@@ -1,0 +1,5 @@
+# Real Vite output is copied over dist/ at build time (Dockerfile /
+# docs/operations.md). Only the placeholder index.html is tracked, so
+# `go build` and `go test` work in a clean checkout with no web build.
+dist/*
+!dist/index.html

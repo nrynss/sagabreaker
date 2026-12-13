@@ -90,6 +90,11 @@ func (a *api) register(mux *http.ServeMux, questions *QuestionAPI, create http.H
 	mux.Handle("/works/", handler)
 	if questions != nil {
 		mux.Handle("/questions/", handler)
+		// Exact pattern alongside the subtree: without it the mux
+		// 307-redirects GET /questions to /questions/. The exact
+		// pattern wins and the inner mux answers its JSON 404
+		// catch-all for "/questions".
+		mux.Handle("/questions", handler)
 	}
 }
 
@@ -110,6 +115,8 @@ func (a *api) handler(questions *QuestionAPI, create http.Handler, atlasAPI *Atl
 		routes.HandleFunc("GET /questions/{id}", questions.snapshot)
 		routes.HandleFunc("GET /questions/{id}/events", questions.events)
 		routes.HandleFunc("POST /questions/{id}/stop", questions.stop)
+		routes.HandleFunc("/questions", func(w http.ResponseWriter, r *http.Request) { fail(w, store.ErrNotFound) })
+		routes.HandleFunc("/questions/", func(w http.ResponseWriter, r *http.Request) { fail(w, store.ErrNotFound) })
 	}
 	if atlasAPI != nil {
 		atlasAPI.registerRoutes(routes, atlasCreate)
@@ -117,6 +124,13 @@ func (a *api) handler(questions *QuestionAPI, create http.Handler, atlasAPI *Atl
 	if recapAPI != nil {
 		recapAPI.registerRoutes(routes, recapCreate)
 	}
+	// Unmatched /works paths (including GET /works/{missing}) answer
+	// the shared JSON 404, never a plain-text mux 404 or the SPA
+	// shell. The methodless patterns are supertypes of the specific
+	// methodful routes above, which always win.
+	notFound := func(w http.ResponseWriter, r *http.Request) { fail(w, store.ErrNotFound) }
+	routes.HandleFunc("/works", notFound)
+	routes.HandleFunc("/works/", notFound)
 	handler := http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {

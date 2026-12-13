@@ -84,6 +84,9 @@ func New(s Settings) (*Service, error) {
 	}
 	mux.HandleFunc("GET /healthz", health)
 	mux.HandleFunc("GET /readyz", health)
+	if err := registerStatic(mux); err != nil {
+		return nil, errors.Join(err, storage.Close())
+	}
 	return svc, nil
 }
 
