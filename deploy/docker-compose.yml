@@ -18,6 +18,10 @@
 #
 # (Uncomment/adapt the labels block in the service below and join the
 # Traefik network; the commented block above is the reference shape.)
+# Pin the project name so the data volume is always
+# sagabreaker_sagabreaker-data, regardless of the directory Compose
+# is invoked from (default would be the compose file's directory).
+name: sagabreaker
 services:
   sagabreaker:
     build:

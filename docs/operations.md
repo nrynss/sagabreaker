@@ -449,3 +449,137 @@ configuration; compose config validation only).
   instead of duplicating.
 - One process owns the data directory at a time (single SQLite
   service); scale-out is out of scope for this deployment shape.
+
+## Production audit (T8.1)
+
+Read-only inventory taken 2026-12-13 (issue #59). No host, Docker or
+DNS state was changed. Evidence below is sanitized: public hostnames
+and service shapes only — no origin address, internal addresses,
+credentials, private-key material or config dumps.
+
+- **Target.** The production VPS `foleyflow`: an Ubuntu host already
+  serving the sibling `nryn.dev` subdomains below behind Cloudflare.
+  It is the origin behind the existing proxied `nryn.dev` records
+  (this document deliberately does not record the origin address —
+  the repository may go public). The operator workstation
+  (`cachyos-x8664`, CachyOS) is a development box only: no Traefik,
+  not the target.
+- **Operator access.** SSH as root with the operator's Ed25519 key
+  held on the operator workstation (`PermitRootLogin
+  prohibit-password`, publickey on). There is no non-root human
+  account and the `docker` group is empty, so all Docker work is
+  root-only today. T8.3 should add a non-root deploy user (sudo +
+  docker group) and prefer key-only SSH before first deploy.
+- **Deployment path.** `/srv/sagabreaker`, matching the sibling app
+  layout (`/srv/<app>/` holds app checkouts/data; `/opt/<app>/`
+  holds infrastructure such as Traefik). The path is currently
+  free — no Sagabreaker container, image, volume or directory
+  exists on the host. `deploy/docker-compose.yml` pins the project
+  name (`name: sagabreaker`), so the data volume is always
+  `sagabreaker_sagabreaker-data` (the `sagabreaker-data` volume,
+  project-prefixed by Compose) regardless of invocation directory
+  or `-f` path — verified by `docker compose config` from both the
+  repo root (`-f deploy/docker-compose.yml`) and `deploy/`
+  (plain); without the pin the default project would be the
+  compose file's directory (`deploy`).
+- **Storage capacity.** 38 GiB disk, 30 GiB free (17% used). Docker
+  images 2.5 GiB (1.4 GiB reclaimable), volumes 15 MiB total. A
+  Sagabreaker image plus SQLite/originals volume is trivial against
+  this headroom; back the whole volume up as one set (above).
+- **Network.** Join the existing **`proxy`** Docker bridge network
+  (verified: Traefik and every sibling container are attached; it
+  is Traefik's configured provider network). The backend port
+  (`8080`) stays private to that network — siblings publish no host
+  ports except Traefik's 80/443, and Sagabreaker must not either
+  (drop the Compose `ports:` mapping when fronted, per “Run”
+  above).
+- **Rollback owner.** The operator (repository owner): stop the
+  Compose project and remove its Traefik labels/reverse routing;
+  retain the data volume for restore. Traefik itself needs no
+  edit — routers are discovered from container labels.
+- **Blockers/risks.** None blocking. Watch items for T8.3–T8.5:
+  (1) RAM is 3.7 GiB with **no swap** and sibling limits sum above
+  RAM on paper (actual use is low — § inventory); Sagabreaker's
+  Compose limits (512 MiB / 1 CPU, 128 MiB reservation) fit, but
+  monitor under shared load and consider swap.
+  (2) No host port conflict: listeners are only 22/80/443 (80/443
+  are Traefik's).
+  (3) Root-only operations until a deploy user exists; SSH still
+  permits password auth and there is no fail2ban — harden in T8.3
+  scope, not by audit.
+  (4) Cloudflare zone SSL is currently **Full** (not Full Strict):
+  Full Strict would validate Traefik's Let's Encrypt origin
+  certificate and is viable for this host, but it is a zone-wide
+  setting affecting every proxied record (Pages/tunnel origins
+  included), so treat any change as a separate, verified decision
+  rather than a Sagabreaker prerequisite.
+  (5) Recommend a **proxied** `A` record for
+  `sagabreaker.nryn.dev` (Auto TTL) exactly like the sibling VPS
+  records: hides the origin, keeps caching/protection, and
+  matches the proven Traefik + DNS-01 path. DNS-only would expose
+  the origin address for no benefit here.
+
+### Sanitized inventory (evidence)
+
+Host: Ubuntu 26.04.1 LTS (KVM, Hetzner vServer), 2 vCPU (Intel
+Xeon Skylake), 3.7 GiB RAM (~1.0 GiB used, ~2.7 GiB available, no
+swap), load near zero at audit time. Docker server 29.1.3,
+Compose 2.40.3 (`docker.service` enabled/active; no custom
+`daemon.json`). Firewall `ufw` active, default deny incoming;
+allowed: 22/tcp, 80/tcp, 443/tcp (v4+v6). Host listeners: SSH 22,
+Traefik 80/443, local resolver/containerd only.
+
+Containers (name, Traefik router host → backend port; only
+Traefik publishes host ports, all backends are `proxy`-only):
+
+| Container | Image (short) | Router host | Backend |
+|---|---|---|---|
+| `traefik` | `traefik:v3` | — (entrypoint) | 80/443 host |
+| `ripple-ripple-1` | `ripple@sha256:…` | `ripple.nryn.dev` | 8080 |
+| `keystone` | `ghcr.io/nrynss/keystone@sha256:…` | `keystone.nryn.dev` | 7878 |
+| `kindread` | `ghcr.io/nrynss/kindread@sha256:…` | `kindread.nryn.dev`, `aiville.nryn.dev` | 8080 |
+| `serp-relay` | `caddy:2-alpine` | `serp.nryn.dev` | 8080 |
+| `beforeyes` | `before-yes:…` | `beforeyes.nryn.dev` | 8080 |
+| `reprise` | `ghcr.io/nrynss/reprise@sha256:…` | `reprise.nryn.dev` | 8080 |
+| `thutapi` | `ghcr.io/nrynss/thutapi@sha256:…` | `thutapi.nryn.dev` | 8080 |
+
+Sibling label pattern (verified on every router): `traefik.enable=true`,
+router `Host(\`<name>.nryn.dev\`)`, entrypoints `websecure`,
+`tls.certresolver=letsencrypt`, service port as above. All sibling
+containers are attached only to the `proxy` network, which Traefik
+uses as its provider-default network; an explicit
+`traefik.docker.network=proxy` label is present only on `ripple`
+(the rest inherit the provider default). No `sagabreaker` router
+exists — the name is free.
+
+Traefik (structure only; host static config mounted read-only,
+ACME storage separate and mode-0600 — never copy it):
+entrypoints `web` (:80, redirecting to `websecure`) and
+`websecure` (:443); one resolver **`letsencrypt`** (ACME,
+Cloudflare DNS-01, resolver storage on the host under the Traefik
+directory); Docker provider with `exposedByDefault: false` and
+default network `proxy` (explicit router labels required —
+Sagabreaker must carry them and attach to `proxy`); Docker socket
+mounted read-only; access log on.
+The commented reference labels in `deploy/docker-compose.yml`
+already match this verified shape (resolver `letsencrypt`, port
+8080) — T8.3 only substitutes the real hostname and joins
+`proxy` as an external network.
+
+Cloudflare zone `nryn.dev` (read-only API audit, 31 records):
+**no `sagabreaker.nryn.dev` record and no wildcard** — the name is
+unassigned in DNS and publicly NXDOMAIN-equivalent (no answer).
+Sibling VPS hostnames above are `A` records with `proxied=true`,
+Auto TTL, pointing at the same origin. Zone SSL mode is `full`
+(see risks). Proposed record for T8.4:
+`sagabreaker.nryn.dev A proxied=true (Auto TTL) → same origin`,
+after which Traefik's existing `letsencrypt` DNS-01 resolver
+issues the origin certificate with no new credentials.
+
+Sibling deployment shapes vary (one Compose project under
+`/srv/ripple/`, the rest long-running containers with bind/volume
+data under `/srv/<app>/` or `/opt/<app>/`); Sagabreaker's Compose
+shape fits the `/srv/<app>/` precedent. Actual sibling memory use
+at audit time totaled ~0.6 GiB across all eight containers
+(largest single limit 1.5 GiB, actual ~21 MiB), i.e. comfortable
+headroom for one more 512 MiB-capped service on this host.
