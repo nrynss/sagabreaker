@@ -260,12 +260,16 @@
     selectedCharacterId ? pinnedIds.includes(selectedCharacterId) : false,
   )
   const scenesStage = $derived(storyData?.stages.find((s) => s.stage === 'scenes'))
+  // Honest empty state (T9.3): a missing or uncommitted scenes stage
+  // means scene extraction hasn't run for this edition — never claim
+  // the atlas is still building. A committed stage with no scenes is
+  // the only genuine "ran, found none" case.
   const emptyMessage = $derived(
     scenesStage?.status === 'committed'
       ? 'No scenes recorded yet.'
       : scenesStage
-        ? `The atlas is still building. Scene stage: ${scenesStage.status}. No scenes have been recorded yet.`
-        : 'The atlas is still building. No scenes have been recorded yet.',
+        ? `Scene extraction hasn't run for this edition yet. (Scene stage: ${scenesStage.status}.)`
+        : "Scene extraction hasn't run for this edition yet.",
   )
 
   const range = $derived(visibleAxisRange(axis, PLOT_WIDTH))
@@ -544,6 +548,7 @@
         class="tool"
         aria-pressed={selectedPinned}
         disabled={!selectedCharacterId}
+        title={selectedCharacterId ? undefined : 'Select a character first'}
         onclick={() => selectedCharacterId && togglePin(selectedCharacterId)}
       >
         {selectedPinned ? 'Unpin selected character' : 'Pin selected character'}
@@ -552,6 +557,11 @@
         type="button"
         class="tool"
         disabled={!selectedBeat || !hasStoredChildren(effectiveData as StorylineData, selectedBeat.id)}
+        title={!selectedBeat
+          ? 'Select a beat first'
+          : hasStoredChildren(effectiveData as StorylineData, selectedBeat.id)
+            ? undefined
+            : 'This beat has no stored detail to expand'}
         onclick={() => selectedBeat && toggleExpand(selectedBeat.id)}
       >
         {selectedBeat && expandedBeatIds.includes(selectedBeat.id)
@@ -562,6 +572,7 @@
         type="button"
         class="tool"
         disabled={!selectedBeat}
+        title={selectedBeat ? undefined : 'Select a beat first'}
         onclick={() => selectedBeat && openBeat(selectedBeat.id)}
       >
         Open selected beat source

@@ -620,10 +620,101 @@ func TestPromoteRetryAfterFailureNewKey(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Fatalf("runner calls = %d, want failure then success", calls.Load())
 	}
-	// The original key still replays the original failed job.
-	replay, _, err := svc.Promote(ctx, "alice", scope, req, "key-fail")
-	if err != nil || replay.ID != failed.ID {
-		t.Fatalf("original-key replay = %+v %v, want the failed job", replay, err)
+	// The original key no longer replays the failed job forever
+	// (T9.3 r3): with a committed twin now holding the semantic
+	// request, the same-key retry converges onto it (no dispatch)
+	// instead of replaying the failure.
+	replay, created, err := svc.Promote(ctx, "alice", scope, req, "key-fail")
+	if err != nil || created || replay.ID != retry.ID || replay.Status != DetailCommitted {
+		t.Fatalf("original-key retry = %+v created=%v err=%v, want the committed twin", replay, created, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("runner calls = %d, want failure + new-key success only", calls.Load())
+	}
+	// And it now replays identically under the original key.
+	again, created, err := svc.Promote(ctx, "alice", scope, req, "key-fail")
+	if err != nil || created || again.ID != retry.ID || again.Status != DetailCommitted {
+		t.Fatalf("committed same-key replay = %+v created=%v err=%v", again, created, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("committed replay dispatched: calls = %d", calls.Load())
+	}
+}
+
+// TestPromoteSameKeyAfterFailureMintsFreshJob (T9.3 r3): a failed
+// job reached by its own idempotency key is replaced by a fresh
+// dispatch on same-key/same-payload retry; committed and running
+// jobs still replay under the same key, and a different payload
+// under the same key still conflicts.
+func TestPromoteSameKeyAfterFailureMintsFreshJob(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t, &fakeTransport{})
+	scope, analysisID := h.book(t, "alice")
+	var calls atomic.Int64
+	runner := func(_ context.Context, _ string, _ DetailRunRequest) (DetailRunResult, error) {
+		if calls.Add(1) == 1 {
+			return DetailRunResult{}, savant.ErrOutput
+		}
+		return DetailRunResult{StageJobID: "stage-ok", Revision: 3}, nil
+	}
+	svc := NewDetailService(h.db, runner)
+	defer svc.Close()
+	req := SelectedDetailRequest{AnalysisID: analysisID, Chapter: 1}
+
+	failed, _, err := svc.Promote(ctx, "alice", scope, req, "key-det")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitDetail(t, svc, "alice", failed.ID); done.Status != DetailFailed {
+		t.Fatalf("first job = %+v, want failed", done)
+	}
+	// Same key, same payload: fresh job dispatched.
+	retry, created, err := svc.Promote(ctx, "alice", scope, req, "key-det")
+	if err != nil || !created || retry.ID == failed.ID {
+		t.Fatalf("same-key retry = %+v created=%v err=%v, want fresh job", retry, created, err)
+	}
+	if done := waitDetail(t, svc, "alice", retry.ID); done.Status != DetailCommitted {
+		t.Fatalf("same-key retry job = %+v, want committed", done)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("runner calls = %d, want 2", calls.Load())
+	}
+	// Same key, committed: replay, no dispatch.
+	replay, created, err := svc.Promote(ctx, "alice", scope, req, "key-det")
+	if err != nil || created || replay.ID != retry.ID || replay.Status != DetailCommitted {
+		t.Fatalf("committed replay = %+v created=%v err=%v", replay, created, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("committed replay dispatched: calls = %d", calls.Load())
+	}
+	// Same key, different payload: still a conflict, no dispatch.
+	other := SelectedDetailRequest{AnalysisID: analysisID, Chapter: 2}
+	if _, _, err := svc.Promote(ctx, "alice", scope, other, "key-det"); !errors.Is(err, ErrDetailConflict) {
+		t.Fatalf("same key different payload: %v, want conflict", err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("conflicting retry dispatched: calls = %d", calls.Load())
+	}
+
+	// Running job under the same key: converges on the same job.
+	svc2runner := &fakeDetailRunner{release: make(chan struct{}), entered: make(chan struct{})}
+	svc2 := NewDetailService(h.db, svc2runner.run)
+	defer svc2.Close()
+	running, created, err := svc2.Promote(ctx, "alice", scope, req, "key-run")
+	if err != nil || !created {
+		t.Fatalf("running promote: %+v created=%v err=%v", running, created, err)
+	}
+	<-svc2runner.entered
+	twin, created, err := svc2.Promote(ctx, "alice", scope, req, "key-run")
+	if err != nil || created || twin.ID != running.ID {
+		t.Fatalf("running same-key retry = %+v created=%v err=%v, want same job", twin, created, err)
+	}
+	if svc2runner.count() != 1 {
+		t.Fatalf("running retry dispatched: calls = %d", svc2runner.count())
+	}
+	close(svc2runner.release)
+	if done := waitDetail(t, svc2, "alice", running.ID); done.Status != DetailCommitted {
+		t.Fatalf("running job = %+v, want committed", done)
 	}
 }
 

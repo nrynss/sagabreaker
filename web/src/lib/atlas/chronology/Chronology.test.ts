@@ -70,6 +70,19 @@ it('story chronology mode moves the flashback earlier and groups unknown beats s
   expect(screen.getByText(/no finer story-time order is claimed/)).toBeTruthy()
   expect(screen.getByText('Order unknown')).toBeTruthy()
   expect(screen.getByText(/not placed in the chronology/)).toBeTruthy()
+  // No duplicate per-row "order unknown" pill inside the unknown
+  // group (the group heading already says it).
+  const unknownRow = beatButtons(view.container).find((el) => el.dataset.beatId === 'beat-token')
+  expect(unknownRow?.querySelector('.tag')).toBeNull()
+})
+
+it('disables the story-mode toggle with a reason when nothing is asserted', async () => {
+  const unknownOnly = fixtureChronologyBeats().filter((b) => !b.chronology_chapter)
+  render(Chronology, { beats: unknownOnly })
+  await screen.findByRole('button', { name: /tool chest|token changes/ })
+  const toggle = screen.getByRole('button', { name: 'Story chronology' }) as HTMLButtonElement
+  expect(toggle.disabled).toBe(true)
+  expect(screen.getByText(/Story chronology is unavailable for this scope/)).toBeTruthy()
 })
 
 it('is keyboard operable: arrows move selection, Enter opens source, Esc clears', async () => {

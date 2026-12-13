@@ -118,6 +118,9 @@ export class ExplorerStore {
   /** Switch scope. Returns true when the scope actually changed (and stale state was cleared). */
   setScope(scopeKey: string): boolean {
     if (scopeKey === this.scopeKey) return false
+    // First priming from the empty initial scope is not a change the
+    // reader made, so it stays silent (T9.3); later changes announce.
+    const priming = this.scopeKey === ''
     this.scopeKey = scopeKey
     this.scopeGeneration += 1
     this.selectedCharacterId = null
@@ -133,7 +136,7 @@ export class ExplorerStore {
     // never be accepted by highlightPassage after a scope switch.
     this.#beatInfo = new Map()
     this.#registryVersion = untrack(() => this.#registryVersion) + 1
-    this.announcement = 'Scope changed. Selection cleared.'
+    this.announcement = priming ? '' : 'Scope changed. Selection cleared.'
     return true
   }
 

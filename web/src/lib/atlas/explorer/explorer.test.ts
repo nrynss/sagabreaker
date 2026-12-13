@@ -60,6 +60,14 @@ it('store: setScope clears every stale field once, same scope is a no-op', () =>
   expect(scopeKeyFor(['w', 's', 3, 0])).toBe('w:s:3:0')
 })
 
+it('store: first scope priming from empty is silent, later changes announce', () => {
+  const store = createExplorerStore()
+  expect(store.setScope('whole')).toBe(true)
+  expect(store.announcement).toBe('')
+  expect(store.setScope('restricted')).toBe(true)
+  expect(store.announcement).toContain('Scope changed')
+})
+
 it('store: selectCharacter and highlightPassage reconcile beat/thread in one place', () => {
   const store = createExplorerStore('whole')
   store.registerBeats([

@@ -734,7 +734,8 @@ func TestAtlasResolveMentionsHTTP(t *testing.T) {
 // M1 regression at the HTTP layer: an empty detail candidate fails
 // pre-commit (job failed/output, stage failed, snapshot revision
 // unchanged); a retry with a new key and a grounded candidate then
-// succeeds, while the original key still replays the failed job.
+// succeeds, and the original key converges onto the committed twin
+// instead of replaying the failed job forever (T9.3 r3).
 func TestAtlasEmptyDetailRejectedBeforeCommit(t *testing.T) {
 	f := setupAtlas(t)
 	f.seedOverview(t, f.sessionID)
@@ -768,7 +769,8 @@ func TestAtlasEmptyDetailRejectedBeforeCommit(t *testing.T) {
 	}
 
 	// Retry with a grounded candidate under a new key: fresh job,
-	// succeeds. The original key still replays the failed job.
+	// succeeds. The original key converges onto the committed twin
+	// rather than replaying the failed job (T9.3 r3).
 	f.ft.setHandler(nil)
 	retry := f.postDetail(t, f.sessionID, "retry-key", body, 202)
 	if retry.ID == job.ID {
@@ -778,8 +780,8 @@ func TestAtlasEmptyDetailRejectedBeforeCommit(t *testing.T) {
 		t.Fatalf("retry job = %+v, want committed", done)
 	}
 	replay := f.postDetail(t, f.sessionID, "empty-key", body, 202)
-	if replay.ID != job.ID || replay.Status != analysis.DetailFailed {
-		t.Fatalf("original-key replay = %+v, want the failed job", replay)
+	if replay.ID != retry.ID || replay.Status != analysis.DetailCommitted {
+		t.Fatalf("original-key replay = %+v, want the committed twin %s", replay, retry.ID)
 	}
 	if delta := f.ft.count() - baseline; delta != 2 {
 		t.Fatalf("provider calls = %d, want empty attempt + retry", delta)

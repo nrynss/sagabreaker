@@ -19,6 +19,7 @@
     chapter,
     read,
     explorer,
+    askDisabled = false,
     resolveMentions: resolveMentionsForAnswer,
     onSelectCharacter,
     // Shared with the host app (T8.7 F1): the passcode entered here —
@@ -32,6 +33,9 @@
     // Optional shared explorer (T5.2): resolved mentions select in
     // the atlas, verified citations highlight the shared passage.
     explorer?: ExplorerStore
+    // Gate Ask sends until the host atlas is provisioned (T9.3);
+    // Find-phrase (local search) stays enabled regardless.
+    askDisabled?: boolean
     resolveMentions?: (text: string) => readonly ResolvedMention[]
     onSelectCharacter?: (characterId: string) => void
     passcode?: string
@@ -101,6 +105,7 @@
   function send(value: string) {
     const question = value.trim()
     if (!question || busy) return
+    if (!literal && askDisabled) return
     draft = ''
     turns.push({ question, request: literal ? undefined : submission(work, chapter, question) })
     run(turns[turns.length - 1])
@@ -324,16 +329,17 @@
   {:else}
     <button
       aria-label={literal ? 'Find passage' : 'Send question'}
-      disabled={busy || !draft.trim()}
+      disabled={busy || !draft.trim() || (askDisabled && !literal)}
+      title={askDisabled && !literal ? 'Unlock the atlas first' : undefined}
     >
       <ArrowUp size={19} />
     </button>
   {/if}
 </form>
 <small>
-  {work.through ? 'Through chapter ' + work.through : 'Whole book'} · {literal
-    ? 'Local search'
-    : 'Source-based answers'}
+  {#if askDisabled && !literal}Unlock the atlas first · {/if}{work.through
+    ? 'Through chapter ' + work.through
+    : 'Whole book'} · {literal ? 'Local search' : 'Source-based answers'}
 </small>
 
 <style>

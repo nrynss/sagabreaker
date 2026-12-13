@@ -27,14 +27,17 @@ it('shows a loading state, then the storyline', async () => {
   expect(load).toHaveBeenCalledTimes(1)
 })
 
-it('shows the still-building empty state from stage status', async () => {
+it("shows the hasn't-run empty state from stage status", async () => {
   const data = fixtureStorylineData()
   data.scenes = []
   data.stages = [{ stage: 'scenes', status: 'pending', through_chapter: 4 }]
   const load = vi.fn(async () => data)
   render(Storyline, { source: { load } })
-  expect(await screen.findByText(/atlas is still building/)).toBeTruthy()
+  expect(
+    await screen.findByText(/Scene extraction hasn't run for this edition yet/),
+  ).toBeTruthy()
   expect(screen.getByText(/Scene stage: pending/)).toBeTruthy()
+  expect(screen.queryByText(/still building/)).toBeNull()
   expect(screen.queryByRole('listbox', { name: 'Characters' })).toBeNull()
 })
 
@@ -232,20 +235,22 @@ it('clears pinned characters when scopeKey changes', async () => {
   await vi.waitFor(() => expect(screen.getByRole('option', { name: /^Wren/ }).textContent).not.toContain('pinned'))
 })
 
-it('shows committed-empty copy, and still-building copy without a stage entry', async () => {
+it("shows committed-empty copy, and hasn't-run copy without a stage entry", async () => {
   const committed = fixtureStorylineData()
   committed.scenes = []
   committed.stages = [{ stage: 'scenes', status: 'committed', through_chapter: 4 }]
   const first = render(Storyline, { source: { load: vi.fn(async () => committed) } })
   expect(await screen.findByText('No scenes recorded yet.')).toBeTruthy()
-  expect(screen.queryByText(/still building/)).toBeNull()
+  expect(screen.queryByText(/hasn't run/)).toBeNull()
   first.unmount()
 
   const unstaged = fixtureStorylineData()
   unstaged.scenes = []
   unstaged.stages = []
   render(Storyline, { source: { load: vi.fn(async () => unstaged) } })
-  expect(await screen.findByText(/atlas is still building/)).toBeTruthy()
+  expect(
+    await screen.findByText("Scene extraction hasn't run for this edition yet."),
+  ).toBeTruthy()
 })
 
 it('excludes a pinned mention-only character from lanes and shown counts', async () => {

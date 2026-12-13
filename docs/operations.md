@@ -2599,3 +2599,299 @@ chunk has no `mermaidAPI` strings, real-browser check on
 `sagabreaker.nryn.dev` rendered the relationship diagram with
 zero Mermaid requests before scroll, siblings untouched, ledger
 **26 before and after** (no provider calls this round).
+
+## De-slop the reader + public library expansion (T9.3, #81)
+
+Deployed 2026-12-13 on foleyflow from the
+`codex/t9-3-deslop-library` working tree (uncommitted at time of
+writing). Image
+`sha256:523b8af14d4e86d3e56317e061084013ee192e5c23d4b2eea05a3c246a22dbed`
+(tags `sagabreaker:t93-deslop` + `:local`, digest-verified
+identical on the host after transfer) after pre-deploy backup
+`sagabreaker-backup-pre-t93deslop-20261213153145.tgz` (sha256
+`34a70bf6f83a6729d4df564dfe986179ff5a4af244c2ac51f1317419f5635679`),
+retagged, force-recreated; rollback `t92-renderfix`
+(`b2c2eabb…`) retained on the host. Post-deploy healthy/
+`configured`, edge `/healthz` and `/works/public` answer, all
+eight sibling containers untouched. Charge ledger **26 before
+and after the deploy itself** (no provider calls were made by
+the deploy; precompute accounting below).
+
+### Changes
+
+- **Fixture bleed removed.** The legacy Bell chart/legend in
+  `Atlas.svelte` now renders only for the bundled demo (no
+  `data` prop), with a "Bundled demo text — hand-authored atlas
+  (not extracted)" chip; remote books never see another book's
+  threads. Dead `thread`/`focusThread` props removed.
+- **Public library shelf.** `GET /works/public` lists live
+  public editions (`id,title,size_bytes,chapter_count`,
+  title-ordered; `store.ListPublicWorks`) and the landing page
+  renders them under "Library" as buttons opening the existing
+  Book-ID flow — no edition ids are hardcoded in the web bundle.
+  The bundled Scarlet demo entry is removed (Scarlet now comes
+  from the shelf); the bundled Bell fixture stays, labelled.
+- **Honest states + gates.** Scenes/relationships/continuity
+  empty copy says extraction "hasn't run for this edition yet"
+  when the stage has not committed (committed-but-empty keeps
+  the plain copy); the `continuity` stage label exists;
+  Relationships/Export/Constellation panels are hidden entirely
+  (one honest line) for remote scopes with no transitions;
+  chronology disables Story mode with a reason when no beat
+  asserts story-time and drops the duplicate unknown pill;
+  Generate recap / Ask sends are disabled until provisioning
+  lands ("Unlock the atlas first"; Find-phrase stays local and
+  enabled); chapter detail is wired App → Atlas → Explorer
+  (`requestChapterDetail`, passcode-gated, unlock prompt on
+  refusal); scope-changed announcement is silent on first
+  priming; recap selector hides for whole-work sessions;
+  sidebar chapter numbers and the mobile header (wordmark text
+  hidden <720px) fixed. Export node ids are now label slugs in
+  Go and TypeScript (`n_ana_ruiz`), with `n_<sha256(id)[:8]>`
+  fallback and `_2`/`_3` collision suffixes in sorted-ID order,
+  byte-identical across both suites.
+- **Token-aware uploads.** OpenBook shows
+  `{name} · {bytes} bytes · ~{bytes} tokens (≈{%} of Savant's
+  4M context — upper-bound estimate, 1 token ≈ 1 byte)` for a
+  chosen file and (debounced) pasted text, an EPUB
+  compressed-size caveat, and an oversize warning at
+  ≥3,900,000 estimated tokens. The work index/open responses
+  now echo `size_bytes` and the remote status line shows
+  `· {bytes} bytes ≈ {tokens} tokens ({%} of 4M)`.
+
+### Public editions imported + precompute (ledger Δ5 of ≤8)
+
+Five Project Gutenberg editions join the shelf (derivation and
+per-book notes in `docs/corpus.md`; stripped sizes/shas in
+`corpus/manifest.json`). Precompute ran stop-first inside the
+container via the corpus profile, one edition per run at
+production `free` rates (`-budget-nanos 1000000000`; Monte
+Cristo's priced-style input bound is 2,829,802 tokens, so
+input + 32768 output fits the 4M `prepare()` bound):
+
+| Edition | Work ID | Bytes | Chapters | Precompute outcome |
+|---|---|---|---|---|
+| Alice's Adventures in Wonderland (PG#11) | `5c11259eaa65bf0c7f48deec21165ca1` | 150503 | 12 | committed rev1, 20 chars; 1m51s; in 41104 / cached 0 / out 18581 / reasoning 14035 |
+| The Adventures of Sherlock Holmes (PG#1661) | `58a06f6a657e530b5dd5cbef92f59b7c` | 575339 | 12 | **failed uncertain**, see below |
+| Frankenstein (PG#84) | `1331efcc1270afcc1c048d1a6cd9c6f4` | 389867 | 24 | committed rev1, 18 chars; 1m33s; in 94167 /**cached 640** / out 20762 / reasoning 14598 |
+| Dracula (PG#345) | `87b8956994eacebc3125c00abb06ef25` | 852816 | 27 | committed rev1, 11 chars; 5m04s; in 223004 / cached 0 / out 26444 / reasoning 20519 |
+| The Count of Monte Cristo (PG#1184) | `a39ecad269d6e648f0e421493a5995de` | 2700727 | 117 (5 vols) | **failed uncertain**, see below |
+
+Stripped-file SHA-256 (full values in the manifest): Alice
+`93d669b4…`, Sherlock `cd033fef…`, Frankenstein `70e35b49…`,
+Dracula `aeb04f29…`, Monte Cristo `027b4dd2…`. All five were
+imported as public works regardless of precompute outcome and
+appear on the shelf with correct chapter counts.
+
+The two failures are **uncertain transport outcomes**, not
+validation failures, and were not retried (an uncertain attempt
+is never silently replayed — it may have been processed
+provider-side). Verbatim corpus errors (also in the ledger's
+`precompute_error`):
+
+- Sherlock: `savant: unconfirmed transport outcome` /
+  `analysis: uncertain attempt requires reconciliation: e61f3974e2d8207d7b1e4e720a73141b`
+  (wall 5m41s; the ledger row carries null usage).
+- Monte Cristo: `savant: unconfirmed transport outcome` /
+  `analysis: uncertain attempt requires reconciliation: df6f1071492cc63383bc9f6b4d30c63d`
+  (wall 5m41s; null usage). Both uncertain attempts stopped at
+  the same ~5m41 wall time; Dracula committed at 5m04.
+
+Ledger timeline: baseline **26** → deploy itself 26 → Alice
+**27** (+1) → Sherlock uncertain **28** (+1) → Frankenstein
+**29** (+1) → Dracula **30** (+1) → Monte Cristo uncertain
+**31** (+1) → verification browses **31** (Δ0). Total spent
+Δ5 of the ≤8 budget, all settled at 0 nanos except the two
+uncertain rows (null usage/http_status 0, pending
+reconciliation; never replayed). A fresh reader opening
+Sherlock/Monte Cristo in the UI provisions `start:true`, which
+dispatches interactive extraction for that reader's analysis —
+the honest pending state shows until it commits.
+
+### Probe-work deletion
+
+The private junk work `probe` (`d055464efb25806850c6404e2ea1a0b4`,
+21 bytes, anonymous owner) was deleted from the production
+database with the service stopped, transactionally and with
+foreign keys on: works row (cascading its volume/chapter/
+session), its media row, and its blob file under
+`originals/`. A dedicated pre-delete backup was taken first
+(`sagabreaker-backup-pre-probe-delete-20261213153240.tgz`,
+sha256 `4fcac8006cc934307fc1c8d0e191f6475355323abfecdde63cb6e329b61d6553`),
+in addition to the pre-deploy backup above. Post-delete:
+`pragma integrity_check = ok`, `foreign_key_check` empty,
+works 3→2 (both public), originals hold only the two public
+blobs, charges unchanged at that point (26). A post-success
+backup was taken after corpus import:
+`sagabreaker-backup-post-t93deslop-20261213155604.tgz` (sha256
+`fc341b825818a4fdb2db357837269ce7ac28856fef9e90e6485a42ed245f2ce3`).
+
+### Verification
+
+- **Tests:** `gofmt` clean, `go vet ./...` clean, focused
+  `-race -count=1` for httpapi/store/app/atlas/export/ingest/
+  reader/corpus pass, full `go test ./...` pass; web
+  `npm run check` 0 errors, `npm test` 291 passed (incl. new
+  shelf/gates/detail-wiring, token-helper, slug-parity and
+  priming tests), `npm run build` pass with `mermaidAPI` only
+  in the lazy `mermaid.core` chunk and Three.js in its own
+  lazy chunk (main index chunk clean).
+- **Fresh-session API verification (host-side script, container
+  network; passcode read server-side only):** ledger 31
+  before/after. For each precomputed edition (Scarlet, Alice,
+  Dracula, Frankenstein, Bell) a fresh session provisioning
+  `start:true` replayed the shared public stage at **Δ0
+  ledger** and the atlas served its cast (13/20/11/18/3
+  characters, overview committed). Sherlock Holmes and Monte
+  Cristo (start:false) served honest pending stages at Δ0.
+  Every open response echoed the expected `size_bytes`.
+- **Edge:** `https://sagabreaker.nryn.dev/healthz` →
+  `configured`; `/works/public` returns all seven editions
+  title-ordered with chapter counts 14/12/27/24/12/4/117; `/`
+  serves the new UI. Container healthy, siblings untouched
+  (uptimes continuous).
+
+Done-when status: the shelf, de-slopped surfaces and
+token-aware uploads are live, and Alice/Frankenstein/Dracula
+(plus the pre-existing Scarlet/Bell) open at zero inference.
+Sherlock Holmes and Monte Cristo are imported and shelved but
+their precompute failed uncertain (above); per the task's
+done-when those two failures are documented rather than
+retried, and neither uncertain attempt was replayed.
+
+### Remediation round 2 (same day, #81)
+
+Deployed image `sagabreaker:t93-fix` =
+`sha256:0ca4911cb4cc78ba2a46840fa3a0cd3b442e8782fdacacfeea23c3bad576b765`
+(the previous `t93-deslop`/`523b8af1…` remains retained for
+rollback) after pre-deploy backup
+`sagabreaker-backup-pre-t93fix-20261213162711.tgz` (sha256
+`2f575a68b194067dc0dad88b0259964bc86aef684d1a3cedd04f770a8c7dfc1c`),
+digest-verified transfer, retag, force-recreate. Ledger was
+**31 before and after this deploy** (no provider calls).
+
+Code fixes this round:
+
+- **Detail completion surfacing (major).** `POST …/atlas/detail`
+  is async (202); App now polls the job snapshot
+  (`GET …/atlas/detail/{id}`, new `fetchDetailJob` client) with
+  1s→2s→5s-capped backoff under seq+scope guards (mirroring the
+  storyline poll), refetching the atlas once on `committed`;
+  the Explorer button stays busy until terminal
+  (`committed|failed|uncertain`). Focused tests prove:
+  POST 202 → running → committed surfaces detail beats with no
+  remount, polling stops at terminal (counts stable), and a
+  work switch mid-poll discards the poll.
+- **Tail strips.** Dracula now ends at its `THE END` line
+  (Grosset & Dunlap catalogue ads cut; 851,294 bytes, sha256
+  `5d12b55f…`) and Monte Cristo at its final chapter line
+  (`FOOTNOTES:` endnotes cut; 2,697,487 bytes, sha256
+  `369c6cbd…`). Chapter starts unchanged (verified by
+  `ingest.Parse`/corpus tests). Manifest metadata: Frankenstein
+  provenance now includes “HTML version by Al Haines”; Monte
+  Cristo author is “Alexandre Dumas and Auguste Maquet”.
+- **Minors:** continuity never-ran copy when no committed stage
+  is reported (incl. pre-provision `stageStatus` undefined);
+  percent formatting `<0.1%` / one-decimal <10% / integer ≥10%
+  shared by upload, status line and shelf; EPUB-origin imports
+  label the status-line size “(archive bytes)” with no token
+  segment (client-tracked upload format); `ListPublicWorks`
+  no longer excludes editions for another owner's in-progress
+  footprint erasure (only `erasing=0` + public), with a store
+  test; relationships loading text while the relations GET is
+  in flight instead of the hasn't-run line.
+- **Tests:** `gofmt`/`go vet` clean; focused `-race` for
+  httpapi/store/app/atlas/export/ingest/corpus pass; full
+  `go test ./...` pass; web check 0 errors, 293 tests pass,
+  build pass (mermaid/Three.js still lazy chunks only).
+
+### Corpus redo (ledger 31 → 34, Δ3 of ≤3)
+
+Stop-first, after pre-redo backup
+`sagabreaker-backup-pre-t93redo-20261213162751.tgz` (sha256
+`b3bac6f6492994c2ebb50d73db981b051ddb0cc8050a989638ac25fd0d214ad0`).
+The old Dracula (`87b89569…`, with its committed atlas) and old
+Monte Cristo (`a39ecad2…`) public works were deleted
+transactionally on the host (works-row cascades, manual
+`thread_beats`, Keel job-result scrub, media rows + blob files
+removed, ledger entries removed in place; `integrity_check`
+ok, `foreign_key_check` empty, charge rows kept). Sherlock's
+round-1 pending charge was reconciled operator-side
+(`actual=0`, mirroring `ResolveCharge(ref, nil)`) so its stage
+could dispatch again. Then, one corpus run per book,
+stop-on-fail, no second retries — **all three attempts ended
+uncertain at a wall time of 5m41s** (the same cutoff as round
+1; Dracula's round-1 success took 5m04s):
+
+| Book | New work ID | Result (verbatim error) | Ledger |
+|---|---|---|---|
+| Dracula (new strip) | `cbfa13a43b00ca6a415ad242d72b3036` | `savant: unconfirmed transport outcome` / `analysis: uncertain attempt requires reconciliation: 0d6d1c52e6d8118d85cea8b0e8d76c8f` | 31→**32** |
+| Sherlock Holmes (retry) | `58a06f6a657e530b5dd5cbef92f59b7c` (same work/analysis) | `savant: unconfirmed transport outcome` / `analysis: uncertain attempt requires reconciliation: eff7ffe418b6b2b5aaeafed3db593dfe` | 32→**33** |
+| Monte Cristo (new strip) | `6460e2ba8251236c12001645a79b14b3` | `savant: unconfirmed transport outcome` / `analysis: uncertain attempt requires reconciliation: cde1b88170cfc32cf049177070d46689` | 33→**34** |
+
+Final ledger: **34 rows** (31 + Δ3, budget exhausted exactly;
+all settled 0 nanos except the new uncertain null-usage rows,
+plus Monte Cristo's round-1 historical pending row — none
+replayed). The three redo attempts are the only provider
+calls this round; each consumed exactly one ledger row.
+
+Post-redo state: the shelf lists all seven editions with the
+new Dracula/Monte Cristo sizes and ids above. Fresh-session
+verification (ledger 34 before/after, Δ0): Alice replayed its
+committed cast (20 chars, overview committed) at zero
+inference; Dracula/Sherlock/Monte Cristo serve honest pending
+stages (`start:false`, no dispatch — the round budget was
+spent). Note the redo traded Dracula's round-1 committed
+atlas for the corrected strip: the new Dracula edition has no
+committed atlas until a future precompute succeeds (its UI
+`start:true` provisioning dispatches interactive extraction
+for the reader). Post-success backup:
+`sagabreaker-backup-post-t93redo-20261213164653.tgz` (sha256
+`6b77d015e03113516240a4f99752b1f56beabeb18c683d607ab0f067b84912d3`).
+Container healthy/`configured`, edge answers, siblings
+untouched. The repeated identical 5m41s uncertain cutoff
+(round 1: Sherlock + Monte Cristo; round 2: all three) is the
+pattern to investigate before any further large-input
+precompute spends — calls that finish faster (Alice 1m51s,
+Frankenstein 1m33s, Dracula round 1 at 5m04s) commit.
+
+### Remediation round 3 (same day, #81) — current release
+
+Deployed image `sagabreaker:t93-fix2` =
+`sha256:c6f64c85015305d6a73a55c1ddd881431a2a35175292c03233d63705d97527fb`,
+superseding round 2's `0ca4911c…` as the current `:local`
+(the older tags remain retained on the host for rollback, in
+the usual retag-to-`:local` + force-recreate form). Pre-deploy
+backup `sagabreaker-backup-pre-t93fix2-20261213171739.tgz`
+(sha256
+`d617cb40bc54d1cb286f46ea0d963a55b1a36fe1d69f80493f4a39bbf7bfe078`);
+digest-verified transfer, retag, force-recreate. Ledger **34
+before and after** (no provider calls this round). Post-deploy:
+healthy/`configured`, `/works/public` shelf intact, UI asset
+chunk changed (`index-WznHrF4f.js` → `index-DbRbB4fd.js`),
+siblings untouched.
+
+- **Detail-poll unmount leak (major).** The detail poll's
+  `AbortController` is now hoisted to component scope;
+  `onDestroy` bumps `detailSeq` and aborts it, the signal is
+  passed into `fetchDetailJob`, and the sleep/fetch unwind
+  promptly on abort. Regression test: unmount mid-poll → job
+  GET count frozen. `App.test.ts` was run three consecutive
+  times green (37 tests each) plus the full web suite (294).
+- **Deterministic detail-key retry trap (minor, server).** In
+  `DetailService.Promote`, a same-key retry landing on a
+  terminally *failed* job now falls through and mints a fresh
+  job (replacing the key mapping; via the byWork branch it
+  converges on a committed twin when one exists) instead of
+  replaying the failure forever — mirroring the existing new-key
+  semantics. Committed, queued/running and uncertain jobs
+  still replay identically; a different payload under the same
+  key still conflicts (409). Tests cover failed→fresh dispatch,
+  committed→replay Δ0, running→same job, and payload conflict;
+  the two pre-existing assertions encoding the old
+  replay-the-failure behaviour (analysis + HTTP suites) were
+  updated to the new semantics.
+- **Tests:** `gofmt`/`go vet` clean; focused `-race` for
+  httpapi/app/atlas(+analysis) pass; full `go test ./...`
+  pass; web check 0 errors, build pass (index chunk clean of
+  `mermaidAPI`; lazy chunks unchanged).

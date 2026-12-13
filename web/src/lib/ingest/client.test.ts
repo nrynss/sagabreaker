@@ -2,7 +2,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import App from '../../App.svelte'
-import { openWork } from './client'
+import {
+  estimateTokens,
+  fetchPublicWorks,
+  formatTokenPercent,
+  openWork,
+  tokenContextPercent,
+} from './client'
 
 afterEach(() => {
   cleanup()
@@ -29,6 +35,25 @@ it('loads public IDs and rejects unsupported or oversized files before sending',
     openWork({ file: new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'a.txt') }, 0, signal),
   ).toThrow(/5 MiB/)
   expect(spy).toHaveBeenCalledTimes(1)
+})
+
+it('estimates tokens as a byte upper bound against the 4M context', () => {
+  expect(estimateTokens(58_400)).toBe(58_400)
+  expect(tokenContextPercent(2_600_000)).toBeCloseTo(65)
+  expect(formatTokenPercent(58_400)).toBe('1.5%')
+  expect(formatTokenPercent(2_600_000)).toBe('65%')
+  expect(formatTokenPercent(5_200_000)).toBe('130%')
+  expect(formatTokenPercent(1_000)).toBe('<0.1%')
+  expect(formatTokenPercent(398_400)).toBe('10.0%')
+})
+
+it('fetches the public library shelf', async () => {
+  const shelf = [
+    { id: 'a'.repeat(32), title: 'Shelf Tale', size_bytes: 58400, chapter_count: 2 },
+  ]
+  const spy = vi.spyOn(window, 'fetch').mockResolvedValue(Response.json({ works: shelf }))
+  await expect(fetchPublicWorks()).resolves.toEqual(shelf)
+  expect(spy.mock.calls[0][0]).toBe('/works/public')
 })
 
 it('sends .epub uploads as application/epub+zip multipart parts', async () => {

@@ -109,6 +109,7 @@ func (a *api) register(mux *http.ServeMux, questions *QuestionAPI, create http.H
 // mounting it, so Register can return it directly.
 func (a *api) handler(questions *QuestionAPI, create http.Handler, atlasAPI *AtlasAPI, atlasCreate http.Handler, recapAPI *RecapAPI, recapCreate http.Handler) http.Handler {
 	routes := http.NewServeMux()
+	routes.HandleFunc("GET /works/public", a.listPublic)
 	routes.HandleFunc("POST /works", a.create)
 	routes.HandleFunc("POST /works/{work}/publish", a.publish)
 	routes.HandleFunc("POST /works/{work}/open", a.open)
@@ -358,6 +359,31 @@ func requestedLimit(r *http.Request) (int, error) {
 		return 0, invalid
 	}
 	return n, nil
+}
+
+// publicWork is one public-library shelf row (T9.3).
+type publicWork struct {
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	SizeBytes    int    `json:"size_bytes"`
+	ChapterCount int    `json:"chapter_count"`
+}
+
+// listPublic serves the landing library shelf: every live public
+// edition (id/title/size/chapter count), title-ordered. It is a
+// catalogue read — no owner cookie is minted or required, and no
+// private work, owner, hash or blob data is exposed.
+func (a *api) listPublic(w http.ResponseWriter, r *http.Request) {
+	works, err := a.db.ListPublicWorks(r.Context())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	out := make([]publicWork, 0, len(works))
+	for _, work := range works {
+		out = append(out, publicWork{ID: work.ID, Title: work.Title, SizeBytes: work.SizeBytes, ChapterCount: work.ChapterCount})
+	}
+	respond(w, http.StatusOK, map[string]any{"works": out})
 }
 
 func (a *api) create(w http.ResponseWriter, r *http.Request) {

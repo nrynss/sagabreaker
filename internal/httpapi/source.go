@@ -19,13 +19,14 @@ type chapter struct {
 }
 
 type index struct {
-	ID       string    `json:"id"`
-	Session  string    `json:"session"`
-	Revision int64     `json:"revision"`
-	Through  int       `json:"through"`
-	Title    string    `json:"title"`
-	Ready    bool      `json:"ready"`
-	Chapters []chapter `json:"chapters"`
+	ID        string    `json:"id"`
+	Session   string    `json:"session"`
+	Revision  int64     `json:"revision"`
+	Through   int       `json:"through"`
+	Title     string    `json:"title"`
+	SizeBytes int       `json:"size_bytes"`
+	Ready     bool      `json:"ready"`
+	Chapters  []chapter `json:"chapters"`
 }
 
 func (a *api) index(r *http.Request, who string, work store.Work, key string, expected int64) (index, error) {
@@ -41,7 +42,7 @@ func (a *api) index(r *http.Request, who string, work store.Work, key string, ex
 	if snap.Scope.Revision != expected {
 		return index{}, store.ErrStaleScope
 	}
-	out := index{ID: work.ID, Session: key, Revision: snap.Scope.Revision, Through: snap.Scope.Through, Title: work.Title, Ready: true}
+	out := index{ID: work.ID, Session: key, Revision: snap.Scope.Revision, Through: snap.Scope.Through, Title: work.Title, SizeBytes: work.SizeBytes, Ready: true}
 	if out.Through > 0 {
 		out.Title = "Limited reading"
 	}

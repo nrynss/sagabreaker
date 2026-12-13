@@ -34,6 +34,7 @@
     onOpenSource,
     onRequestDetail,
     onRetry,
+    relationsLoading = false,
     status = 'ready',
     error = '',
   }: {
@@ -54,6 +55,8 @@
     onOpenSource?: (target: StorylineSourceTarget) => void
     onRequestDetail?: (request: { chapter: number; scopeKey: string }) => void | Promise<void>
     onRetry?: () => void
+    /** Host relations fetch in flight: show loading, not hasn't-run. */
+    relationsLoading?: boolean
     status?: 'loading' | 'ready' | 'empty' | 'error'
     error?: string
   } = $props()
@@ -76,6 +79,13 @@
     ),
   )
   const visibleCast = $derived(visibleCastCharacters(scopedData))
+  // T9.3 honest empty state: for a real (remote) book with no
+  // relationship transitions at this scope, relationship extraction
+  // has not run — hide the Relationships/Export/Constellation
+  // panels (and constellation invoker) entirely behind one line
+  // instead of dead controls. The fixture demo (no `data` prop)
+  // keeps its panels.
+  const hideRelationships = $derived(data !== undefined && transitionsList.length === 0)
 
   const selectedCharacter = $derived(
     explorer.selectedCharacterId
@@ -125,6 +135,7 @@
     overview: 'Overview',
     beats: 'Beats',
     scenes: 'Scenes',
+    continuity: 'Continuity',
   }
   const stageRows = $derived(
     (effectiveData.stages ?? []).map((s) => ({
@@ -385,6 +396,13 @@
         onOpenSource={handleOpen}
       />
 
+      {#if hideRelationships}
+        {#if relationsLoading}
+          <p class="muted" role="status">Loading relationships…</p>
+        {:else}
+          <p class="muted">Relationship extraction hasn't run for this edition yet.</p>
+        {/if}
+      {:else}
       <Relationships
         characters={visibleCast}
         transitions={transitionsList}
@@ -395,6 +413,7 @@
         onSliderChange={handleSlider}
         onOpenSource={handleOpen}
       />
+      {/if}
 
       <!-- T7.3: chronology consumes the already-scoped beats (the
            partial slice above is the demo limit; throughChapter
@@ -410,6 +429,7 @@
         scopeKey={scopeKey}
       />
 
+      {#if !hideRelationships}
       <RelationshipExport
         characters={visibleCast}
         transitions={transitionsList}
@@ -430,6 +450,7 @@
         scopeKey={scopeKey}
         throughChapter={partial ? partialThroughChapter : 0}
       />
+      {/if}
 
       {#if answerText}
         <section class="answer-section" aria-label="Answer">

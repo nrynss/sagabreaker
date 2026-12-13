@@ -39,7 +39,10 @@ it('renders the planted pair as a tentative card with both evidence buttons', as
 })
 
 it('restricted fixture is empty and leaks no future anchor', () => {
-  const view = render(Continuity, { findings: fixtureContinuity('restricted').findings })
+  const view = render(Continuity, {
+    findings: fixtureContinuity('restricted').findings,
+    stageStatus: 'committed',
+  })
   expect(screen.getByText('No tentative continuity findings at this stopping point.')).toBeTruthy()
   expect(view.container.textContent).not.toContain('seven')
   expect(view.container.textContent).not.toContain('Tentative')
@@ -77,9 +80,15 @@ it('shows loading, empty and error states with a keyboard-operable retry', async
   expect(screen.getByRole('status').textContent).toContain('Checking passages')
   loading.unmount()
 
-  const empty = render(Continuity, { findings: null })
+  const empty = render(Continuity, { findings: null, stageStatus: 'committed' })
   expect(screen.getByText('No tentative continuity findings at this stopping point.')).toBeTruthy()
   empty.unmount()
+
+  // No stage reported (pre-provision host): hasn't-run copy, not
+  // the ran-empty copy (T9.3 round 2).
+  const notRun = render(Continuity, { findings: null })
+  expect(screen.getByText("Continuity check hasn't run for this edition.")).toBeTruthy()
+  notRun.unmount()
 
   render(Continuity, { findings: null, error: 'Continuity findings unavailable.', onRetry })
   expect(screen.getByRole('alert').textContent).toContain('Continuity findings unavailable.')

@@ -1,8 +1,20 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
   import { BookPlus, X } from '@lucide/svelte'
-  import { openWork, type Work } from './client'
-  let { onopen }: { onopen: (work: Work) => void } = $props()
+  import {
+    OVERSIZE_TOKEN_ESTIMATE,
+    estimateTokens,
+    formatCount,
+    formatTokenPercent,
+    openWork,
+    type Work,
+  } from './client'
+  let {
+    onopen,
+  }: {
+    /** `format` lets the host label EPUB archive-byte sizes honestly. */
+    onopen: (work: Work, format: 'epub' | 'text' | 'id') => void
+  } = $props()
   let dialog: HTMLDialogElement
   let method = $state('Paste')
   let text = $state('')
@@ -13,6 +25,29 @@
   let error = $state('')
   let saving = $state(false)
   let request: AbortController | undefined
+  // Debounced UTF-8 byte count of the pasted text (T9.3 token
+  // estimate): recomputed 300 ms after the last keystroke burst.
+  let pasteBytes = $state(0)
+  $effect(() => {
+    const value = text
+    if (!value) {
+      pasteBytes = 0
+      return
+    }
+    const timer = setTimeout(() => {
+      pasteBytes = new TextEncoder().encode(value).length
+    }, 300)
+    return () => clearTimeout(timer)
+  })
+  const selectedFile = $derived(files?.[0])
+  const isEpubFile = $derived(!!selectedFile && selectedFile.name.toLowerCase().endsWith('.epub'))
+  const estimate = $derived.by<{ name: string; bytes: number } | null>(() => {
+    if (method === 'Upload' && selectedFile)
+      return { name: selectedFile.name, bytes: selectedFile.size }
+    if (method === 'Paste' && pasteBytes > 0)
+      return { name: title.trim() || 'Pasted text', bytes: pasteBytes }
+    return null
+  })
 
   function cancel() {
     request?.abort()
@@ -33,7 +68,16 @@
       const work = await openWork(input, through ?? 0, controller.signal)
       if (controller.signal.aborted || !dialog.open) return
       dialog.close()
-      onopen(work)
+      onopen(
+        work,
+        method === 'Upload'
+          ? files![0].name.toLowerCase().endsWith('.epub')
+            ? 'epub'
+            : 'text'
+          : method === 'Paste'
+            ? 'text'
+            : 'id',
+      )
       text = title = id = ''
       through = undefined
       if (files) files = new DataTransfer().files
@@ -91,6 +135,28 @@
           accept=".txt,.epub,text/plain,application/epub+zip"
           bind:files
         /></label>
+    {/if}
+    {#if estimate}
+      <p class="estimate" role="status">
+        {estimate.name} · {formatCount(estimate.bytes)} bytes · ~{formatCount(
+          estimateTokens(estimate.bytes),
+        )} tokens (≈{formatTokenPercent(estimate.bytes)} of Savant's 4M context — upper-bound
+        estimate, 1 token ≈ 1 byte)
+      </p>
+      {#if estimateTokens(estimate.bytes) >= OVERSIZE_TOKEN_ESTIMATE}
+        <p class="oversize" role="alert">
+          Oversize warning: ~{formatCount(estimateTokens(estimate.bytes))} tokens is at or above
+          3,900,000 tokens, close to Savant's 4M context limit once instructions and output are
+          added. The book can still be imported and read, but whole-book atlas extraction may not
+          fit in one call.
+        </p>
+      {/if}
+    {/if}
+    {#if method === 'Upload' && isEpubFile}
+      <p class="estimate">
+        EPUB files are compressed archives, so this estimate uses the compressed file size — the
+        extracted text inside may be larger and use more tokens than shown.
+      </p>
     {/if}
     {#if method !== 'Book ID'}<small>
         Up to 5 MiB. Stored privately on the library server. Keep your browser cookie to access it.
@@ -190,6 +256,14 @@
     color: var(--accent);
     margin: 0;
     font-size: 14px;
+  }
+  .estimate {
+    color: var(--dim);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .oversize {
+    font-weight: 600;
   }
   @media (max-width: 720px) {
     .open span {

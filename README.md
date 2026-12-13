@@ -57,7 +57,7 @@ Development mode is `go run ./cmd/sagabreaker` in the repository root plus `npm 
 
 ## How it works: two paths from ingestion
 
-**Local ingest first.** Plain text is decoded, hashed, split into volumes/chapters, Unicode-normalized with a reversible byte-range map, and indexed locally ([implementation plan](docs/implementation.md), [corpus](docs/corpus.md)). Import makes no provider call. The checked-in corpus is exactly the two verified editions in [corpus/manifest.json](corpus/manifest.json).
+**Local ingest first.** Plain text is decoded, hashed, split into volumes/chapters, Unicode-normalized with a reversible byte-range map, and indexed locally ([implementation plan](docs/implementation.md), [corpus](docs/corpus.md)). Import makes no provider call. The checked-in corpus is the seven verified editions in [corpus/manifest.json](corpus/manifest.json); the public ones are listed live on the landing-page Library shelf (`GET /works/public`).
 
 **Interactive path — ask before the atlas exists.** `POST /works` returns a work and chapter index; `POST /works/{id}/questions` creates a question once (idempotency key) and the answer streams by revisioned snapshot/events, so reconnecting never repeats a paid POST. The question, selected entities and scoped history are appended after a stable source prefix; no cast IDs, embeddings or completed analysis are prerequisites. See [atlas API](docs/atlas-api.md) for the stored/read side and [provider](docs/provider.md) for the wire contract.
 
@@ -97,6 +97,7 @@ Runtime credit goes to [Keel v0.10.0](https://github.com/nrynss/keel/tree/v0.10.
 
 - **The Bell Book** — original Sagabreaker fixture (`edition: "Original fixture v1"`, `rights: "Original project fixture"`, `permitted_use: "Sagabreaker tests and demonstrations"` in [corpus/manifest.json](corpus/manifest.json)).
 - **A Study in Scarlet** by Arthur Conan Doyle — Project Gutenberg #244 edition listed in the manifest as “Public domain in the USA” with provenance “Roger Squires and David Widger”; check local laws elsewhere ([corpus](docs/corpus.md), [manifest](corpus/manifest.json)).
+- **Public library editions (T9.3)** — *Alice's Adventures in Wonderland* (PG #11), *The Adventures of Sherlock Holmes* (PG #1661), *Frankenstein* (PG #84), *Dracula* (PG #345) and *The Count of Monte Cristo* (PG #1184, the ~2.6M-token large-context showcase), each listed in the manifest as public domain in the USA with its source credit and checksums; check local laws elsewhere ([corpus](docs/corpus.md), [manifest](corpus/manifest.json)).
 
 > **Licence notice:** this repository currently has **no `LICENSE` file**. Choosing and adding one is an owner decision, tracked as an unchecked item in [submission](docs/submission.md); do not infer project terms from the dependency table there.
 

@@ -24,11 +24,13 @@
 // removed or entity-encoded, as are [, ], {, }, |, ;, `, %, # and
 // angle brackets. A label containing a Mermaid directive such as
 // %%{init: ...}%% therefore renders as inert text. Node aliases are
-// derived from stable IDs by a reversible escaping (see NodeID),
-// never from labels.
+// readable slugs derived from the node's display label (see NodeID),
+// with a hash fallback for label-less nodes and deterministic
+// collision suffixes in stable-ID order.
 package export
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"sort"
@@ -170,30 +172,44 @@ func EscapeLabel(label string) string {
 	return b.String()
 }
 
-// NodeID maps a stable node ID to a Mermaid-safe alias. Alphanumerics
-// pass through, "_" doubles to "__", and every other UTF-8 byte
-// becomes "_" followed by two lowercase hex digits, so the mapping
-// is injective (distinct IDs never share an alias) and independent
-// of input order or neighbouring nodes.
-func NodeID(id string) string {
+// NodeID maps a node to its base Mermaid-safe alias (T9.3): a slug
+// of its display label — ASCII-lowercased, runs of characters
+// outside [a-z0-9_] collapsed to one "_", leading/trailing "_"
+// trimmed — prefixed with "n_". A blank label falls back to the
+// stable ID as the slug source (mirroring the rendered label). When
+// the slug is empty the alias is "n_" plus the first 8 hex chars of
+// the SHA-256 of the stable ID. NodeID alone is not injective:
+// ExportMermaid resolves collisions between base aliases with
+// deterministic "_2", "_3", … suffixes in sorted stable-ID order.
+func NodeID(id, label string) string {
+	effective := label
+	if strings.TrimSpace(effective) == "" {
+		effective = id
+	}
 	var b strings.Builder
+	b.Grow(len(effective) + 2)
 	b.WriteString("n_")
-	b.Grow(len(id) * 2)
-	const hex = "0123456789abcdef"
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		switch {
-		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
-			b.WriteByte(c)
-		case c == '_':
-			b.WriteString("__")
-		default:
-			b.WriteByte('_')
-			b.WriteByte(hex[c>>4])
-			b.WriteByte(hex[c&0x0f])
+	pendingSep := true
+	for _, r := range effective {
+		if r >= 'A' && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+			if pendingSep && b.Len() > 2 {
+				b.WriteByte('_')
+			}
+			b.WriteRune(r)
+			pendingSep = false
+		} else {
+			pendingSep = true
 		}
 	}
-	return b.String()
+	slug := strings.Trim(b.String()[2:], "_")
+	if slug == "" {
+		sum := sha256.Sum256([]byte(id))
+		return fmt.Sprintf("n_%x", sum[:4])
+	}
+	return "n_" + slug
 }
 
 // ExportMermaid renders g as Mermaid flowchart text ("graph TD").
@@ -216,7 +232,12 @@ func ExportMermaid(g Graph, visibleIDs []string) (string, error) {
 
 	nodes := make([]Node, len(g.Nodes))
 	copy(nodes, g.Nodes)
+	// Aliases are assigned in sorted stable-ID order so collision
+	// suffixes ("_2", "_3", …) are deterministic across runs and
+	// independent of input order.
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
 	alias := make(map[string]string, len(nodes))
+	usedAlias := make(map[string]bool, len(nodes))
 	for _, n := range nodes {
 		if n.ID == "" || len(n.ID) > MaxNodeIDBytes {
 			return "", fmt.Errorf("%w: empty or over-long node ID", ErrInvalidNode)
@@ -227,9 +248,14 @@ func ExportMermaid(g Graph, visibleIDs []string) (string, error) {
 		if !visible[n.ID] {
 			return "", fmt.Errorf("%w: node not in the caller's visible set", ErrUnknownNode)
 		}
-		alias[n.ID] = NodeID(n.ID)
+		base := NodeID(n.ID, n.Label)
+		candidate := base
+		for suffix := 2; usedAlias[candidate]; suffix++ {
+			candidate = fmt.Sprintf("%s_%d", base, suffix)
+		}
+		usedAlias[candidate] = true
+		alias[n.ID] = candidate
 	}
-	sort.Slice(nodes, func(i, j int) bool { return nodes[i].ID < nodes[j].ID })
 
 	type canonEdge struct {
 		from, to string // stable IDs, canonical order for mutual edges
