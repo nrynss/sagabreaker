@@ -1,0 +1,14 @@
+[Unit]
+Description=Sagabreaker scheduled backup (deploy/backup.sh) with retention pruning
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/srv/sagabreaker/deploy
+Environment=COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+Environment=SAGABREAKER_BACKUP_DIR=/srv/sagabreaker/backups
+ExecStart=/srv/sagabreaker/deploy/monitoring/run-backup.sh
+ExecStartPost=/srv/sagabreaker/deploy/monitoring/prune-backups.sh
+TimeoutStartSec=600s

@@ -1871,3 +1871,373 @@ API-unit-verified only). **Production still runs the
 `9951dc72…` image without this minor fix**; it rides the next
 deploy whenever the reviewer schedules one. No live calls were
 made for this round (ledger unchanged).
+
+## Monitoring, scheduled backups and rollback rehearsal (T8.8)
+
+Done 2026-12-13 (issue #66) on foleyflow: a host-side monitoring
+checker and a daily scheduled backup now run under systemd, a
+test alert was exercised end-to-end (delivered via ntfy and
+logged, see below), and a
+restore into an isolated throwaway target passed integrity,
+public-link and private-control checks with production untouched
+throughout. This section supersedes the round-3 note above:
+current `main` (including that web/docs minor) was redeployed
+first, before any monitoring work. No secret values, webhook
+URLs, session material or origin address appear here.
+
+### Release redeployed first (T8.8 prerequisite)
+
+- Image built locally from this worktree (`main` + this branch):
+  tags `sagabreaker:t88` + `sagabreaker:local`, digest
+  **`sha256:f362868699e683e539358913838836b266cdb203c5c4520c3f74c9d470dcae0b`**;
+  local fixture smoke served `/healthz`+`/readyz` ok and the new
+  bundle `assets/index-DOvlDsLL.js`.
+- Pre-deploy backup (production `COMPOSE_FILE` form):
+  `sagabreaker-backup-pre-t88-20261213.tgz` (263,619 bytes,
+  sha256
+  `e797771dba9c39d7903d053d91f7c26dc742311b3b0b5cd3a3e1d7e0a20205ed`).
+- Transferred digest-verified identical on foleyflow, retagged
+  `:local`, `docker compose -f deploy/docker-compose.yml
+  -f deploy/docker-compose.prod.yml up -d --force-recreate
+  sagabreaker`. Rollback retained: `sagabreaker:t87-fix` =
+  `sha256:9951dc72…` on the host (retag to `:local` +
+  force-recreate, as in T8.5). Post-deploy: container
+  `(healthy)`, in-container and edge `/healthz`+`/readyz`
+  `configured`, UI 200, all sibling containers untouched.
+
+### Architecture and schedule
+
+Repo sources live in `deploy/monitoring/`; the host copies are
+at `/srv/sagabreaker/deploy/monitoring/`, units at
+`/etc/systemd/system/`. All units are additive (`sagabreaker-*`,
+none pre-existed; the sibling `keystone-backup.timer` is a
+different service and untouched). Both services run as root
+(the checker needs Docker + the volume; the backup needs stop/
+start via Compose) and are `Type=oneshot`.
+
+| Unit | Schedule | Does |
+|---|---|---|
+| `sagabreaker-check.timer` → `sagabreaker-check.service` | `OnBootSec=2min`, then `OnUnitActiveSec=5min` | Runs `check.sh`: one timestamped PASS/FAIL line per check to the journal **and** `/var/log/sagabreaker-check.log` (appended; when >1 MiB at startup the last ~256 KiB are kept); exits non-zero on any failure, so `systemctl --failed` / the journal show it too. Readiness retries once after 3s (backup stop-window, below) |
+| `sagabreaker-backup.timer` → `sagabreaker-backup.service` | Daily `03:15` local (host TZ is UTC), `Persistent=true` (catches up after downtime) | Runs `run-backup.sh` (see below), which calls the existing `deploy/backup.sh` in production form writing `/srv/sagabreaker/backups/sagabreaker-backup-<stamp>.tgz`, prints its SHA-256 to the journal, then `ExecStartPost` runs `prune-backups.sh` |
+
+Host state created: `/srv/sagabreaker/backups/` (0700, root;
+archives 0600 root), `/srv/sagabreaker/monitoring.env` (0600
+root, holds the ntfy webhook URL — see Alerting), and
+`/var/log/sagabreaker-check.log` (written by the checker).
+
+### Monitoring checks and thresholds
+
+`check.sh` (POSIX `sh`, `set -eu`) runs every check
+independently, collects failures, and exits non-zero if any
+fail. Thresholds are env-overridable via `monitoring.env`
+(loaded by the service `EnvironmentFile`, optional `-` prefix
+so a missing file is fine) — the *Current* column gives values
+from live passes on 2026-12-13 (disk bytes are that run's
+snapshot).
+
+| Check | Signal | Fail condition | Override (default) | Current |
+|---|---|---|---|---|
+| `readiness` | in-container `wget /readyz` contains `"status":"ok"` (`/readyz` = `/healthz` except `503 draining` in shutdown, `internal/app`); **retried once after 3s** before failing | fetch fails (twice) or body is not ok (twice) | `SAGABREAKER_CHECK_URL` (unset = in-container; set = host `wget` that URL, test/debug only) | PASS, attempts=1 |
+| `disk` | `df -P` on the volume mountpoint (`docker volume inspect sagabreaker_sagabreaker-data`) | free < 10% **or** free < 2 GiB | `SAGABREAKER_DISK_FREE_PCT_MIN` (10), `SAGABREAKER_DISK_FREE_BYTES_MIN` (2147483648) | PASS, 82% / 31,636,819,968 B free (09:33:34Z timer run) |
+| `ledger` | host `python3` read-only SQLite (`mode=ro`) on `<volume>/sagabreaker/sagabreaker.db`: `inference_charges` where `day = date('now')` (UTC) — `count_today`, `sum(actual)`, pending = `actual IS NULL`, stale pending (below) | stale pending > 0, **or** `count_today > BUDGET_COUNT_ALERT`, **or** `actual_today > BUDGET_NANOS_ALERT` (only when that var is set) | `BUDGET_COUNT_ALERT` (200), `BUDGET_NANOS_ALERT` (unset); invalid values FAIL `config` (below) | PASS, count 13, actual 0, pending 0 |
+| `health` | `docker inspect` Health.Status | not `healthy` | — | PASS |
+| `config` | numeric override validation | any of disk/ledger/log thresholds is not a non-negative integer (fail-closed: FAIL recorded, documented default used for the remaining comparisons, exit non-zero regardless) | — | absent in normal runs |
+| `forced` | synthetic | only when `SAGABREAKER_FORCE_FAIL=1` | test-only, never set permanently | absent in normal runs |
+
+Backup-overlap note: the daily backup stops the container for
+~2s (`backup.sh` stop-copy-start). A 5-minute check landing in
+that window can FAIL readiness (and possibly health) once even
+though nothing is wrong; it self-clears on the next run. The
+readiness retry-once-after-3s makes this rarer (the backup
+stop is normally shorter than the retry gap), but a single
+FAIL confined to the 03:15 backup window with a PASS five
+minutes later needs no action. The ntfy alert for such a
+transient, if it fires, is expected noise of the same kind.
+
+Free-rate reality (important): production runs
+`SAGABREAKER_RATES_NANOS=free`, so every settled `actual` is 0
+and the hardcoded USD 1/day code caps never bind (T8.3/T8.6).
+The nanos check therefore cannot fire today and is kept for a
+future priced configuration; **the operative budget signals are
+the daily count and stale-pending** — a runaway loop shows up
+as count, an unconfirmed provider outcome as stale pending
+(reconcile per “Provider outage and budget exhaustion” above;
+never blindly replay).
+
+Pending staleness approximation: `inference_charges` has a UTC
+`day` but **no timestamp column**, so “pending older than 1h”
+is approximated as pending rows with `day < today` (UTC). A
+charge reserved today is normally in flight for
+seconds-to-minutes (T8.7 observed one settle within a check
+interval) and is reported (`pending=`) without failing; a
+still-pending charge from a previous UTC day is unambiguously
+stale (at most minutes over-eager in the first minutes after
+UTC midnight) and fails. A future migration adding a timestamp
+should tighten this to a true 1h age.
+
+### Alerting and ownership
+
+- **Owner:** the operator / repository owner (the root-SSH
+  holder on foleyflow — the institution named as rollback owner
+  since T8.1). There is no second on-call identity on this host.
+- **Webhook (ntfy, delivered + logged):**
+  `SAGABREAKER_ALERT_WEBHOOK` in `/srv/sagabreaker/monitoring.env`
+  (0600 root) holds an ntfy URL `https://ntfy.sh/<topic>` whose
+  topic was generated server-side on the host
+  (`openssl rand -hex 24`, topic `sagabreaker-<48 hex>`) and
+  written without ever being printed. On failure the checker
+  derives the topic from the URL's last path segment and POSTs
+  ntfy JSON `{"topic":…,"title":"sagabreaker check failed",
+  "message":"sagabreaker check failures=<n> checks:… <ts>"}`
+  to the URL's base (`https://ntfy.sh/`; any self-hosted ntfy
+  base works the same way), 5s timeout, and logs
+  `INFO alert webhook_delivered mode=ntfy`. A URL whose topic
+  does not parse falls back to a generic webhook POST of
+  `{service,checks,failures}` JSON. Delivery never masks the
+  check result: a failed POST logs `WARN alert webhook_failed`
+  (no URL/topic in the log) and the exit code stays the check's.
+  Passing runs send nothing. The journal, failed oneshot state
+  and `/var/log/sagabreaker-check.log` remain the durable record.
+- **Operator subscription:** the topic is a secret shared only
+  between the host file and the operator. To subscribe, retrieve
+  the webhook line **on the host** over SSH
+  (`grep SAGABREAKER_ALERT_WEBHOOK /srv/sagabreaker/monitoring.env`
+  — operator-side only, never in chat/tickets/repo), take the
+  segment after `https://ntfy.sh/`, and subscribe to that topic
+  in the ntfy app or at ntfy.sh. Never commit, print or share
+  the topic; rotating it is the same server-side generation +
+  file rewrite, then subscribe to the new topic.
+- **Review cadence:** alerts are now push-delivered, but still
+  review the log at least daily and after every deploy
+  (`tail`/grep the log for `FAIL`) — ntfy.sh is an external
+  best-effort relay, and the log is the record of delivery or
+  of a `WARN alert` transport failure.
+
+### Scheduled backups and retention
+
+- `run-backup.sh` exists because an inline
+  `ExecStart=/bin/sh -c '… $(date +%Y%m%d…) …'` failed on first
+  manual trigger: systemd expands `%`-specifiers (`%Y`, `%m`, …)
+  before the shell runs, mangling the archive name (the failure
+  happened at `backup.sh`'s temp-file step, **before** the
+  service was stopped — production untouched, verified healthy
+  immediately after). The wrapper script (no `%` in the unit)
+  is the fix; `systemd-analyze verify` passes for these units on
+  the host (only unrelated pre-existing host warnings).
+- Retention (`prune-backups.sh`, `ExecStartPost`): prints the
+  `sagabreaker-backup-*.tgz` list before and after, keeps the
+  newest `SAGABREAKER_BACKUP_KEEP` (7) files regardless of age,
+  and deletes older files beyond those 7 that are more than
+  `SAGABREAKER_BACKUP_RETENTION_DAYS` (7) days old. Only that
+  pattern directly inside the backup directory is touched;
+  pre-T8.8 manual backups in `deploy/*.tgz` are **not** pruned
+  by it and remain until manually expired.
+- Verified by manual trigger
+  (`systemctl start sagabreaker-backup.service`): new archive
+  `/srv/sagabreaker/backups/sagabreaker-backup-20261213091416.tgz`
+  (263,624 bytes, 0600 root in the 0700 directory, sha256
+  `2e679ca249afbeacfbca1ff1e54c91656c5a1e7f8bdd611f617739338f583a5d`,
+  also printed to the journal by the service), prune listed
+  before/after (1 kept), service restarted healthy, and
+  `systemctl list-timers` shows the next run
+  Mon 2026-12-14 03:15:00 UTC.
+- Protection scope, honestly: same-host 0700/0600 storage
+  protects against service accidents and casual reads, not host
+  loss. Copying `/srv/sagabreaker/backups/` off-host (operator
+  workstation or object storage) is the remaining follow-up for
+  full disaster recovery; until then the manual `deploy/*.tgz`
+  copies and the scheduled set share the host's fate.
+
+### Restore and image-rollback runbook (consolidated)
+
+1. **Back up first** (every deploy, retag or schema-risky
+   change), production form from `deploy/`:
+   `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+   ./backup.sh /srv/sagabreaker/backups/sagabreaker-backup-<stamp>.tgz`
+   (or trigger `systemctl start sagabreaker-backup.service`).
+2. **Image rollback:** retain every release tag on the host;
+   Compose pins `sagabreaker:local` (no image env override), so
+   `docker tag sagabreaker:<prev-tag> sagabreaker:local` then
+   `docker compose -f deploy/docker-compose.yml
+   -f deploy/docker-compose.prod.yml up -d --force-recreate
+   sagabreaker`, then re-verify `/healthz` (`configured`), UI
+   and asset. Current retained tags: `t88` (= `:local`, running,
+   digest above), `t87-fix` (`9951dc72…`), `t86-fix`,
+   `39c430e`. Roll forward by retagging `t88` back the same way.
+3. **Data restore:** production form with `--force` (volume is
+   non-empty in production; preflight refuses corrupt/wrong-
+   layout archives before touching anything — see “Backup and
+   restore” above):
+   `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+   ./restore.sh --force <archive>`. Treat archives as sensitive
+   (private originals inside); an erase is undone by restoring
+   a pre-erase backup.
+4. **Downgrades are not migration-safe:** if a newer release
+   already migrated the schema, restore the pre-upgrade backup
+   instead of running the older image against it.
+5. **Rehearse safely first** whenever the risk warrants it:
+   restore into an *isolated* target exactly as in the rehearsal
+   below (unique `sagabreaker-rehearsal-*` container/volume/
+   network, internal network, no key, `LIVE_QUESTIONS=false`),
+   verify there, and only then touch production. Full site
+   rollback (backend + DNS) remains the T8.4 procedure.
+
+### Rollback rehearsal (isolated, production intact)
+
+Executed 2026-12-13 on foleyflow against the scheduled backup
+above. Production was not stopped, recreated or written to by
+the rehearsal (ledger 13 before and after, same healthy digest
+`f3628686…` throughout; siblings untouched).
+
+- **Method.** Extract the backup to
+  `/tmp/sagabreaker-restore-rehearsal-<suffix>/` (host-side
+  copy for the integrity check); populate a throwaway volume
+  `sagabreaker-rehearsal-data-<suffix>` by streaming the same
+  tarball into a one-off `sagabreaker:t88` container
+  (`--network none`, the `restore.sh` staging-swap pattern, so
+  modes/ownership land as uid 10001 / 0700); run
+  `sagabreaker-rehearsal-<suffix>` from `sagabreaker:t88` on an
+  **internal-only** bridge network (no host ports, no external
+  route), read-only rootfs + tmpfs `/tmp`, with **no API key or
+  passcode passed** and `SAGABREAKER_LIVE_QUESTIONS=false`
+  (`/healthz` confirms `provider=disabled` — no provider call
+  is possible by construction, not just by policy). Duration
+  measured from extract start to first `200 /readyz`:
+  **1.1 s** (0.5 s poll granularity; the archive is ~258 KiB).
+- **Integrity:** `PRAGMA integrity_check` on the extracted copy
+  (host `python3`, read-only) = `ok`; copy ledger = 13 rows;
+  the public Bell work row is present exactly once.
+- **Public links:** a fresh reader cookie in the rehearsal
+  container opens the Bell work by its production ID
+  (`POST /works/{id}/open` → 200, same ID
+  `1d0def1932c393e7720fde6ee2d46986`, “The Bell Book”);
+  provision `{"start":false}` → 201 (rehearsal-only analysis
+  `b9d276cf…`); atlas GET 200 as the honest partial projection
+  (655 bytes — with extraction disabled there is no mode to
+  replay the cast locally; see Limitations); stored source
+  chapter 1 → 200 containing the chapter's Mina/Wren text.
+  Unauthenticated `GET /works/{bell}` → 404 (cookie-scoped);
+  a second reader opens the public work (200) but gets 404 on
+  the first reader's analysis and on the publisher-owned
+  analysis ID.
+- **Private controls:** a disposable private work created
+  (201, rehearsal-only ID) under reader A in the rehearsal copy
+  opens 200 for A, and **404 for reader B**; B's foreign-atlas
+  and publisher-analysis reads are likewise 404 (above).
+- **Teardown:** rehearsal container, volume, network and scratch
+  directory all removed (verified absent afterwards); the
+  disposable work died with its volume. Production ledger
+  unchanged (13 → 13) and container healthy on the same digest
+  after teardown.
+
+### Alert test (forced failure → ntfy delivery) and round-2 hardening
+
+Round 1 exercised the alert path log-only (no webhook existed).
+Round 2 configured the real ntfy webhook (above) and hardened
+the checker; the delivery evidence below supersedes the
+round-1 log-only claim. Exercised on the host (each failing
+run: nonzero exit, timestamped FAIL line in stdout **and** the
+log file, other checks still reporting independently):
+
+- **Delivery proof:** baseline poll of the topic
+  (`GET https://ntfy.sh/<topic>/json?poll=1`, topic read
+  server-side from `monitoring.env`, never printed) showed
+  **0 messages**. `SAGABREAKER_FORCE_FAIL=1 check.sh` then
+  logged `INFO alert webhook_delivered mode=ntfy failures=1`
+  (exit 1), and the re-poll showed **exactly 1 message** with
+  title `sagabreaker check failed` and message
+  `sagabreaker check failures=1 checks: forced …`.
+- **Positive path sends nothing:** a passing run
+  (`systemctl start sagabreaker-check.service`, manual trigger)
+  re-polled at still **1 message** — the webhook fires on
+  failure only. (A later timer-fired passing run likewise added
+  none; see Verification evidence.)
+- Threshold smokes (round 1, still valid): disk
+  `SAGABREAKER_DISK_FREE_PCT_MIN=99` → `FAIL disk` only;
+  `BUDGET_COUNT_ALERT=1` → `FAIL ledger` (count_today=13) only;
+  dead `SAGABREAKER_CHECK_URL` → `FAIL readiness` only, now with
+  `attempts=2` after the 3s retry (measured 3.1s locally).
+- Dead-webhook smoke (round 1 form): a refused webhook URL +
+  `FORCE_FAIL` logs `WARN alert webhook_failed`, exit still the
+  check's 1 — alert transport failure never masks the result.
+  Locally in round 2, a capture server proved both payload
+  branches: ntfy JSON `{topic,title,message}` POSTed to `/`,
+  and the generic `{service,checks,failures}` fallback for a
+  URL whose topic does not parse.
+- **Numeric fail-closed:** garbage overrides
+  (`BUDGET_COUNT_ALERT=garbage`, `BUDGET_NANOS_ALERT=xyz`,
+  `SAGABREAKER_DISK_FREE_BYTES_MIN=-5`, also `=1.5`/`=abc`
+  locally) each record `FAIL config … not_a_non_negative_integer
+  using_default=…`, the remaining checks run against the
+  defaults (all PASS on the host), and the run exits 1 — never
+  a silent disable.
+- **Log tail retention:** local smoke with a 5027-byte temp log
+  (max 1000, keep 200): the head marker was gone, the tail
+  marker retained, `INFO log_truncated … kept_tail_bytes=200`;
+  the copy-back preserves the log's inode/mode. (Round 1
+  discarded the whole log at the cap; round 2 keeps the tail.)
+
+### Verification evidence (T8.8) and final host state
+
+- Checker via systemd: journal and `/var/log/sagabreaker-check.log`
+  show all-PASS runs (readiness, disk 82% free, ledger
+  13/0/0, health) with `status=0/SUCCESS`, including genuine
+  timer-fired runs (09:18:57Z round 1; 09:33:34Z with the
+  round-2 script, after which the ntfy poll still showed only
+  the one forced-fail message); timer enabled, next runs every
+  5 minutes.
+- Backup timer enabled; manual `systemctl start
+  sagabreaker-backup.service` produced the archive + journal
+  SHA-256 above and pruned (kept 1); next scheduled run
+  2026-12-14 03:15 UTC.
+- Rehearsal: 17/17 checks PASS (integrity, ready in 1.1 s,
+  public open/provision/source, unauthenticated 404,
+  cross-reader/private/publisher 404s, prod unchanged), full
+  teardown verified.
+- Final state: `sagabreaker-sagabreaker-1` healthy on
+  `f3628686…`, ledger 13 rows (no live calls made by T8.8),
+  images `t88`/`:local` (running) + `t87-fix` retained, timers
+  `sagabreaker-check` (5 min) and `sagabreaker-backup` (daily
+  03:15) enabled, scheduled backup present in
+  `/srv/sagabreaker/backups/`, siblings and Traefik untouched.
+- Round 2 (ntfy): poll baseline 0 → forced-fail delivery
+  exactly 1 message (title/message above) → passing manual run
+  still 1; `monitoring.env` holds exactly one webhook line
+  (verified by key count + URL/topic lengths only, 0600 root);
+  garbage-threshold smoke on the host FAILed `config` x3 with
+  all real checks PASS and exit 1.
+- Local checks: `sh -n` clean on all the new scripts (plus a
+  prune smoke: newest-7 kept regardless of age, >7d beyond
+  those deleted, unrelated files untouched); checker smoke
+  against a throwaway local container passed
+  readiness/health/forced-fail collection (disk/ledger fail
+  locally only because the rootless local Docker paths are not
+  host-readable — both pass as root on foleyflow); round-2
+  local smokes for the capture-server payload branches,
+  garbage numerics, tail retention and retry timing (§ Alert
+  test); compose config validation and `go vet` unaffected
+  (no Go changes). No `shellcheck` binary is available locally
+  or on the host, so `sh -n` plus the executed smokes above are
+  the shell evidence.
+
+### Limitations / follow-ups (T8.8)
+
+- **Alert delivery depends on ntfy.sh** (external best-effort
+  relay; messages are cached there only briefly). Failure of
+  the POST is logged as `WARN alert` and never affects the
+  check exit code; the daily log review remains the durable
+  backstop. The topic is a host-only secret — anyone who learns
+  it can subscribe or publish; rotate it server-side if exposed.
+- **Backups share the host disk** — off-host copy of
+  `/srv/sagabreaker/backups/` remains to be arranged.
+- **Pending-age is a day-granularity approximation** (no
+  timestamp column in `inference_charges`); tighten with a
+  future migration if precise 1h alerting is ever required.
+- **Rehearsal atlas is partial by design** in disabled mode
+  (`start=false`, no admission): cast replay needs a
+  `start=true` dispatch, which the isolated rehearsal
+  deliberately cannot do. Stored-source + open/provision
+  evidence covers the restore; a live-configured rehearsal
+  would be needed to re-prove cast replay post-restore.
+- Retention prunes only the scheduled-backup directory;
+  hand-made `deploy/*.tgz` backups still expire manually.
