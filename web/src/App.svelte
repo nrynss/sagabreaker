@@ -25,6 +25,16 @@
   import { fixtureExplorerData, fixtureExplorerThreads } from './lib/atlas/explorer/fixtures'
   import OpenBook from './lib/ingest/OpenBook.svelte'
   import Questions from './lib/reader/Questions.svelte'
+  import RecapPanel from './lib/recap/Recap.svelte'
+  import {
+    fetchRecap,
+    generateRecap,
+    recapAnalysisIdFromSearch,
+    recapMatchForStatement,
+    type Recap,
+    type RecapStatement,
+  } from './lib/recap/api'
+  import { fixtureRecap, fixtureRecapForThrough } from './lib/recap/fixtures'
   import { readChapter, type Match, type Work, type Segments } from './lib/ingest/client'
   import Ferry from './lib/Ferry.svelte'
   import {
@@ -112,6 +122,130 @@
   function resolveAnswerMentions(text: string) {
     return resolveMentionsLocal(text, mentionCast)
   }
+  // Demo wiring (fixture-scoped, same limitation as mentionCast
+  // above): the recap shown is the deterministic fixture at this
+  // scope — restricted sessions can never select entire-work. A host
+  // with a real analysis_id uses fetchRecap/generateRecap from
+  // lib/recap/api instead.
+  function openRecapPassage(statement: RecapStatement) {
+    const match = recapMatchForStatement(statement, book.chapters.length)
+    if (match) void read(match.index, match)
+  }
+  // Recap generation: with a host-supplied analysis_id (URL search
+  // param, read once at startup) a remote panel first reads the
+  // stored recap and Generate calls the real recap API; without one
+  // the demo is fixture-scoped and local (no network): the panel
+  // starts empty for the current scope, Generate loads the
+  // deterministic fixture at that scope, and scope changes (work
+  // switch or a remote limit change, via explorerScopeKey) reset
+  // it — the panel remounts keyed by scope as well.
+  const remoteAnalysisId = recapAnalysisIdFromSearch(location.search)
+  let recapData = $state<Recap | null>(null)
+  let recapBusy = $state(false)
+  let recapError = $state('')
+  let recapScopeSeen = ''
+  // Revision guard for in-flight recap requests (selector refetch
+  // and generate): capture the current scope key plus a monotonic
+  // sequence before fetching, and assign only if both are still
+  // current on resolve. A limit narrowing mid-flight (which resets
+  // the panel via the scope effect below) therefore discards the
+  // stale broader result instead of resurrecting it after the reset.
+  let recapRequestSeq = 0
+  function recapRequestToken() {
+    return { seq: ++recapRequestSeq, scope: explorerScopeKey }
+  }
+  function recapRequestCurrent(token: { seq: number; scope: string }): boolean {
+    return token.seq === recapRequestSeq && token.scope === explorerScopeKey
+  }
+  $effect(() => {
+    if (explorerScopeKey !== recapScopeSeen) {
+      recapScopeSeen = explorerScopeKey
+      recapData = null
+      recapBusy = false
+      recapError = ''
+    }
+  })
+  async function generateRecapDemo() {
+    if (recapBusy) return
+    const token = recapRequestToken()
+    recapBusy = true
+    recapError = ''
+    await tick()
+    try {
+      if (remote && remoteAnalysisId) {
+        const work = remote
+        const generated = await generateRecap(
+          work,
+          remoteAnalysisId,
+          work.revision,
+          'recap-' + work.session + '-' + work.revision,
+        )
+        if (recapRequestCurrent(token)) recapData = generated
+      } else if (recapRequestCurrent(token)) {
+        recapData = remote ? fixtureRecapForThrough(remote.through) : fixtureRecap('entire_work')
+      }
+    } catch {
+      if (recapRequestCurrent(token)) {
+        recapData = null
+        recapError = 'Recap unavailable.'
+      }
+    }
+    if (recapRequestCurrent(token)) recapBusy = false
+  }
+  async function selectRecapThrough(through: number) {
+    recapError = ''
+    if (remote && remoteAnalysisId) {
+      // Real-API mode: the selector never manufactures data locally
+      // (scope is derived server-side from the session, so the
+      // selected value cannot widen it). Refetch the stored recap
+      // for the current scope; a 404 returns the panel to its empty
+      // Generate state. Fixture data is never substituted here.
+      const token = recapRequestToken()
+      const work = remote
+      recapBusy = true
+      recapData = null
+      try {
+        const stored = await fetchRecap(work, remoteAnalysisId)
+        if (recapRequestCurrent(token)) recapData = stored
+      } catch {
+        if (recapRequestCurrent(token)) recapData = null
+      }
+      if (recapRequestCurrent(token)) recapBusy = false
+      return
+    }
+    recapBusy = false
+    recapData =
+      through === 0
+        ? fixtureRecap('entire_work')
+        : fixtureRecapForThrough(remote?.through ?? book.chapters.length)
+  }
+  function onRecapSuggestion(text: string) {
+    const mention = resolveMentionsLocal(text, mentionCast).find((m) => m.resolved && m.character_id)
+    if (mention?.character_id) {
+      explorer.selectCharacter(mention.character_id)
+      return
+    }
+    const thread = fixtureExplorerThreads.find((t) => text.includes(t.title))
+    if (thread) explorer.selectThread(thread.id, thread.title)
+  }
+  // Real-API branch: with a host analysis_id, a remote panel reads
+  // the stored recap for the current scope on mount/scope change
+  // (a 404 simply keeps the empty Generate state). Fixture/demo
+  // mode (no analysis_id) never fetches.
+  $effect(() => {
+    if (!remote || !remoteAnalysisId) return
+    const work = remote
+    const controller = new AbortController()
+    fetchRecap(work, remoteAnalysisId, controller.signal)
+      .then((stored) => {
+        recapData = stored
+      })
+      .catch(() => {
+        // Not generated for this scope yet (or aborted by a scope
+        // change): the empty Generate state remains.
+      })
+    return () => controller.abort()
+  })
   // Sidebar (legacy fixture cast) selection also drives the shared
   // explorer when the name resolves to a fixture cast id.
   function syncSidebarCharacter(name: string, selected: boolean) {
@@ -462,6 +596,18 @@
     {#if remote}
       <!-- Keyed by scope revision: a limit change remounts Questions, so no previous-scope answer or suggestions can render. -->
       {#key remote.session + ':' + remote.revision}
+        <RecapPanel
+          recap={recapData}
+          loading={recapBusy}
+          error={recapError}
+          lastSavedChapter={remote.through || remote.chapters.length}
+          totalChapters={remote.through ? undefined : remote.chapters.length}
+          canEntireWork={!remote.through}
+          onGenerate={generateRecapDemo}
+          onSelectThrough={selectRecapThrough}
+          onSuggestion={onRecapSuggestion}
+          onOpenPassage={openRecapPassage}
+        />
         <Questions
           bind:this={questions}
           work={remote}
@@ -472,6 +618,20 @@
         />
       {/key}
     {:else}
+      {#if selection.work === 0}
+        <RecapPanel
+          recap={recapData}
+          loading={recapBusy}
+          error={recapError}
+          lastSavedChapter={book.chapters.length}
+          totalChapters={book.chapters.length}
+          canEntireWork={true}
+          onGenerate={generateRecapDemo}
+          onSelectThrough={selectRecapThrough}
+          onSuggestion={onRecapSuggestion}
+          onOpenPassage={openRecapPassage}
+        />
+      {/if}
       <div class="history" bind:this={history} aria-live="polite">
         {#if messages.length === 0}
           <div class="welcome">

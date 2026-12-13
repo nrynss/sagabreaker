@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
+import { tick } from 'svelte'
 import App from './App.svelte'
 import { books, examples, findPassage } from './lib/fixtures'
 
@@ -74,7 +75,7 @@ it('routes keyboard shortcuts outside the composer and clears state on work chan
   expect(document.activeElement).toBe(screen.getByRole('textbox'))
   await user.keyboard(']r')
   expect(screen.getByRole('heading', { name: 'The empty chair' })).toBeTruthy()
-  await user.selectOptions(screen.getByRole('combobox'), 'A Study in Scarlet')
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Select work' }), 'A Study in Scarlet')
   expect(screen.getByRole('heading', { name: 'MR. SHERLOCK HOLMES' })).toBeTruthy()
   expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('')
   expect(screen.queryByText('The brass token')).toBeNull()
@@ -234,4 +235,242 @@ it('returns focus to Atlas on chapter shortcuts and clears citation highlights o
   expect(drawer.querySelector('.highlight')?.textContent).toContain('Reykjavík')
   await user.click(within(drawer).getByRole('button', { name: 'Next chapter' }))
   expect(drawer.querySelector('.highlight')).toBeNull()
+})
+
+it('generates the demo recap locally without a network error', async () => {
+  const user = userEvent.setup()
+  render(App)
+  await user.click(screen.getByRole('button', { name: 'Generate recap' }))
+  expect(
+    (await screen.findAllByText('A woman in a green coat set down a brass token.')).length,
+  ).toBeGreaterThan(0)
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getAllByText('Entire work').length).toBeGreaterThan(0)
+})
+
+it('selects the crossing thread in the explorer from a recap suggestion', async () => {
+  const user = userEvent.setup()
+  render(App)
+  await user.click(screen.getByRole('button', { name: 'Generate recap' }))
+  expect(
+    (await screen.findAllByText('A woman in a green coat set down a brass token.')).length,
+  ).toBeGreaterThan(0)
+  await user.click(screen.getByRole('button', { name: /What remains unresolved/ }))
+  expect(await screen.findByText('Thread: The crossing')).toBeTruthy()
+})
+
+it('selects Mina in the explorer from the character suggestion', async () => {
+  const user = userEvent.setup()
+  render(App)
+  await user.click(screen.getByRole('button', { name: 'Generate recap' }))
+  expect(
+    (await screen.findAllByText('A woman in a green coat set down a brass token.')).length,
+  ).toBeGreaterThan(0)
+  await user.click(screen.getByRole('button', { name: /Ask about Mina/ }))
+  const region = await screen.findByRole('region', { name: 'Selected in atlas' })
+  expect(within(region).getAllByText('Mina').length).toBeGreaterThan(0)
+})
+
+it('refetches the stored recap on selector change in real-API mode, never fixture data', async () => {
+  window.history.replaceState({}, '', '/?analysis_id=ana1')
+  const user = userEvent.setup()
+  let recapFetches = 0
+  const storedRecap = {
+    mode: 'chapter',
+    through_chapter: 2,
+    through_resolved_chapter: 2,
+    last_saved_chapter: 2,
+    recent_events: [
+      {
+        text: 'Stored recap statement.',
+        chapter: 1,
+        quote: 'Stored text.',
+        character_ids: [],
+        thread_ids: [],
+        beat_ids: [],
+        passage: {
+          chapter: 1,
+          original: { Start: 5, End: 17 },
+          normalized: { Start: 5, End: 17 },
+          before: '',
+          highlight: 'Stored text.',
+          after: '',
+        },
+      },
+    ],
+    last_appearances: [],
+    open_threads: [],
+    suggestions: [],
+    provenance: {
+      recent_events: 'projection',
+      last_appearances: 'projection',
+      open_threads: 'projection',
+    },
+  }
+  const workPayload = {
+    id: 'w1',
+    title: 'Remote tale',
+    session: 's1',
+    revision: 1,
+    through: 0,
+    ready: true,
+    chapters: [
+      { ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false },
+      { ordinal: 2, title: 'Chapter 2', start: 20, end: 40, uncertain: false },
+    ],
+  }
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/recap')) {
+      recapFetches++
+      return Response.json(storedRecap)
+    }
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.startsWith('/works') && init?.method === 'POST') return Response.json(workPayload)
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.showModal = () => {
+        d.open = true
+      }
+      d.close = () => {
+        d.open = false
+      }
+    })
+    await user.click(screen.getByRole('button', { name: 'Open book' }))
+    await user.type(screen.getByLabelText('Title'), 'Remote tale')
+    await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
+    await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    expect(await screen.findByText('Stored recap statement.')).toBeTruthy()
+    expect(recapFetches).toBeGreaterThan(0)
+    const before = recapFetches
+    const select = screen.getByRole('combobox', { name: 'Recap through chapter' }) as HTMLSelectElement
+    await user.selectOptions(select, '0')
+    await vi.waitFor(() => expect(recapFetches).toBeGreaterThan(before))
+    expect(await screen.findByText('Stored recap statement.')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('A woman in a green coat set down a brass token.')
+    expect(document.body.textContent).not.toContain('Wren lifted the book')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+it('does not resurrect a broader recap from a refetch that resolves after the scope narrows', async () => {
+  window.history.replaceState({}, '', '/?analysis_id=ana1')
+  const user = userEvent.setup()
+  const storedRecap = {
+    mode: 'entire_work',
+    through_chapter: 0,
+    through_resolved_chapter: 2,
+    last_saved_chapter: 2,
+    recent_events: [
+      {
+        text: 'Stored recap statement.',
+        chapter: 1,
+        quote: 'Stored text.',
+        character_ids: [],
+        thread_ids: [],
+        beat_ids: [],
+        passage: {
+          chapter: 1,
+          original: { Start: 5, End: 17 },
+          normalized: { Start: 5, End: 17 },
+          before: '',
+          highlight: 'Stored text.',
+          after: '',
+        },
+      },
+    ],
+    last_appearances: [],
+    open_threads: [],
+    suggestions: [],
+    provenance: {
+      recent_events: 'projection',
+      last_appearances: 'projection',
+      open_threads: 'projection',
+    },
+  }
+  const chapters = [
+    { ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false },
+    { ordinal: 2, title: 'Chapter 2', start: 20, end: 40, uncertain: false },
+  ]
+  const wholeWork = {
+    id: 'w1',
+    title: 'Remote tale',
+    session: 's1',
+    revision: 1,
+    through: 0,
+    ready: true,
+    chapters,
+  }
+  const limitedWork = { ...wholeWork, revision: 2, through: 2 }
+  let recapFetches = 0
+  let resolveDelayed: () => void = () => {}
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/recap')) {
+      recapFetches++
+      if (recapFetches === 2) {
+        // The selector refetch: held open until the test releases it,
+        // after the scope has already narrowed.
+        return new Promise<Response>((resolve) => {
+          resolveDelayed = () => resolve(Response.json(storedRecap))
+        })
+      }
+      if (recapFetches === 1) return Response.json(storedRecap)
+      return Response.json({ error: { message: 'not found' } }, { status: 404 })
+    }
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.startsWith('/works') && init?.method === 'POST') {
+      return Response.json(url.includes('through=2') ? limitedWork : wholeWork)
+    }
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.showModal = () => {
+        d.open = true
+      }
+      d.close = () => {
+        d.open = false
+      }
+    })
+    await user.click(screen.getByRole('button', { name: 'Open book' }))
+    await user.type(screen.getByLabelText('Title'), 'Remote tale')
+    await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
+    await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    expect(await screen.findByText('Stored recap statement.')).toBeTruthy()
+
+    // Selector change starts a second fetch, held pending.
+    const select = screen.getByRole('combobox', { name: 'Recap through chapter' }) as HTMLSelectElement
+    await user.selectOptions(select, '0')
+    expect(recapFetches).toBe(2)
+
+    // The session limit narrows (reopen through chapter 2) while the
+    // refetch is in flight: scope reset empties the panel and the new
+    // scope's stored read answers 404.
+    await user.click(screen.getByRole('button', { name: 'Open book' }))
+    await user.type(screen.getByLabelText('Title'), 'Remote tale')
+    await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
+    await user.type(screen.getByLabelText(/Read through chapter/), '2')
+    await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await vi.waitFor(() => expect(recapFetches).toBeGreaterThanOrEqual(3))
+    expect(screen.getByRole('button', { name: 'Generate recap' })).toBeTruthy()
+
+    // The stale broader refetch now resolves late. It must be
+    // discarded: the panel stays in the new scope's empty state.
+    resolveDelayed()
+    await tick()
+    expect(screen.queryByText('Stored recap statement.')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Generate recap' })).toBeTruthy()
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })
