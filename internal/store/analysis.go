@@ -39,6 +39,56 @@ func (s *Store) CreateAnalysis(ctx context.Context, owner, workID string) (strin
 	return key, nil
 }
 
+// ProvisionAnalysis returns the analysis bound to one reading session
+// and work, creating it on first use (T8.2). The binding is the unique
+// (owner, session_id, work_id) index from migration 0014: repeated and
+// concurrent calls for the same session converge on one row, while
+// distinct sessions (even for one owner on one work) get distinct
+// analyses, and distinct owners (distinct reader cookies) never share
+// one. The session must belong to the owner and name this work, and
+// the work must be the owner's private work or a public edition —
+// every failure here is ErrNotFound, so a foreign session, a
+// cross-work session and a non-owner's private work are
+// indistinguishable. Grants no provider call: the row only exists;
+// extraction starts only through an explicit caller. Created reports
+// whether this call inserted the row.
+func (s *Store) ProvisionAnalysis(ctx context.Context, owner, workID, sessionID string) (string, bool, error) {
+	if strings.TrimSpace(owner) == "" || strings.TrimSpace(workID) == "" || strings.TrimSpace(sessionID) == "" {
+		return "", false, ErrInvalid
+	}
+	key, err := id.New()
+	if err != nil {
+		return "", false, err
+	}
+	// INSERT OR IGNORE against the partial unique index makes the
+	// concurrent race resolve to exactly one row in a single
+	// statement: the loser inserts nothing and the SELECT below
+	// returns the winner. The session binding is checked in the same
+	// statement, so a session that does not belong to this owner/work
+	// (or an erased work) inserts nothing and reads back as missing.
+	res, err := s.db.Writer().ExecContext(ctx, `INSERT OR IGNORE INTO analyses(id,work_id,owner,session_id)
+	SELECT ?,w.id,?,? FROM works w
+	WHERE w.id=? AND (w.owner=? OR w.public=1) AND w.erasing=0
+	AND EXISTS(SELECT 1 FROM reading_sessions s WHERE s.id=? AND s.owner=? AND s.work_id=w.id)
+	AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=? AND eo.work_id=w.id AND eo.state<>'done')`,
+		key, owner, sessionID, workID, owner, sessionID, owner, owner)
+	if err != nil {
+		return "", false, err
+	}
+	if n, err := res.RowsAffected(); err == nil && n > 0 {
+		return key, true, nil
+	}
+	var existing string
+	err = s.db.Reader().QueryRowContext(ctx, `SELECT a.id FROM analyses a JOIN works w ON w.id=a.work_id
+	WHERE a.owner=? AND a.session_id=? AND a.work_id=? AND w.erasing=0
+	AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=? AND eo.work_id=a.work_id AND eo.state<>'done')`,
+		owner, sessionID, workID, owner).Scan(&existing)
+	if err != nil {
+		return "", false, err
+	}
+	return existing, false, nil
+}
+
 func (s *Store) CreateJob(ctx context.Context, owner, analysisID, stage string) (string, error) {
 	if strings.TrimSpace(stage) == "" {
 		return "", ErrInvalid

@@ -1,12 +1,14 @@
 # Atlas API (T4.5)
 
 Scoped, partial atlas projections plus idempotent selected-chapter
-detail promotion, served by the existing single Go service
-(`internal/httpapi/atlas.go`, promoted by
-`internal/analysis/detail.go`). Routes are registered by
+detail promotion and session-bound analysis provisioning (T8.2),
+served by the existing single Go service
+(`internal/httpapi/atlas.go`, `internal/httpapi/provision.go`,
+promoted by `internal/analysis/detail.go`). Routes are registered by
 `RegisterReader` alongside the question routes — the works-only
 `Register` entry point does not serve atlas paths. The UI in `web/`
-does not consume these routes yet (T5).
+provisions an analysis when a remote work is opened and reads the
+stored atlas/recap/continuity endpoints with the returned id.
 
 ## Scope model — read this first
 
@@ -26,9 +28,9 @@ Every atlas route lives under a reading session:
   is a lookup key validated against the session: the analysis must
   exist, belong to the caller, and belong to the session's work.
   Unknown, foreign and cross-work analysis IDs are all
-  `404 not_found`, indistinguishable. (Analysis provisioning is not
-  an HTTP operation yet; analyses are created by the background
-  pipeline.)
+  `404 not_found`, indistinguishable. A host with an explicit id may
+  still pass one this way (pre-existing hosts are unchanged); fresh
+  browsers instead obtain one from provisioning (below).
 - **No inference on reads.** Every `GET` serves stored projections
   (atlas reads may heal recorded layers from committed stage
   projections — also provider-free) and makes **zero** provider
@@ -42,10 +44,105 @@ Every atlas route lives under a reading session:
   POST is additionally gate-limited (see Idempotency below): bursts
   beyond it answer `429 rate_limited` and create no job.
 
+## Analysis provisioning (T8.2)
+
+```
+POST /works/{work}/sessions/{session}/analyses
+Content-Type: application/json   (body may also be empty)
+
+{ "start": true }                // optional, default false
+```
+
+Get-or-create the analysis bound to this reading session, so a fresh
+browser can open a stored public edition — or its own upload — and
+immediately use a real `analysis_id` for every atlas/recap/
+continuity read, with no operator-created analysis and no bundled
+fixture id. Owner, session and work come from the cookie and the
+stored session exactly like every other route (no `through` is read;
+a `through` or any other unknown body field is `400 invalid`).
+Provisioning a private work as a non-owner, or naming a foreign or
+cross-work session, is the shared indistinguishable `404`.
+
+Semantics are option (a) of the T8.2 design: migration
+`0014_analysis_sessions.sql` adds `analyses.session_id` and a unique
+partial index on `(owner, session_id, work_id)`. Repeated — and
+concurrent — calls for the same session converge on exactly one row;
+distinct sessions get distinct analyses (reopening a book mints a new
+reading session, hence a new analysis; a public whole-work overview
+then re-derives from the shared public stage cache, below), and
+distinct reader cookies are distinct owners, so no reader ever sees
+another's analysis. Legacy analyses created by the corpus pipeline
+keep `session_id=''` and are outside the index.
+
+Response `201` when this call created the row, `200` when it returned
+the existing one:
+
+```jsonc
+{ "analysis_id": "…", "work_id": "…", "session_id": "…",
+  "created": true,
+  "extraction": "not_requested" }
+```
+
+**Provisioning alone never calls the provider.** Extraction starts
+only with `"start": true`, and then only the *overview* stage, at
+background (Extraction) admission priority — the same class corpus
+precompute uses — so a running extraction never starves interactive
+questions: production admission runs at `Slots: 2`, and the gate
+reserves one slot for interactive classes (questions, recaps,
+selected-chapter detail) whenever `Slots > 1` (at `Slots: 1` nothing
+is reserved — the app wiring pins 2 in every mode). `extraction`
+reports:
+
+- `started` — a dispatch for this scope was accepted;
+- `running` — a dispatch for this scope is already in flight *in
+  this process* (concurrent starts coalesce; staging coalesces again
+  per cache key, so two readers' fresh analyses for one public
+  whole-work overview share one provider call, and a cache hit spends
+  zero). A durable running/validated stage row with no live dispatch
+  (crash residue) does **not** report `running`: the start
+  redispatches and the stage machinery reconciles the residue
+  (validated replay commits at zero provider calls; a pending-charge
+  attempt reports `uncertain` without spending);
+- `committed` — the overview is already committed at this scope;
+  nothing was dispatched. Committed is reported (200) even when
+  extraction is disabled or the API is shutting down — the disabled
+  funnel below applies only to uncommitted starts;
+- `uncertain` — the overview stage holds an unconfirmed attempt;
+  nothing was dispatched and provisioning will not replay it —
+  reconciliation must resolve it first;
+- `disabled` — start was requested for an *uncommitted* overview but
+  no admission-backed extraction is configured (live gates off), or
+  the API is shutting down. The analysis is still provisioned and the response is `503`
+  with the receipt above merged into the error body
+  (`error.code: "disabled"`), so the client keeps the `analysis_id`
+  and reads stay partial (`start: false` receipts remain available
+  after close);
+- `not_requested` — start was absent/false (the API default; the web
+  client sends `true` when a remote work is opened).
+
+The POST is gate-limited like detail creation (per-client burst 8
+per 5s, global burst 24 per second): a `start:true` spam loop against
+a failed stage answers `429 rate_limited` instead of repaying a
+provider attempt per POST, while the burst still admits the
+concurrent legit starts that coalesce onto one dispatch.
+
+The in-flight handle is process-local, like detail jobs: the stage
+row and any committed projection are durable, a restart simply loses
+the handle, and re-provisioning with `start` redispatches (stage
+cache / validated-row replay make that free when the work landed).
+Provisioned analyses read exactly like any other: reads derive
+`through` from the session, so an analysis created whole-work still
+reads only up to a narrowed limit (limit-keyed casts). The web flow
+is: open work (session) → provision (`start:true`) → use the returned
+`analysis_id` for the storyline source, recap and continuity clients;
+a host-supplied `?analysis_id=` keeps taking precedence in the web
+client when present.
+
 ## Routes
 
 | Method & path | Purpose |
 |---|---|
+| `POST /works/{work}/sessions/{session}/analyses` | Provision/get-or-create the session-bound analysis (above) |
 | `GET /works/{work}/sessions/{session}/atlas?analysis_id=…` | Partial overview (below) |
 | `GET …/atlas/characters/{id}?analysis_id=…` | One cast character |
 | `GET …/atlas/characters/{id}/meetings?analysis_id=…` | Scenes where they are physically **present** (mentions/recollections excluded) |
@@ -262,7 +359,11 @@ Rules (pure, deterministic, no provider call):
 ## Fixture mode
 
 With `SAGABREAKER_FIXTURE=true` no API key is required and no
-network transport is constructed. `GET` endpoints serve stored
+network transport is constructed. Provisioning works identically
+(row creation is local), and a `start` dispatch runs through the
+fixture transport — for the overview that returns the empty
+candidate the atlas layer rejects, so the stage reports `failed`
+rather than fabricating data (see below). `GET` endpoints serve stored
 projections offline (an analysis with no cast yet is a partial
 overview, and an unknown analysis is still `404`). Streaming
 questions use the existing `savant.QuestionFixture`; extraction
@@ -293,6 +394,15 @@ stages report `failed` rather than fabricating data.
   tell "provider done, awaiting publication" from "still
   extracting". A validated stage's data stays absent from reads
   until the runner publishes it.
-- There is no HTTP route to run the *overview* or *scenes* stages
-  yet; those stages are driven by the background pipeline. This API
-  serves their committed results and reports their status.
+- Provisioning with `start` runs only the *overview* stage. There is
+  still no HTTP route to run the *scenes* stage; it is driven by the
+  background pipeline. This API serves committed results and reports
+  every stage's status.
+- A fresh analysis for a stored public atlas re-derives its overview
+  from the shared whole-work stage cache (Keel cache entries live
+  seven days by default). Zero inference therefore holds while that
+  cache entry is live — the normal fresh-browser case right after
+  corpus precompute in the same deployment — but a cache-expired
+  entry re-derives through the provider on `start`, exactly as a
+  detail replay would. Reads of an already-committed analysis are
+  always zero-inference regardless.

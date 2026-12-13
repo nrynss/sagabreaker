@@ -4,6 +4,7 @@
   import { threads } from './fixtures'
   import { fixtureExplorerThreads } from './atlas/explorer/fixtures'
   import Explorer from './atlas/explorer/Explorer.svelte'
+  import type { ExplorerData } from './atlas/explorer/fixtures'
   import type { StorylineSourceTarget } from './atlas/storyline/api'
   import type { ExplorerStore } from './atlas/explorer/store.svelte'
   import { createExplorerStore } from './atlas/explorer/store.svelte'
@@ -14,9 +15,15 @@
     select,
     openSource,
     explorer,
+    data,
     scopeKey = 'fixture-atlas',
   }: {
     chapter: number
+    // Real scoped atlas data (already limited server-side by the
+    // reading session). When supplied, the explorer renders it
+    // instead of the fixture picture; scope slicing must already be
+    // off (partial=false) because the server scope governs.
+    data?: ExplorerData
     // Legacy props retained harmlessly for existing callers: the
     // explorer store is the sole truth for legend/panel thread
     // state, so these are accepted and ignored.
@@ -110,13 +117,14 @@
   {/each}
 </div>
 <!--
-  Fixture-scoped demo: real detail/relations wiring needs an
-  analysis_id, and analysis provisioning is not an HTTP operation
-  yet (docs/atlas-api.md). A future host with an analysis wires
-  onRequestDetail via explorer/api requestChapterDetail and
-  relations transitions via fetchRelations — never automatically.
+  With provisioned remote data (T8.2) the explorer renders the real
+  scoped picture; without it the fixture demo remains. Detail
+  promotion (onRequestDetail via explorer/api requestChapterDetail)
+  and relations transitions (fetchRelations) stay explicit future
+  wiring — never automatic on mount, scroll or slider movement.
 -->
 <Explorer
+  data={data}
   explorer={sharedExplorer}
   {scopeKey}
   {chapter}

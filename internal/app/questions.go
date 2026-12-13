@@ -54,16 +54,24 @@ func (s *Settings) questions(getenv func(string) string) error {
 	return err
 }
 
+// admissionSlots is the provider concurrency for every admission
+// mode. It must stay at 2: analysis.NewAdmission reserves one of the
+// slots for interactive classes (questions, recaps, selected-chapter
+// detail) whenever Slots > 1, which is what guarantees a blocked
+// background extraction (e.g. a provisioned overview) can never
+// starve a question in production. Slots: 1 would reserve nothing.
+const admissionSlots = 2
+
 func (s Settings) admission(db *store.Store) (*analysis.Admission, error) {
 	if s.Fixture {
 		prices, err := store.NewFreeRates(savant.Model)
 		if err != nil {
 			return nil, err
 		}
-		return analysis.NewAdmission(db, analysis.AdmissionConfig{Slots: 2, PerMinute: 600, Rates: prices, Provider: savant.Config{APIKey: "fixture", Transport: fixtureTransport{}}})
+		return analysis.NewAdmission(db, analysis.AdmissionConfig{Slots: admissionSlots, PerMinute: 600, Rates: prices, Provider: savant.Config{APIKey: "fixture", Transport: fixtureTransport{}}})
 	}
 	if s.passcode == "" {
 		return nil, nil
 	}
-	return analysis.NewAdmission(db, analysis.AdmissionConfig{Slots: 1, PerMinute: 6, Rates: s.rates, Provider: savant.Config{APIKey: s.apiKey}})
+	return analysis.NewAdmission(db, analysis.AdmissionConfig{Slots: admissionSlots, PerMinute: 6, Rates: s.rates, Provider: savant.Config{APIKey: s.apiKey}})
 }

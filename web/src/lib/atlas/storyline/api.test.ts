@@ -6,6 +6,7 @@ import {
   fetchBeatExpansion,
   normalizeOverview,
   presentParticipants,
+  provisionAnalysis,
   sliceStorylineData,
   storylineMatchForTarget,
   type AtlasOverviewResponse,
@@ -251,6 +252,64 @@ it('maps a storyline target to a passage match, refusing out-of-range chapters',
     paragraph: 'exact words',
     range: { Start: 3, End: 9 },
   })
+})
+
+it('provisions a session-bound analysis by POST with no through parameter', async () => {
+  const fetchFn = vi.fn(async () =>
+    Response.json({ analysis_id: 'ana-prov', created: true, extraction: 'started' }),
+  ) as unknown as FetchLike
+  const out = await provisionAnalysis(work, { start: true, fetchFn })
+  expect(out).toMatchObject({ analysis_id: 'ana-prov', created: true, extraction: 'started' })
+  const [url, init] = (fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls[0]
+  expect(url).toBe('/works/work%201/sessions/sess%2F1/analyses')
+  expect(url).not.toContain('through')
+  expect(init?.method).toBe('POST')
+  expect(JSON.parse(String(init?.body))).toEqual({ start: true })
+})
+
+it('resolves the 503 disabled-start receipt instead of losing the analysis', async () => {
+  const fetchFn = vi.fn(async () =>
+    Response.json(
+      {
+        analysis_id: 'ana-prov',
+        created: false,
+        extraction: 'disabled',
+        error: { code: 'disabled', message: 'Extraction is disabled.' },
+      },
+      { status: 503 },
+    ),
+  ) as unknown as FetchLike
+  const out = await provisionAnalysis(work, { start: true, fetchFn })
+  expect(out.analysis_id).toBe('ana-prov')
+  expect(out.extraction).toBe('disabled')
+})
+
+it('maps provisioning failures without an analysis_id to AtlasApiError', async () => {
+  const fetchFn = vi.fn(async () =>
+    Response.json({ error: { message: 'Book or session unavailable.' } }, { status: 404 }),
+  ) as unknown as FetchLike
+  await expect(provisionAnalysis(work, { fetchFn })).rejects.toMatchObject({
+    message: 'Book or session unavailable.',
+    status: 404,
+  })
+  await expect(provisionAnalysis(work, { fetchFn })).rejects.toBeInstanceOf(AtlasApiError)
+})
+
+it('carries overview threads into normalised storyline data', () => {
+  const data = normalizeOverview({
+    ...overview,
+    overview: {
+      through_chapter: 2,
+      characters: overview.overview!.characters,
+      beats: overview.overview!.beats,
+      threads: [
+        { id: 'thread-1', title: 'The crossing', chapter: 2 },
+        { id: '', title: 'Dropped' },
+        null,
+      ],
+    },
+  } as unknown as AtlasOverviewResponse)
+  expect(data.threads).toEqual([{ id: 'thread-1', title: 'The crossing', chapter: 2 }])
 })
 
 it('serves deterministic, isolated fixture copies offline', async () => {

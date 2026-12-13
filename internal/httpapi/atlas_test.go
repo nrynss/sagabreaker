@@ -90,10 +90,15 @@ type detailBlocker struct {
 }
 
 type atlasFakeTransport struct {
-	mu      sync.Mutex
-	calls   int
-	handler func([]byte) string
-	block   *detailBlocker
+	mu            sync.Mutex
+	calls         int
+	handler       func([]byte) string
+	block         *detailBlocker
+	blockOverview *detailBlocker
+	// streamAnswer, when set, answers streaming (question) requests
+	// with this claims text instead of the extraction envelope.
+	streamAnswer string
+	streamQuote  string
 }
 
 func (f *atlasFakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -102,7 +107,27 @@ func (f *atlasFakeTransport) RoundTrip(req *http.Request) (*http.Response, error
 	f.calls++
 	handler := f.handler
 	block := f.block
+	blockOverview := f.blockOverview
+	streamAnswer, streamQuote := f.streamAnswer, f.streamQuote
 	f.mu.Unlock()
+	if streamAnswer != "" && bytes.Contains(body, []byte(`"stream":true`)) {
+		claims, _ := json.Marshal(map[string]any{"claims": []any{map[string]any{
+			"answer": streamAnswer, "source": map[string]string{"quote": streamQuote},
+		}}})
+		encoded, _ := json.Marshal(string(claims))
+		sse := "data: {\"type\":\"response.created\",\"response\":{\"id\":\"fixture\",\"status\":\"in_progress\"}}\n\n" +
+			"data: {\"type\":\"response.output_text.delta\",\"delta\":" + string(encoded) + "}\n\n" +
+			"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"fixture\",\"status\":\"completed\",\"usage\":{\"input_tokens\":100,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":24,\"output_tokens_details\":{\"reasoning_tokens\":8},\"total_tokens\":124},\"output\":[{\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":" + string(encoded) + "}]}]}}\n\n"
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}, nil
+	}
+	if blockOverview != nil && bytes.Contains(body, []byte("Extract a bounded overview")) {
+		blockOverview.once.Do(func() { close(blockOverview.entered) })
+		<-blockOverview.release
+	}
 	if block != nil && bytes.Contains(body, []byte("Extract finer story detail")) {
 		block.once.Do(func() { close(block.entered) })
 		<-block.release
@@ -141,6 +166,12 @@ func (f *atlasFakeTransport) setBlock(b *detailBlocker) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.block = b
+}
+
+func (f *atlasFakeTransport) setBlockOverview(b *detailBlocker) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blockOverview = b
 }
 
 func (f *atlasFakeTransport) setHandler(h func([]byte) string) {
@@ -218,9 +249,21 @@ func (f *atlasFixture) atlasPath(sessionID string) string {
 	return fmt.Sprintf("/works/%s/sessions/%s/atlas", f.workID, sessionID)
 }
 
+// testRemoteAddr gives each reader cookie a stable distinct client
+// IP, so per-client gate buckets (detail/provision POSTs) are
+// per-reader like in production instead of one shared httptest IP.
+func testRemoteAddr(cookie *http.Cookie) string {
+	if cookie == nil {
+		return "192.0.2.1:1234"
+	}
+	sum := sha256.Sum256([]byte(cookie.Value))
+	return fmt.Sprintf("198.51.100.%d:1234", int(sum[0])+1)
+}
+
 func (f *atlasFixture) req(t *testing.T, cookie *http.Cookie, method, path, body string, status int, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.RemoteAddr = testRemoteAddr(cookie)
 	if cookie != nil {
 		req.AddCookie(cookie)
 	}
@@ -241,6 +284,7 @@ func (f *atlasFixture) req(t *testing.T, cookie *http.Cookie, method, path, body
 // rawReq is safe to call from goroutines (no t.FailNow).
 func (f *atlasFixture) rawReq(method, path, body, key string) (int, []byte) {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.RemoteAddr = testRemoteAddr(f.cookie)
 	req.AddCookie(f.cookie)
 	req.Header.Set("Content-Type", "application/json")
 	if key != "" {

@@ -128,6 +128,13 @@ export interface AtlasExpansion {
   children: AtlasBeat[]
 }
 
+/** One overview thread as carried on the wire (id/title/chapter). */
+export interface AtlasThreadRef {
+  id: string
+  title: string
+  chapter?: number
+}
+
 /** The normalised picture the storyline layout and view consume. */
 export interface StorylineData {
   characters: AtlasCharacter[]
@@ -136,6 +143,8 @@ export interface StorylineData {
   detailBeats: AtlasBeat[]
   stages: AtlasStageStatus[]
   partial: boolean
+  /** Overview threads (optional: fixture sources may omit them). */
+  threads?: AtlasThreadRef[]
 }
 
 export interface StorylineSource {
@@ -272,6 +281,16 @@ export function normalizeOverview(raw: AtlasOverviewResponse): StorylineData {
   const scenes = (Array.isArray(raw.scenes) ? raw.scenes : [])
     .filter((scene) => !!scene && typeof scene === 'object')
     .map((scene) => ({ ...scene, participants: sanitizeParticipants(scene.participants) }))
+  const threads: AtlasThreadRef[] = []
+  if (Array.isArray(raw.overview?.threads)) {
+    for (const rawThread of raw.overview.threads) {
+      if (!rawThread || typeof rawThread !== 'object') continue
+      const t = rawThread as Partial<AtlasThreadRef>
+      if (typeof t.id === 'string' && t.id && typeof t.title === 'string' && t.title) {
+        threads.push({ id: t.id, title: t.title, chapter: t.chapter })
+      }
+    }
+  }
   return {
     characters,
     scenes,
@@ -279,6 +298,7 @@ export function normalizeOverview(raw: AtlasOverviewResponse): StorylineData {
     detailBeats,
     stages: Array.isArray(raw.stages) ? raw.stages : [],
     partial: raw.partial ?? false,
+    threads,
   }
 }
 
@@ -324,6 +344,68 @@ export function storylineMatchForTarget(
     paragraph: target.passage?.highlight ?? target.quote ?? '',
     range: target.passage?.original,
   }
+}
+
+/**
+ * The server receipt for a provisioned analysis (T8.2). `extraction`
+ * is one of `not_requested | started | running | committed |
+ * disabled`: only `started` dispatched new background work, and
+ * `disabled` (no admission configured) still carries the bound
+ * analysis_id so reads can proceed partial.
+ */
+export interface ProvisionedAnalysis {
+  analysis_id: string
+  work_id?: string
+  session_id?: string
+  created?: boolean
+  extraction?: string
+}
+
+/**
+ * Get-or-create the analysis bound to this reading session:
+ * POST /works/{work}/sessions/{session}/analyses. Repeating the call
+ * for the same session returns the same analysis (created=false);
+ * the response is the only source of an analysis_id for a fresh
+ * browser — no client storage is involved. `start` defaults to false
+ * so merely opening a book never spends inference; with `start:true`
+ * the server dispatches the overview stage at background priority
+ * (or reports committed/running/disabled). A 503 disabled-start
+ * still returns the receipt, so it is resolved, not thrown; every
+ * other failure throws AtlasApiError. No `through` is ever sent.
+ */
+export async function provisionAnalysis(
+  work: Pick<Work, 'id' | 'session'>,
+  options: { start?: boolean; signal?: AbortSignal; fetchFn?: FetchLike } = {},
+): Promise<ProvisionedAnalysis> {
+  const doFetch: FetchLike = options.fetchFn ?? ((input, init) => fetch(input, init))
+  const url =
+    '/works/' +
+    encodeURIComponent(work.id) +
+    '/sessions/' +
+    encodeURIComponent(work.session) +
+    '/analyses'
+  const response = await doFetch(url, {
+    method: 'POST',
+    cache: 'no-store',
+    signal: options.signal,
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ start: options.start ?? false }),
+  })
+  const data: unknown = await response.json().catch(() => null)
+  const analysisId =
+    data && typeof data === 'object' && 'analysis_id' in data
+      ? (data as { analysis_id?: unknown }).analysis_id
+      : undefined
+  if (typeof analysisId === 'string' && analysisId) {
+    // Includes the 503 disabled-start receipt: the analysis exists
+    // and is usable for reads even though extraction did not start.
+    return data as ProvisionedAnalysis
+  }
+  const message =
+    data && typeof data === 'object' && 'error' in data
+      ? ((data as { error?: { message?: string } }).error?.message ?? undefined)
+      : undefined
+  throw new AtlasApiError(message ?? 'Analysis provisioning unavailable.', response.status)
 }
 
 /** A source backed by the real atlas API, for a scoped analysis. */

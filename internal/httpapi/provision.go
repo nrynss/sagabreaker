@@ -1,0 +1,261 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"mime"
+	"net/http"
+
+	"github.com/nrynss/keel/wire"
+	"github.com/nrynss/sagabreaker/internal/atlas"
+	"github.com/nrynss/sagabreaker/internal/store"
+)
+
+// errProvisionClosed reports a start racing API Close: the dispatch
+// was refused because this API is shutting down (mapped to the same
+// 503 disabled receipt as an unconfigured admission).
+var errProvisionClosed = errors.New("provision: api closed")
+
+// Analysis provisioning (T8.2): get-or-create the analysis bound to
+// one reading session so a fresh browser can open a work (imported or
+// a stored public edition) and immediately use a real analysis_id for
+// the atlas, recap and continuity reads — no operator-created
+// analysis and no bundled fixture id. Provisioning itself never calls
+// the provider; only an explicit start request dispatches the
+// overview stage, through the shared admission gate at background
+// (Extraction) priority, so a running extraction can never starve
+// interactive questions: at the production Slots=2 wiring the
+// admission gate reserves one slot for interactive classes
+// (questions, recaps, selected-chapter detail), leaving background
+// extraction the other. Zero-inference reads are unchanged: every
+// atlas GET still serves stored projections only.
+
+type provisionInput struct {
+	Start bool `json:"start"`
+}
+
+// provisionResponse is the provisioning receipt. Extraction is one of:
+// not_requested (row only), started (overview dispatch accepted),
+// running (a dispatch for this scope is already in flight),
+// committed (overview already committed at this scope), uncertain
+// (the overview stage holds an unconfirmed attempt; nothing was
+// dispatched and nothing will replay it until reconciliation), disabled
+// (start requested but no admission-backed extraction is configured
+// or this API is closed; the analysis is still provisioned and reads
+// stay partial).
+type provisionResponse struct {
+	AnalysisID string `json:"analysis_id"`
+	WorkID     string `json:"work_id"`
+	SessionID  string `json:"session_id"`
+	Created    bool   `json:"created"`
+	Extraction string `json:"extraction"`
+}
+
+// provisionAnalysis handles POST /works/{work}/sessions/{session}/analyses.
+// (owner, session, through) come from the authenticated cookie and
+// the stored reading session exactly like every other atlas route: a
+// foreign session, a cross-work session and a non-owner's private
+// work are indistinguishable 404s, and a through field in the body is
+// an unknown field (400), never consulted. The body may be empty or
+// {"start": bool}; start defaults to false so merely opening a book
+// never spends inference. Repeating the call for the same session
+// returns the same analysis (created=false); concurrent calls
+// converge on one row through the store's (owner, session, work)
+// unique index. Status is 201 when this call created the row, 200
+// when it returned the existing one. A start request with extraction
+// disabled answers 503 with this same receipt plus the shared error
+// object, so the client still learns the provisioned analysis_id
+// while reads remain partial.
+func (a *AtlasAPI) provisionAnalysis(w http.ResponseWriter, r *http.Request) {
+	raw, err := readBody(w, r, 32<<10)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	start := false
+	if len(raw) > 0 {
+		kind, params, merr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if merr != nil || kind != "application/json" || !validCharset(params) || r.Header.Get("Content-Encoding") != "" {
+			_ = wire.WriteError(w, 415, "unsupported", "Send a UTF-8 JSON provisioning request.", nil)
+			return
+		}
+		var in provisionInput
+		if decode(raw, &in) != nil {
+			fail(w, invalid)
+			return
+		}
+		start = in.Start
+	}
+	who, scope, ok := a.sessionScope(w, r)
+	if !ok {
+		return
+	}
+	analysisID, created, err := a.db.ProvisionAnalysis(r.Context(), who, scope.WorkID, scope.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	out := provisionResponse{
+		AnalysisID: analysisID, WorkID: scope.WorkID, SessionID: scope.ID,
+		Created: created, Extraction: "not_requested",
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	if start {
+		// Committed-before-disabled: an already-committed overview
+		// reports 200 "committed" even when extraction is disabled or
+		// this API is closed — only uncommitted starts funnel to the
+		// 503 disabled receipt.
+		stageStatus, serr := a.overviewStageStatus(r.Context(), who, scope, analysisID)
+		if serr != nil {
+			fail(w, serr)
+			return
+		}
+		if stageStatus == store.StageCommitted {
+			out.Extraction = "committed"
+			respond(w, status, out)
+			return
+		}
+		if !a.extractionEnabled || a.atlas == nil || a.provisionClosed() {
+			out.Extraction = "disabled"
+			writeProvisionDisabled(w, out)
+			return
+		}
+		state, kerr := a.kickOverview(r.Context(), who, scope, analysisID)
+		if errors.Is(kerr, errProvisionClosed) {
+			out.Extraction = "disabled"
+			writeProvisionDisabled(w, out)
+			return
+		}
+		if kerr != nil {
+			fail(w, kerr)
+			return
+		}
+		out.Extraction = state
+	}
+	respond(w, status, out)
+}
+
+// writeProvisionDisabled answers a start request when no
+// admission-backed extraction is configured: 503 disabled, but with
+// the provision receipt merged in so the analysis_id is never lost.
+func writeProvisionDisabled(w http.ResponseWriter, out provisionResponse) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"analysis_id": out.AnalysisID,
+		"work_id":     out.WorkID,
+		"session_id":  out.SessionID,
+		"created":     out.Created,
+		"extraction":  out.Extraction,
+		"error":       map[string]string{"code": "disabled", "message": "Extraction is disabled."},
+	})
+}
+
+// provisionClosed reports whether Close has begun (no new overview
+// dispatch may start; start:false receipts remain readable).
+func (a *AtlasAPI) provisionClosed() bool {
+	a.pmu.Lock()
+	defer a.pmu.Unlock()
+	return a.pclosed
+}
+
+// kickOverview dispatches (or reports) the overview stage for one
+// provisioned analysis at the session's current scope.
+//
+// Decision order matters (T8.2 remediation): a durable
+// running/validated stage row is NOT proof a dispatch is live — a
+// crash between SetStageValidated and publish, a Close mid-flight or
+// a scope race can strand such a row forever. So the in-flight
+// registry is consulted first among the dispatch decisions: only a
+// live goroutine for this (analysis, session, scope generation)
+// reports "running". With no live dispatch we dispatch (unless the
+// stage is committed or uncertain, below) and let Stages.Run
+// reconcile the residue for free: a validated row replays and commits
+// with no provider call, a pending-charge attempt reports uncertain
+// without spending, and a cross-generation row rebinds. An uncertain
+// stage (unconfirmed billing) is reported as "uncertain" and never
+// redispatched here — reconciliation must resolve it first.
+//
+// The dispatch runs atlas.Service.Run — which opens the reader view
+// so the provider only ever sees the permitted prefix — on a
+// process-local goroutine scoped to this API's lifetime, the same
+// pattern as detail promotion: the stage row and any committed
+// projection are durable, only the in-flight handle is local, and a
+// restart simply re-provisions with start to redispatch (stage-cache
+// and validated-row replay make that free when the work already
+// landed). The goroutine's failure is not lost: it lands on the
+// durable stage row (failed/uncertain) and is reported by the atlas
+// stage statuses, exactly like a detail job's failure is reported by
+// its snapshot. Concurrent starts coalesce on the inflight key; the
+// stage machinery coalesces again per cache key beneath it (which is
+// what lets two readers' fresh analyses for one public whole-work
+// overview share a single provider call).
+// overviewStageStatus returns the durable overview stage status for
+// this analysis at the scope's effective limit ("" when no row
+// exists is impossible here — StageStatuses always reports the known
+// stages, pending when absent). Pure store read: no provider call,
+// no dispatch decision.
+func (a *AtlasAPI) overviewStageStatus(ctx context.Context, owner string, scope store.ReadingScope, analysisID string) (string, error) {
+	statuses, err := a.detail.StageStatuses(ctx, owner, analysisID, scope)
+	if err != nil {
+		return "", err
+	}
+	for _, st := range statuses {
+		if st.Stage == atlas.StageName {
+			return st.Status, nil
+		}
+	}
+	return store.StagePending, nil
+}
+
+func (a *AtlasAPI) kickOverview(ctx context.Context, owner string, scope store.ReadingScope, analysisID string) (string, error) {
+	status, err := a.overviewStageStatus(ctx, owner, scope, analysisID)
+	if err != nil {
+		return "", err
+	}
+	if status == store.StageCommitted {
+		return "committed", nil
+	}
+	uncertain := status == store.StageUncertain
+	key := analysisID + "\x00" + scope.ID + "\x00" + scopeCacheSuffix(scope)
+	a.pmu.Lock()
+	if a.pclosed {
+		a.pmu.Unlock()
+		return "", errProvisionClosed
+	}
+	if _, dup := a.inflight[key]; dup {
+		a.pmu.Unlock()
+		return "running", nil
+	}
+	if uncertain {
+		a.pmu.Unlock()
+		return "uncertain", nil
+	}
+	a.inflight[key] = struct{}{}
+	a.pwg.Add(1)
+	a.pmu.Unlock()
+
+	go func() {
+		defer a.pwg.Done()
+		defer func() {
+			a.pmu.Lock()
+			delete(a.inflight, key)
+			a.pmu.Unlock()
+		}()
+		runCtx, cancel := context.WithCancel(a.pctx)
+		defer cancel()
+		_, _ = a.atlas.Run(runCtx, owner, analysisID, scope.ID)
+	}()
+	return "started", nil
+}
+
+// scopeCacheSuffix distinguishes scope generations in the inflight
+// key without importing the scope-hash internals here.
+func scopeCacheSuffix(scope store.ReadingScope) string {
+	return scope.CacheKey()
+}
