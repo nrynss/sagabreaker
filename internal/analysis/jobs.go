@@ -26,9 +26,20 @@ const StageKind = "stage"
 const (
 	defaultMaxAttempts     = 3
 	maxAttemptsCap         = 8
-	defaultMaxOutputTokens = 8192
+	defaultMaxOutputTokens = 32768
 	commitRetries          = 16
 )
+
+// DefaultMaxOutputTokens is the output cap applied when a Spec leaves
+// MaxOutputTokens zero. It is exported so cost estimators (the corpus
+// precompute dry run) price exactly the cap dispatch will use, never
+// a drifting copy of the number. The cap is an upper bound for
+// reservation purposes; the provider still reports actual usage. Live
+// T8.6 evidence: on a ~1.3k-token input the model spent ~7.4k tokens
+// reasoning, truncating candidates at the old 8192 cap; reasoning
+// scales with input size, so the cap is generous and prepare()
+// still bounds input+output against the 4M-token context window.
+const DefaultMaxOutputTokens = defaultMaxOutputTokens
 
 // ErrUncertain reports an unconfirmed provider attempt (a pending
 // charge, whether or not a raw reply was saved). The attempt is never

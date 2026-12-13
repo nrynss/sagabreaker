@@ -84,7 +84,9 @@ func TestFixtures(t *testing.T) {
 	}
 	const warning = `"Mind the step."`
 	resolve(t, d, 4, evidence.Candidate{Quote: warning}, evidence.Ambiguous)
-	resolve(t, d, 4, evidence.Candidate{Quote: warning, Chapter: 2}, evidence.Rejected)
+	// Wrong hint (chapter 2 has no occurrence) falls back to the whole
+	// permitted range, where the quote occurs twice: Ambiguous.
+	resolve(t, d, 4, evidence.Candidate{Quote: warning, Chapter: 2}, evidence.Ambiguous)
 	resolve(t, d, 4, evidence.Candidate{Quote: "Mina counted eight passengers."}, evidence.Rejected)
 	resolve(t, d, 3, evidence.Candidate{Quote: "My name is Lúcia Vale."}, evidence.Rejected)
 	resolve(t, d, 1, evidence.Candidate{Quote: warning, Chapter: 3}, evidence.Rejected)
@@ -104,6 +106,54 @@ func TestFixtures(t *testing.T) {
 		t.Fatal(p)
 	}
 	resolve(t, holmes, 1, evidence.Candidate{Quote: "I'm a consulting detective"}, evidence.Rejected)
+}
+
+// TestChapterHintFallback pins the hint semantics: the hint narrows
+// first, and only a complete miss in the hinted chapter falls back
+// to searching the whole permitted range (never beyond the limit).
+func TestChapterHintFallback(t *testing.T) {
+	books, err := corpus.Load(os.DirFS("../.."))
+	check(t, err)
+	d, err := ingest.Parse(books["the-bell-book"])
+	check(t, err)
+	const warning = `"Mind the step."`
+	const minaFirst = "Mina opened the ferry office for the first time in eleven years."
+	// Wrong hint, unique in the permitted range: Exact at the
+	// resolved chapter (1), not the hint (4). This is the live T8.6
+	// Mina case.
+	p := resolve(t, d, 4, evidence.Candidate{Quote: minaFirst, Chapter: 4}, evidence.Exact)
+	if p.Chapter != 1 {
+		t.Fatal(p)
+	}
+	// Wrong hint, the quote occurs twice in the permitted range:
+	// Ambiguous (the fallback must not pick one arbitrarily).
+	resolve(t, d, 4, evidence.Candidate{Quote: warning, Chapter: 2}, evidence.Ambiguous)
+	// Hint correct: narrowed first, so a unique occurrence inside the
+	// hinted chapter is Exact even though the quote recurs later.
+	p = resolve(t, d, 4, evidence.Candidate{Quote: warning, Chapter: 1}, evidence.Exact)
+	if p.Chapter != 1 {
+		t.Fatal(p)
+	}
+	// Anchors are respected in the fallback: they select the
+	// chapter-3 occurrence under a wrong hint...
+	p = resolve(t, d, 4, evidence.Candidate{
+		Quote: warning, Chapter: 2, Before: "torn pocket.", After: "The girl reached",
+	}, evidence.Exact)
+	if p.Chapter != 3 {
+		t.Fatal(p)
+	}
+	// ...and anchors matching no occurrence keep the quote Rejected
+	// even though the bare quote occurs in the permitted range.
+	resolve(t, d, 4, evidence.Candidate{
+		Quote: warning, Chapter: 2, Before: "torn pocket.", After: "Nobody said this",
+	}, evidence.Rejected)
+	// Beyond-limit text stays rejected under a wrong in-limit hint:
+	// the fallback searches chapters[:through] only.
+	const reveal = "My name is Lúcia Vale. I was the one who helped you onto the Heron."
+	resolve(t, d, 2, evidence.Candidate{Quote: reveal, Chapter: 1}, evidence.Rejected)
+	resolve(t, d, 2, evidence.Candidate{Quote: reveal}, evidence.Rejected)
+	// A hint beyond the limit is still an immediate rejection.
+	resolve(t, d, 1, evidence.Candidate{Quote: warning, Chapter: 3}, evidence.Rejected)
 }
 
 func TestBoundaries(t *testing.T) {

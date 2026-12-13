@@ -187,7 +187,9 @@ Contract:
 - **Budget gate.** `-precompute` requires `-execute` **and**
   `-budget-nanos > 0`, checked before any write. The dry-run
   estimate prices `savant.Estimate`'s byte bound (whole-work
-  overview request, 8192-token output cap) at
+  overview request, output cap = `analysis.DefaultMaxOutputTokens`,
+  32768 since the T8.6 remediation; the estimator imports the
+  constant so it cannot drift from dispatch) at
   `max(input,cached)` per input token + output cap — the same
   upper bound `ReserveCharge` reserves. The priced upper bound
   is checked against the budget **before importing that
@@ -1311,3 +1313,221 @@ Rollback targets are (a) the pre-T8.5 maintenance page and
    `/srv/sagabreaker/deploy/sagabreaker-backup-initial-20261213073514.tgz`.
 4. **Full site rollback** (backend + DNS) remains the T8.4
    procedure above; T8.5 changed no DNS.
+
+## Live validation and precompute attempt (T8.6)
+
+Done 2026-12-13 (issue #64) on foleyflow against the T8.5 image
+(release `39c430e`): the first live Savant questions were asked
+through the production API and one live corpus precompute was
+attempted. **The precompute did not succeed** — see the verbatim
+failure and accounting below; no retry was made. Measurements are
+in `docs/evaluation.md` ("Live Savant runs (T8.6)"); this section
+records only host state. No secret values, passcode or origin
+address appear here.
+
+### What ran (all inside the container network / corpus profile)
+
+1. **Backups:** `sagabreaker-backup-pre-t86-20261213.tgz` before
+   any change and `sagabreaker-backup-t86-20261213.tgz` (111560
+   bytes, sha256
+   `1c96aec89383775ea22bde3b503af06a454ccc6a2d66aff5ab7acea03b7bae80`)
+   after verification, both via `deploy/backup.sh` in the
+   production `COMPOSE_FILE` form; the service restarted healthy
+   (provider `configured`) after each.
+2. **Dry runs + budget refusal (no provider call, no writes):**
+   in-image `sagabreaker-corpus` via the compose `corpus` profile
+   with the service stopped. Free rates: Bell `estimate_nanos=free`
+   (total 0). Priced 10/2/30: `input_upper_bound_tokens=8432
+   estimate_nanos=330080`. With `-budget-nanos 1` at those rates:
+   refused before opening the store (`upper bound 330080 >
+   budget 1; nothing written`), verified works=0/charges=0
+   afterwards. At production `free` rates the USD 1 operator cap
+   (and the public USD 1/day cap) never binds — estimate is
+   always 0; admission pacing is the only local brake.
+3. **Import (no provider call):** `-execute -edition
+   the-bell-book` created the public work
+   `1d0def1932c393e7720fde6ee2d46986` (owner
+   `corpus-publisher`, sha256 per the manifest) and the corpus
+   ledger entry in `/data/corpus-ledger.json`. Scarlet was
+   deliberately **not** imported or precomputed (provider quota
+   unknown; Bell alone was to satisfy the done-when, and it did
+   so only halfway — next item).
+4. **Live questions (2 provider calls, passcode `X-Passcode` +
+   `saga_reader` cookie, read server-side on the host only):** a
+   restricted `through=2` question ("Who is Wren really?")
+   completed with the insufficient-evidence answer and zero
+   reveal markers; a whole-work question completed with one
+   `exact` citation (chapter 4, original bytes [1692, 1766)).
+   Both settled at 0 nanos under `free` rates. Token counts and
+   latencies: `docs/evaluation.md`.
+5. **Live precompute (1 corpus run, 3 stage-internal provider
+   attempts, `-budget-nanos 1000000000`):** **failed**, 179 s
+   wall. Verbatim corpus/stage error: `savant: output failed
+   schema validation: character "c1" first appearance: atlas:
+   invalid overview candidate: quote is rejected inside the
+   limit`. The first two attempts truncated at the 8192 output
+   cap; the third candidate's `c1` first-appearance quote was a
+   true chapter-1 quote carrying the wrong chapter hint (4), so
+   hint-scoped evidence resolution rejected it (diagnosis in
+   `docs/evaluation.md`). The publisher analysis
+   (`436eb17cb31decd896a6c8d1b45d80ae`, owner
+   `corpus-publisher`) therefore has a `failed` overview stage,
+   0 evidence rows and no committed atlas; the ledger records
+   `precompute_error` verbatim. No session/caller can read that
+   analysis except its owner (a reader cookie answers 404).
+6. **Verification browses (0 provider calls):** fresh
+   whole-work and restricted readers provisioned analyses with
+   `start=false` and read atlas/recap/source — 200 partial
+   projections, recap 404 (none generated), restricted bodies
+   marker-free, citation source-open exact, and the charge
+   ledger unchanged (5 rows before and after).
+
+### Final host state
+
+- Charge ledger: **5 rows, Δ=5 from the empty baseline** (2
+  questions + 3 overview attempts), model `subq-savant-1.4` on
+  every row, actual 0 nanos each (`free` rates: input/cached/
+  output rates 0/0/0, estimates 0); cached-input tokens 0 on all
+  five calls. No pending (`uncertain`) charges.
+- Data volume: Bell public work imported and source/question
+  navigable; no committed live atlas exists for any edition.
+  Scarlet is absent (not imported). Reader analyses/sessions
+  created by the verification probes are ordinary caller rows.
+- Container `sagabreaker-sagabreaker-1` Up/healthy,
+  `provider=configured`; siblings untouched throughout. The
+  temporary client scripts used on the host were deleted after
+  each run; no key/passcode value was printed or stored outside
+  `/srv/sagabreaker/.env`.
+
+### Status and next step
+
+T8.6's done-when ("at least one approved public edition has a
+persisted, navigable atlas") is **not met** for the live model:
+the overview stage's validation rejected the candidate, and the
+task's call budget (≤4 target; 5 consumed including stage
+retries) forbids an immediate re-run. A further attempt needs an
+explicit owner decision — e.g. authorising more calls, or a code
+change (output cap / prompt) followed by redeploy — and should
+first re-check provider-side usage, since at `free` rates the
+local USD 1 caps never bind (see the caveat in step 2 above).
+Fixture precompute behaviour is unaffected and remains as
+documented under “Corpus import and precompute”.
+
+*(Round-1 status above; superseded by the remediation subsection
+below — the failure narrative is retained as history.)*
+
+## Remediation: live precompute succeeds (T8.6)
+
+Same day, 2026-12-13, after the round-1 failure above. Two code
+fixes, one redeploy, one corpus rerun (Δ=1 provider call). No
+secret values appear here.
+
+### Code fixes (this branch, uncommitted at time of writing)
+
+- **Evidence chapter-hint fallback** (`internal/evidence`):
+  `Resolve` searches the hinted chapter first (unchanged
+  narrowing: a unique in-hint occurrence is Exact even if the
+  quote recurs elsewhere). Only a complete miss in the hinted
+  chapter falls back to all permitted chapters: unique
+  anchor-matching occurrence → Exact carrying the *resolved*
+  chapter; several → Ambiguous; none → Rejected. Search never
+  goes beyond the reader limit, so no spoiler surface widens.
+  Callers checked: atlas cast/beats/scenes/continuity store the
+  resolved passage chapter (beats additionally range-check it),
+  recap and question claim verification use the resolved passage
+  — none relied on hint-strict rejection. Tests:
+  `TestChapterHintFallback` (wrong-hint-unique → Exact at
+  resolved chapter, wrong-hint-duplicate → Ambiguous,
+  hint-correct unchanged, anchors respected in fallback,
+  beyond-limit rejected) plus the updated `TestFixtures`
+  expectation.
+- **Output caps raised:** analysis default
+  `defaultMaxOutputTokens` 8192 → **32768** (exported as
+  `analysis.DefaultMaxOutputTokens`; the corpus estimator now
+  imports it, so the dry-run estimate and the dispatch/reserve
+  bound cannot drift — the priced Bell bound moved 330080 →
+  1067370 nanos at 10/2/30, including +1 input-bound token from
+  the wider cap field encoding). Recap stage cap 4096 → **16384**.
+  Rationale: live reasoning consumed ~7.4k tokens at the old cap
+  on a 1.3k-token input and truncated two of three attempts;
+  `prepare()` still bounds input+output ≤ the 4M context window.
+- **Tests:** `gofmt` clean, `go vet ./...` clean, focused
+  `go test -race -count=1` for evidence/atlas/analysis/reader/
+  store/corpus and full `go test -count=1 ./...` all pass. One
+  corpus test budget updated (mixed Bell-completes/Scarlet-refused
+  run: budget 1000000 → 2000000, between the new ~1.07M/~3.58M
+  fixture bounds).
+
+### Redeploy
+
+- Image built locally from this worktree (the `Dockerfile` copies
+  only named paths — `docs/` is never copied, so the untracked
+  `docs/project.md` cannot enter the image; verified absent in
+  the built image): tags `sagabreaker:t86-fix` and
+  `sagabreaker:local` on digest
+  **`sha256:0a48aa5ebf4e65af463ec4e286538ebca4b80d821c8455b6b959d3eb42a1a5e0`**,
+  transferred with `docker save | gzip | ssh docker load` and
+  digest-verified identical on foleyflow. Local smoke before
+  transfer: fixture `/healthz` ok, UI 200, corpus dry-run showed
+  `output_limit_tokens=32768`.
+- On foleyflow: pre-redeploy backup
+  `sagabreaker-backup-pre-t86fix-20261213.tgz` (sha256
+  `c1b48f157272cd654e4d6082df2547b1518c4eb3874ced55ae86f776b388edcc`),
+  `docker tag sagabreaker:t86-fix sagabreaker:local`, then
+  `docker compose -f deploy/docker-compose.yml
+  -f deploy/docker-compose.prod.yml up -d --force-recreate
+  sagabreaker`. The previous release image
+  `sagabreaker:39c430e` (digest `sha256:38affb8a…`, T8.5 section)
+  remains on the host for rollback (retag it to `:local` and
+  force-recreate, exactly as in the T8.5 rollback steps).
+  Post-redeploy: container healthy, `/healthz`
+  `{"provider":"configured","status":"ok"}`, real UI served,
+  all sibling containers untouched.
+
+### Rerun and verification
+
+- Stopped-first corpus flow (service stopped): dry-run recorded
+  `status=imported ... input_upper_bound_tokens=8433
+  output_limit_tokens=32768 estimate_nanos=free` (priced at
+  10/2/30: `estimate_nanos=1067370`). Then exactly one execute:
+  `-edition the-bell-book -execute -precompute -budget-nanos
+  1000000000` resumed the ledger's failed edition (same work and
+  publisher analysis ids), ran **one** provider attempt in 71 s
+  and committed: `precomputed … revision=1 characters=3
+  cache_hit=false provider_mode=live`, ledger `precomputed:
+  true`. Charge ledger Δ this round: **+1 row** (5 → 6):
+  input 1290, cached **1152** (provider prefix-cache hit on the
+  identical input), output 9301, reasoning 7017, actual 0
+  nanos. Stage `committed`; evidence rows for the publisher
+  analysis at through=4: exact=16, ambiguous=0, rejected=0.
+- Service restarted; verification with fresh in-memory cookie
+  jars (passcode read server-side only): whole-work reader
+  provision `start=true` replayed the public stage with **no
+  provider call** (ledger 6 before and after, Δ=0), atlas served
+  Mina/Wren/Teo (first chapters 1/1/2), 13 beats, 5 threads —
+  repeat GET byte-identical. A citation from the atlas body
+  opened via the source endpoint with an identical highlight
+  (chapter 1, bytes [26, 103)). Publisher analysis via a reader
+  cookie still 404. Fresh restricted (`through=2`) atlas/recap
+  bodies contain zero reveal markers (partial projection; no
+  restricted overview generated — that would have spent another
+  call). Post-success backup:
+  `sagabreaker-backup-t86fix-done-20261213.tgz` (162141 bytes,
+  sha256
+  `b4f8822d59fd1c2536abf6f89eb28358a7466c8de00b2e4efea8037864b662b5`).
+
+### Final state
+
+- **Done-when met for Bell:** work
+  `1d0def1932c393e7720fde6ee2d46986` has a persisted, navigable
+  live overview atlas (revision 1), served from storage with
+  Δcharges=0 on repeat browse. The atlas projection overall
+  remains `partial` (no scenes/detail/recap stages run for this
+  edition). Scarlet remains unimported (quota unknown).
+- Charge ledger: 6 rows total (Δ=6 from empty), all settled at
+  0 nanos under `free` rates, none pending. Images on foleyflow:
+  `sagabreaker:t86-fix` = `:local` (running), `sagabreaker:39c430e`
+  retained for rollback. Container healthy, siblings untouched.
+- The `free`-rates caveat from round 1 stands: local USD 1 caps
+  never bind at zero estimates; check provider-side usage before
+  any sustained live exposure or non-free rates.

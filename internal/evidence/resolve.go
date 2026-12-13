@@ -18,7 +18,10 @@ const (
 )
 
 // Candidate carries untrusted model output. Chapter is a one-based hint
-// (zero means unspecified). Anchors are adjacent text in the same chapter.
+// (zero means unspecified): resolution searches the hinted chapter
+// first, and only when no anchor-matching occurrence exists there
+// does it fall back to the whole permitted range (see Resolve).
+// Anchors are adjacent text in the same chapter as the occurrence.
 type Candidate struct {
 	Quote   string `json:"quote"`
 	Chapter int    `json:"chapter,omitempty"`
@@ -53,6 +56,17 @@ type Counts struct {
 // Resolve requires an explicit inclusive chapter limit from the reader's
 // trusted scope. For a whole work pass len(d.Chapters). Hidden chapters cannot
 // turn a visible match into an ambiguity, even when a hint names one.
+//
+// Chapter-hint semantics: a nonzero hint narrows the first search to
+// that chapter, so a quote occurring once there is Exact even if it
+// also occurs elsewhere in the permitted range. Only when the hinted
+// chapter yields no occurrence at all does resolution fall back to
+// searching every permitted chapter: exactly one anchor-matching
+// occurrence in the permitted range is Exact (the Passage carries
+// the resolved chapter, not the hint), several are Ambiguous, and
+// none is Rejected. The fallback never searches beyond through, so
+// it cannot leak a hidden passage or manufacture a spoiler-safe
+// match from outside the reader's scope.
 func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 	if d == nil || through < 1 || through > len(d.Chapters) {
 		return Result{}, ingest.ErrRange
@@ -77,49 +91,76 @@ func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 		return reject, nil
 	}
 
-	var found *Passage
-	for _, ch := range d.Chapters[:through] {
-		if c.Chapter != 0 && ch.Ordinal != c.Chapter {
-			continue
+	// search scans the permitted chapters (onlyChapter != 0 restricts
+	// to that one chapter) for anchor-matching occurrences. It reports
+	// the first passage and whether a second occurrence was seen
+	// (ambiguous), stopping as soon as ambiguity is proven.
+	search := func(onlyChapter int) (*Passage, bool, error) {
+		var found *Passage
+		for _, ch := range d.Chapters[:through] {
+			if onlyChapter != 0 && ch.Ordinal != onlyChapter {
+				continue
+			}
+			text, err := d.Normalize(ch.Range)
+			if err != nil {
+				return nil, false, err
+			}
+			for offset := 0; offset < len(text.Value); {
+				i := strings.Index(text.Value[offset:], quote.Value)
+				if i < 0 {
+					break
+				}
+				start := offset + i
+				// Advance only one byte so overlapping occurrences still count.
+				offset = start + 1
+				span := ingest.Range{Start: start, End: start + len(quote.Value)}
+				original, err := text.Original(span)
+				if err != nil || !anchorsMatch(text, span, before.Value, after.Value) {
+					continue
+				}
+				if found != nil {
+					return nil, true, nil
+				}
+				raw, err := d.Excerpt(ch.Range)
+				if err != nil {
+					return nil, false, err
+				}
+				left, right := original.Start-ch.Start, original.End-ch.Start
+				found = &Passage{
+					Chapter: ch.Ordinal, Original: original, Normalized: span,
+					// Keep a retained citation from pinning the entire original book.
+					Before:    strings.Clone(tail(raw[:left])),
+					Highlight: strings.Clone(raw[left:right]),
+					After:     strings.Clone(head(raw[right:])),
+				}
+			}
 		}
-		text, err := d.Normalize(ch.Range)
+		return found, false, nil
+	}
+
+	// A nonzero hint narrows first: a unique occurrence inside the
+	// hinted chapter is Exact even if the quote recurs elsewhere,
+	// and duplicates inside the hinted chapter stay Ambiguous. Only
+	// a complete miss in the hinted chapter falls back to the whole
+	// permitted range, where uniqueness over chapters[:through] is
+	// then required.
+	passes := []int{0}
+	if c.Chapter != 0 {
+		passes = []int{c.Chapter, 0}
+	}
+	for _, only := range passes {
+		found, ambiguous, err := search(only)
 		if err != nil {
 			return Result{}, err
 		}
-		for offset := 0; offset < len(text.Value); {
-			i := strings.Index(text.Value[offset:], quote.Value)
-			if i < 0 {
-				break
-			}
-			start := offset + i
-			// Advance only one byte so overlapping occurrences still count.
-			offset = start + 1
-			span := ingest.Range{Start: start, End: start + len(quote.Value)}
-			original, err := text.Original(span)
-			if err != nil || !anchorsMatch(text, span, before.Value, after.Value) {
-				continue
-			}
-			if found != nil {
-				return Result{Status: Ambiguous}, nil
-			}
-			raw, err := d.Excerpt(ch.Range)
-			if err != nil {
-				return Result{}, err
-			}
-			left, right := original.Start-ch.Start, original.End-ch.Start
-			found = &Passage{
-				Chapter: ch.Ordinal, Original: original, Normalized: span,
-				// Keep a retained citation from pinning the entire original book.
-				Before:    strings.Clone(tail(raw[:left])),
-				Highlight: strings.Clone(raw[left:right]),
-				After:     strings.Clone(head(raw[right:])),
-			}
+		if ambiguous {
+			return Result{Status: Ambiguous}, nil
+		}
+		if found != nil {
+			return Result{Status: Exact, Passage: found}, nil
 		}
 	}
-	if found == nil {
-		return reject, nil
-	}
-	return Result{Status: Exact, Passage: found}, nil
+	return reject, nil
 }
 
 // Whitespace separating a quote from an anchor is optional. Each anchor

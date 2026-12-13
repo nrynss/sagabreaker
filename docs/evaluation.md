@@ -10,10 +10,12 @@ separate:
   `go run ./scripts/benchmark` for this document; every figure is
   computed in that invocation from the charges table, stage
   receipts, recorded evidence rows and provider call counts.
-- **Live measured runs** — none were performed for this issue.
-  Live provider quality, live latency and live cost are
-  **unverified** here (see "Live runs" below). No paid call was
-  spent, and no credential appears in any log or in this document.
+- **Live measured runs** — none were performed for *this* (fixture)
+  issue; no paid call was spent for the fixture numbers above. A
+  separate live run was performed later for T8.6 and is recorded in
+  "Live Savant runs (T8.6)" below, kept strictly apart from the
+  fixture figures. No credential appears in any log or in this
+  document.
 
 ## Methodology
 
@@ -342,22 +344,171 @@ out of scope, which the same scenario also verifies. No model was
 involved in finding or verifying this link; it is an
 evidence-resolution result over the checked-in text.
 
-## Live runs: none performed (unverified)
+## Live Savant runs (T8.6)
 
-No live provider call was made for this issue. Accordingly:
+Executed 2026-12-13 against the production deployment on foleyflow.
+First run: deployed image built from release `39c430e` (the T8.5
+image; no code changed for T8.6 — `main` has since merged the T8.5
+deploy record only). Second run (remediation, same day): after two
+fixes described below, a new image
+(`sha256:0a48aa5ebf4e65af463ec4e286538ebca4b80d821c8455b6b959d3eb42a1a5e0`,
+tags `sagabreaker:t86-fix`/`sagabreaker:local`) was deployed and
+the corpus precompute rerun exactly once. Every call below used
+model `subq-savant-1.4` at the production `free` rate card
+(input/cached/output rates all 0), so every settled charge is
+**0 nanos actual**; token counts, not cost, are the measurement.
+Questions were asked through the production HTTP API
+(passcode-gated creation, `X-Passcode` read server-side on the host
+only, cookie jar in memory only); no secret value appears here.
+Charge accounting is from the store's `inference_charges` ledger:
+first run baseline 0 rows → 5 rows (two questions plus three
+stage-internal overview attempts; the ≤4-call target was exceeded
+by the stage's own retries, and no further attempt was made in
+that run). Remediation run: 5 → 6 rows (Δ=1, inside its ≤3-call
+budget) and the overview **committed**.
 
-- Live evidence quality (exact/ambiguous/rejected rates for real
-  model output), live token usage and cost, live latency, and
-  provider-side prefix-cache behaviour on these texts are
-  **unverified**.
-- Extraction quality on the large Scarlet text (243,514 bytes,
-  14 chapters, 2 volumes) is unverified; only evidence resolution
-  was exercised against it.
-- Running a live check is opt-in and can incur charges; use the
-  procedure in [provider.md](provider.md) with an authorized
-  administrator key and budget, and record live figures in a
-  separate, clearly-labelled section rather than editing the
-  fixture numbers above.
+The two fixes between the runs: (A) `evidence.Resolve` now falls
+back from a miss in the hinted chapter to the whole permitted
+range (hint narrows first; fallback requires a unique
+anchor-matching occurrence within `chapters[:through]` and returns
+the resolved chapter — never searches beyond the reader limit);
+(B) output caps raised — analysis default 8192 → 32768 tokens
+(the corpus estimator imports `analysis.DefaultMaxOutputTokens`,
+so estimate and dispatch cannot drift) and recap 4096 → 16384.
+Live reasoning had consumed ~7.4k of the 8k cap on a 1.3k-token
+input, truncating two attempts; `prepare()` still bounds
+input+output against the 4M-token context window.
+
+| # | Surface | Latency (measured) | Input | Cached | Output | Reasoning | Actual | Outcome |
+|---|---|---|---|---|---|---|---|---|
+| 1 | Question, restricted `through=2`: "Who is Wren really?" | 2.0 s* | 573 | 0 | 22 | 15 | 0 nanos | complete; insufficient-evidence answer ("I couldn’t find enough evidence in the visible text to answer that."); 0 citations |
+| 2 | Question, whole work: "Who is Wren really? …" | 18.0 s* | 829 | 0 | 794 | 737 | 0 nanos | complete; 1 citation, status `exact`, chapter 4, original bytes [1692, 1766), quote "My name is Lúcia Vale. I was the one who helped you onto the Heron." |
+| 3 | Overview attempt 1 (corpus precompute, whole work) | (179 s for the 3-attempt run) | 1290 | 0 | 8192 | 7395 | 0 nanos | settled; output hit the 8192 cap, candidate truncated |
+| 4 | Overview attempt 2 | (same run) | 1290 | 0 | 8192 | 8192 | 0 nanos | settled; output hit the 8192 cap, candidate truncated |
+| 5 | Overview attempt 3 | (same run) | 1290 | 0 | 6174 | 4052 | 0 nanos | settled; complete candidate, rejected by validation (below) |
+| 6 | Overview rerun, attempt 1 (remediation image, cap 32768) | 71 s (whole corpus run, one attempt) | 1290 | 1152 | 9301 | 7017 | 0 nanos | **committed**, revision 1, 3 characters; provider prefix-cache hit (1152 cached) on the identical input |
+
+\* Question latency is POST→complete-snapshot wall time at 2 s poll
+granularity. Totals over the first run's 5 calls: input 5272,
+cached 0, output 23374, reasoning 20391 tokens. Including the
+remediation rerun (6 calls): input 6562, cached 1152, output
+32675, reasoning 27408; actual cost 0 nanos throughout (free
+rates). Priced at the illustrative fixture rates (10/2/30) the
+Bell overview upper bound was 330080 nanos in the first run
+(8432 input-bound tokens, 8192 output cap) and is 1067370 nanos
+after the cap raise (8433 input-bound tokens — the wider cap
+field itself encodes one more byte — 32768 output cap): dry-run
+bounds, not live charges.
+
+Evidence (live, by source):
+
+- **Questions:** exact=1, ambiguous=0, rejected=0 across the two
+  answers (one citation total; the restricted answer cited
+  nothing). The whole-work citation was then opened through the
+  source endpoint (`chapter=4&start=1692&end=1766`) and returned a
+  `highlight` identical to the citation quote.
+- **Overview, first run:** no projection published; the publisher
+  analysis had 0 evidence rows and its stage was `failed` (not
+  `uncertain`; all charges settled at 0, none pending). Verbatim
+  stage error: `savant: output failed schema validation:
+  character "c1" first appearance: atlas: invalid overview
+  candidate: quote is rejected inside the limit`. Offline recheck
+  of the stored attempt-3 candidate against the Bell text: all 7
+  character quotes and 12/12 beat quotes occur verbatim in the
+  whole text, but character `c1` (Mina) carried chapter hint 4 for
+  a chapter-1 first-appearance quote (its before/after anchors
+  were the correct chapter-1 anchors). Production resolution was
+  chapter-hint-scoped, so the quote was rejected inside the
+  hinted chapter — a model hint error caught by validation
+  working as designed, on a candidate whose first two attempts
+  had also been truncated at the output cap.
+- **Overview, remediation rerun:** stage `committed`, revision 1.
+  Evidence rows recorded for the publisher analysis at
+  `through=4`: **exact=16, ambiguous=0, rejected=0** (16 stored
+  evidence rows; cast/beats/threads published after validation
+  carry 22 exact-quote passages in total — 3 character
+  first-appearances, 1 alias, 13 beat quotes and 5 thread
+  quotes — evidence rows are deduplicated by passage, and all
+  16 rows are stored at `through_chapter=4`). Published cast: Mina (first chapter 1),
+  Wren (1), Teo (2). The rerun candidate completed within the
+  raised 32768 cap in a single attempt (output 9301, reasoning
+  7017 — well over the old 8192 cap, confirming the truncation
+  diagnosis).
+
+Spoiler checks (live):
+
+- Restricted question answer and citations: zero reveal markers
+  (`Lúcia`, `Vale`, `seven passengers`, `exactly seven`).
+- Fresh restricted (`through=2`) session: atlas GET returned a
+  200 partial projection and recap GET returned 404 (no recap
+  generated at that scope; generation was not exercised, to spend
+  no further calls) — both bodies contain zero markers.
+- Positive control: the whole-work question at the same prompt
+  shape did reveal Lúcia Vale with the exact chapter-4 citation
+  above. After the remediation rerun the contrast also holds at
+  the atlas surface: the committed whole-work atlas contains the
+  Lúcia Vale reveal beat and the seven-passengers beats, while
+  the fresh restricted (`through=2`) atlas body again contains
+  zero markers (it is a partial projection — no restricted
+  overview was generated, to spend no further calls).
+
+Cache and repeat-browse behaviour:
+
+- Provider prefix cache: `cached=0` on the first run's five calls
+  (identical overview input, no hits), then **1152 cached input
+  tokens** on the remediation rerun's identical input — a
+  provider prefix-cache hit observed live.
+- Repeat browses cost nothing. First run (ledger 5): fresh
+  readers provisioned (`start=false`), read partial atlases
+  twice, restricted atlas/recap, and opened the question
+  citation — Δ=0. Remediation run (ledger 6): a fresh whole-work
+  reader provisioned with `start=true`, which replayed the
+  committed **public** overview stage from cache (no provider
+  call) and then served the full cast (3 characters, 13 beats,
+  5 threads; 22 evidence passages in the body); a repeat GET
+  returned an identical body; one citation was opened through
+  the source endpoint and matched exactly (chapter 1, original
+  bytes [26, 103)); restricted atlas/recap reads stayed
+  marker-free — ledger 6 before and after (Δ=0). The
+  publisher-owned analysis id read through a reader cookie
+  correctly answered 404 (owner isolation). The served atlas is
+  still `partial` overall (scenes/detail stages were never run),
+  but the whole-work overview itself is committed and navigable.
+
+Budget-limit exercise (no spend):
+
+- Priced dry run at 10/2/30 nanos/token: Bell estimate
+  `input_upper_bound_tokens=8432 estimate_nanos=330080`.
+- With `-budget-nanos 1` at those rates the corpus run refused
+  *before opening the store* — `the-bell-book: upper bound 330080
+  > budget 1; nothing written` — leaving works=0/charges=0 at
+  that point and making no provider call.
+- Caveat (unchanged): at production `free` rates every estimate
+  is 0, so neither the operator `-budget-nanos 1000000000` cap
+  used for the live run nor the public USD 1/day cap can bind;
+  admission pacing is the only local brake. Watch provider-side
+  usage before any sustained live exposure.
+
+Limitations and status:
+
+- **Done-when met after remediation:** the Bell Book (work
+  `1d0def1932c393e7720fde6ee2d46986`) now has a persisted,
+  navigable live atlas overview (cast/beats/threads, revision
+  1, served to a fresh reader with Δcharges=0 on repeat browse).
+  The first run's failure is retained above as history, not
+  edited away. Remaining gaps: the atlas projection is partial
+  (no scenes/detail/recap stages generated for this edition),
+  and no restricted-limit overview was generated live.
+- One edition (Bell, 1873 bytes), one run, free tier, single
+  latency sample per surface. Provider cache behaviour, live
+  recall (missed/invented facts that pass grounding), and
+  extraction quality on Scarlet (243,514 bytes, 14 chapters,
+  2 volumes; not precomputed — quota unknown) remain unverified.
+- Running further live checks is opt-in and can incur charges
+  once rates are non-free; use the procedure in
+  [provider.md](provider.md) with an authorized key and budget,
+  and record figures here rather than editing the fixture
+  numbers above.
 
 ## Limitations
 
