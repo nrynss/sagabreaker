@@ -45,6 +45,27 @@ it('generates with analysis and scope revision only, under an idempotency key', 
   expect(JSON.parse(init?.body as string)).toEqual({ analysis_id: 'ana1', scope_revision: 3 })
 })
 
+it('sends the reader passcode header on generate only when one is set', async () => {
+  const withPass = vi.fn(async () =>
+    Response.json(fixtureRecap('entire_work'), { status: 200 }),
+  ) as unknown as FetchLike
+  await generateRecap(work, 'ana1', 3, 'key-1', undefined, withPass, 's3cret')
+  const withHeaders = new Headers(
+    (withPass as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1]?.headers,
+  )
+  expect(withHeaders.get('X-Passcode')).toBe('s3cret')
+  expect(withHeaders.get('Idempotency-Key')).toBe('key-1')
+
+  const withoutPass = vi.fn(async () =>
+    Response.json(fixtureRecap('entire_work'), { status: 200 }),
+  ) as unknown as FetchLike
+  await generateRecap(work, 'ana1', 3, 'key-1', undefined, withoutPass)
+  const withoutHeaders = new Headers(
+    (withoutPass as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1]?.headers,
+  )
+  expect(withoutHeaders.get('X-Passcode')).toBeNull()
+})
+
 it('generation validates key and scope revision before any fetch', async () => {
   const fetchFn = vi.fn(async () => Response.json({})) as unknown as FetchLike
   await expect(generateRecap(work, 'ana1', 1, '', undefined, fetchFn)).rejects.toMatchObject({

@@ -166,9 +166,19 @@ export class AtlasApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Server error code (`error.code`), e.g. `passcode_required`. */
+    readonly code?: string,
   ) {
     super(message)
   }
+}
+
+export function apiErrorCode(data: unknown): string | undefined {
+  if (data && typeof data === 'object' && 'error' in data) {
+    const err = (data as { error?: { code?: unknown } }).error
+    if (err && typeof err.code === 'string') return err.code
+  }
+  return undefined
 }
 
 export function atlasBase(work: Pick<Work, 'id' | 'session'>): string {
@@ -192,7 +202,7 @@ async function getJson<T>(
       data && typeof data === 'object' && 'error' in data
         ? ((data as { error?: { message?: string } }).error?.message ?? undefined)
         : undefined
-    throw new AtlasApiError(message ?? 'Atlas unavailable.', response.status)
+    throw new AtlasApiError(message ?? 'Atlas unavailable.', response.status, apiErrorCode(data))
   }
   if (data === null || data === undefined) throw new AtlasApiError('Atlas unavailable.', response.status)
   return data as T
@@ -375,7 +385,7 @@ export interface ProvisionedAnalysis {
  */
 export async function provisionAnalysis(
   work: Pick<Work, 'id' | 'session'>,
-  options: { start?: boolean; signal?: AbortSignal; fetchFn?: FetchLike } = {},
+  options: { start?: boolean; signal?: AbortSignal; fetchFn?: FetchLike; passcode?: string } = {},
 ): Promise<ProvisionedAnalysis> {
   const doFetch: FetchLike = options.fetchFn ?? ((input, init) => fetch(input, init))
   const url =
@@ -388,7 +398,14 @@ export async function provisionAnalysis(
     method: 'POST',
     cache: 'no-store',
     signal: options.signal,
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      // The provision route is gate-protected like question creation:
+      // on a passcode-configured deployment an empty passcode answers
+      // 403 passcode_required and the caller prompts + retries.
+      ...(options.passcode ? { 'X-Passcode': options.passcode } : {}),
+    },
     body: JSON.stringify({ start: options.start ?? false }),
   })
   const data: unknown = await response.json().catch(() => null)
@@ -405,7 +422,11 @@ export async function provisionAnalysis(
     data && typeof data === 'object' && 'error' in data
       ? ((data as { error?: { message?: string } }).error?.message ?? undefined)
       : undefined
-  throw new AtlasApiError(message ?? 'Analysis provisioning unavailable.', response.status)
+  throw new AtlasApiError(
+    message ?? 'Analysis provisioning unavailable.',
+    response.status,
+    apiErrorCode(data),
+  )
 }
 
 /** A source backed by the real atlas API, for a scoped analysis. */

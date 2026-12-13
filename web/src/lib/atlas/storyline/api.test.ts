@@ -295,6 +295,39 @@ it('maps provisioning failures without an analysis_id to AtlasApiError', async (
   await expect(provisionAnalysis(work, { fetchFn })).rejects.toBeInstanceOf(AtlasApiError)
 })
 
+it('sends the reader passcode header on provision only when one is set', async () => {
+  const withPass = vi.fn(async () =>
+    Response.json({ analysis_id: 'ana-prov', created: true, extraction: 'committed' }),
+  ) as unknown as FetchLike
+  await provisionAnalysis(work, { start: true, fetchFn: withPass, passcode: 's3cret' })
+  const withHeaders = new Headers(
+    (withPass as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1]?.headers,
+  )
+  expect(withHeaders.get('X-Passcode')).toBe('s3cret')
+
+  const withoutPass = vi.fn(async () =>
+    Response.json({ analysis_id: 'ana-prov', created: true, extraction: 'committed' }),
+  ) as unknown as FetchLike
+  await provisionAnalysis(work, { start: true, fetchFn: withoutPass })
+  const withoutHeaders = new Headers(
+    (withoutPass as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1]?.headers,
+  )
+  expect(withoutHeaders.get('X-Passcode')).toBeNull()
+})
+
+it('carries the passcode_required code on a gated provision refusal', async () => {
+  const fetchFn = vi.fn(async () =>
+    Response.json(
+      { error: { code: 'passcode_required', message: 'a shared passcode is required' } },
+      { status: 403 },
+    ),
+  ) as unknown as FetchLike
+  await expect(provisionAnalysis(work, { fetchFn })).rejects.toMatchObject({
+    status: 403,
+    code: 'passcode_required',
+  })
+})
+
 it('carries overview threads into normalised storyline data', () => {
   const data = normalizeOverview({
     ...overview,

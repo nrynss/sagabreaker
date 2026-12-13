@@ -84,7 +84,11 @@ func askRequest(v *View, in store.QuestionInput) (savant.Request, error) {
 	if err != nil {
 		return savant.Request{}, err
 	}
-	return savant.Request{Instructions: prompts.Ask, Edition: v.scope.EditionHash, Source: p.Source, Task: string(task), CacheKey: v.scope.CacheKey(), MaxOutputTokens: 4096}, nil
+	// 16384 (the recap stage cap): live reasoning on a whole-prefix
+	// read can consume the entire 4096 budget before any JSON is
+	// emitted, truncating the reply (max_output_tokens). The claim
+	// JSON itself stays small; the headroom is for reasoning.
+	return savant.Request{Instructions: prompts.Ask, Edition: v.scope.EditionHash, Source: p.Source, Task: string(task), CacheKey: v.scope.CacheKey(), MaxOutputTokens: 16384}, nil
 }
 
 // Run claims exactly one queued question. Use a service-owned context so a

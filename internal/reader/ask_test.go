@@ -169,6 +169,37 @@ func TestAskWhileAtlasBlocked(t *testing.T) {
 	}
 }
 
+// The ask request carries reasoning headroom (16384, the recap stage
+// cap): at 4096 a live whole-prefix read could spend the entire
+// budget reasoning and truncate before emitting claim JSON (T8.7 F3).
+func TestAskRequestOutputCap(t *testing.T) {
+	ctx := t.Context()
+	db := library(t, t.TempDir())
+	var gotCap int
+	r, _, q := setupAsk(t, db, func(req *http.Request) (*http.Response, error) {
+		data, err := io.ReadAll(req.Body)
+		check(t, err)
+		var envelope struct {
+			MaxOutputTokens int `json:"max_output_tokens"`
+		}
+		check(t, json.Unmarshal(data, &envelope))
+		gotCap = envelope.MaxOutputTokens
+		return response(goodAnswer)
+	})
+	in := bell(t, db, r)
+	record, _, err := q.Create(ctx, owner, "capkey", in)
+	check(t, err)
+	check(t, q.Run(ctx, owner, record.ID, nil))
+	if gotCap != 16384 {
+		t.Fatalf("ask max_output_tokens = %d, want 16384", gotCap)
+	}
+	snap, err := q.Get(ctx, owner, record.ID)
+	check(t, err)
+	if snap.State != "complete" {
+		t.Fatalf("state = %q", snap.State)
+	}
+}
+
 func TestQuestionConflictAndRecovery(t *testing.T) {
 	root := t.TempDir()
 	var in store.QuestionInput

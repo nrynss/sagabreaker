@@ -1,6 +1,7 @@
 import type { Work } from '../../ingest/client'
 import {
   AtlasApiError,
+  apiErrorCode,
   atlasBase,
   type AtlasAlias,
   type FetchLike,
@@ -102,7 +103,7 @@ async function getJson<T>(url: string, signal: AbortSignal | undefined, fetchFn:
       data && typeof data === 'object' && 'error' in data
         ? ((data as { error?: { message?: string } }).error?.message ?? undefined)
         : undefined
-    throw new AtlasApiError(message ?? 'Atlas unavailable.', response.status)
+    throw new AtlasApiError(message ?? 'Atlas unavailable.', response.status, apiErrorCode(data))
   }
   if (data === null || data === undefined) throw new AtlasApiError('Atlas unavailable.', response.status)
   return data as T
@@ -162,6 +163,7 @@ export async function requestChapterDetail(
   idempotencyKey: string,
   signal?: AbortSignal,
   fetchFn?: FetchLike,
+  passcode = '',
 ): Promise<DetailJobSnapshot> {
   const key = typeof idempotencyKey === 'string' ? idempotencyKey.trim() : ''
   if (!key || key.length > 256)
@@ -184,6 +186,9 @@ export async function requestChapterDetail(
       Accept: 'application/json',
       'Content-Type': 'application/json',
       'Idempotency-Key': key,
+      // Gate-protected POST (see provisionAnalysis): send the reader
+      // passcode when the app has one, or the server answers 403.
+      ...(passcode ? { 'X-Passcode': passcode } : {}),
     },
     body: JSON.stringify(body),
   })
@@ -193,7 +198,7 @@ export async function requestChapterDetail(
       data && typeof data === 'object' && 'error' in data
         ? ((data as { error?: { message?: string } }).error?.message ?? undefined)
         : undefined
-    throw new AtlasApiError(message ?? 'Detail request unavailable.', response.status)
+    throw new AtlasApiError(message ?? 'Detail request unavailable.', response.status, apiErrorCode(data))
   }
   return (data ?? {}) as DetailJobSnapshot
 }
