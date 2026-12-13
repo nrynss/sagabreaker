@@ -2,9 +2,101 @@
 
 **A reader’s atlas for long stories.** Open a novel or series, ask a question immediately, then follow a character or unresolved thread from the whole work down to the passage that matters.
 
-**Project status** · Design and implementation backlog. The application is under development.
+Built for the SubQ Savant competition context described in the [implementation plan](docs/implementation.md). This README is the public entry point; the [competition package](docs/submission.md) (draft X post, entry-form fields and owner checklist) and the [reader demonstration script](docs/demo.md) are prepared separately. Posting and submission remain owner actions — nothing in this repository has been posted or submitted by the documentation.
 
 [Task Board](https://github.com/users/nrynss/projects/3/views/1) · [Issues Table](https://github.com/users/nrynss/projects/3/views/2) · [Implementation plan](docs/implementation.md) · [Task index](docs/tasks.md)
+
+## Try the fixture demo (no key, no network)
+
+The fastest honest demo is the deterministic fixture mode: no API key is required, no network transport to the provider is constructed, and every source is a checked-in fixture. Full clean-build instructions are in [Operations](docs/operations.md); the short version is:
+
+Prerequisites: Go `1.27.1` or newer (the version in [go.mod](go.mod); 1.27.x was used for the verification in [submission](docs/submission.md)), and Node 24 or newer for a local web build ([web/README.md](web/README.md); Docker and CI pin Node 22 — see [Dockerfile](Dockerfile) and [ci.yml](.github/workflows/ci.yml)). Docker is an alternative that avoids host Node/Go setup beyond Docker itself.
+
+```sh
+# 1. Build the web UI, copy it where the Go embed expects it, build one binary.
+#    Without the cp step go build/test still work, but / serves the committed
+#    placeholder page instead of the reader (see docs/operations.md).
+(cd web && npm ci && npm run build)
+cp -r web/dist/. internal/app/dist/
+CGO_ENABLED=0 go build -o sagabreaker ./cmd/sagabreaker
+
+# 2. Run offline in fixture mode (listens on 127.0.0.1:8080, data in ./data).
+SAGABREAKER_FIXTURE=true ./sagabreaker
+# then open http://127.0.0.1:8080
+```
+
+In the reader, choose **Open book**, upload or paste [The Bell Book](testdata/stories/the-bell-book.txt), set **Read through chapter** to `2`, and press **Start reading**. Then, in **Ask the book**:
+
+- Ask `Where is Teo?` — the fixture answers from the visible prefix and the verified quote opens the original passage in chapter 2.
+- Ask `Who is Wren really?` at the same limit — the answer is the insufficient-evidence text, because chapter 4 is outside the permitted prefix.
+- Reopen the same book with **Read through chapter** left blank (whole book) and ask again — only then does the answer reveal the chapter-4 identity. That reopening is the deliberate reveal in the [demo script](docs/demo.md); do not present the bundled web-only fixture as spoiler-safe, because its question panel searches the whole work with no spoiler limit ([web/README.md](web/README.md)).
+
+For a deployed shape instead of a bare binary, the Docker/Compose path, corpus precompute flow, backup/restore and health routes are documented in [Operations](docs/operations.md):
+
+```sh
+docker build -t sagabreaker:local .
+# or, with the reference Compose service:
+cp deploy/.env.example deploy/.env   # edit privately; never commit .env
+docker compose -f deploy/docker-compose.yml up -d --build
+curl http://127.0.0.1:8080/healthz   # {"status":"ok","provider":"fixture|disabled|configured"}
+```
+
+Corpus import/precompute is an operator command; its dry run writes nothing and calls nobody:
+
+```sh
+go run ./scripts/corpus   # validates corpus/manifest.json + SHA-256, prints estimates
+```
+
+Development mode is `go run ./cmd/sagabreaker` in the repository root plus `npm run dev` in `web/` (Vite proxies `/works` and `/questions`; see [web/README.md](web/README.md) and [question stream checks](tests/stream/README.md)).
+
+## How it works: two paths from ingestion
+
+**Local ingest first.** Plain text is decoded, hashed, split into volumes/chapters, Unicode-normalized with a reversible byte-range map, and indexed locally ([implementation plan](docs/implementation.md), [corpus](docs/corpus.md)). Import makes no provider call. The checked-in corpus is exactly the two verified editions in [corpus/manifest.json](corpus/manifest.json).
+
+**Interactive path — ask before the atlas exists.** `POST /works` returns a work and chapter index; `POST /works/{id}/questions` creates a question once (idempotency key) and the answer streams by revisioned snapshot/events, so reconnecting never repeats a paid POST. The question, selected entities and scoped history are appended after a stable source prefix; no cast IDs, embeddings or completed analysis are prerequisites. See [atlas API](docs/atlas-api.md) for the stored/read side and [provider](docs/provider.md) for the wire contract.
+
+**Background path — the atlas fills in.** A durable overview job runs the staged extraction (overview → cast reconciliation → beats/relationships → scenes, in the priority order in the [implementation plan](docs/implementation.md)); `GET …/atlas` serves whatever stages have committed, with stage status, and opening a chapter promotes its missing detail. Reads of stored projections make zero provider calls. (The priority-6 “optional audit” in the design table is future work — T7.1 in the task index — not a running stage; the known stages are overview/beats/scenes, see the atlas API doc.)
+
+The service is one Go binary with the Vite/Svelte UI embedded (`internal/app/static.go`), SQLite (modernc, pure Go) and private blob storage under one data directory, designed to sit behind Traefik ([operations](docs/operations.md)).
+
+## Savant input scope, evidence and spoiler boundaries
+
+- **Whole permitted prefix per call, stateless.** Each Savant call (`subq-savant-1.4` via the [Responses API](https://docs.subq.ai/endpoints/responses-api/)) carries the whole permitted prefix for the chosen scope. The client never sends a conversation ID or previous-response ID; the provider may still retain turns under its own [data retention policy](https://docs.subq.ai/using-the-api/data-retention/) ([provider](docs/provider.md)). Instructions, edition metadata, volume markers and canonical source bytes are kept byte-identical for a given scope so the stable prefix can repeat; the changing task/question/registry is appended after it.
+- **Hard reading boundary.** In *Through chapter N* mode only the permitted prefix is sent to Savant, and summaries, aliases, suggestions, thread titles, relationships, recaps and prior messages are kept within the same limit. Evidence must resolve inside the visible range; if the text cannot support an answer, the reader says so (the fixture/server insufficient-evidence text is “I couldn’t find enough evidence in the visible text to answer that.”). Prior model knowledge can still introduce spoilers — the design note and tests therefore use an unpublished-fixture-style late reveal (The Bell Book) rather than relying on an unfamiliar-to-the-model trick alone ([implementation plan](docs/implementation.md)).
+- **Verified quotes only link.** Model quotes are matched exactly (after normalization) within the permitted source, duplicates are resolved only with chapter/surrounding anchors, ambiguous matches stay unverified, and absent quotes are rejected. Only *exact* verified quotes link to the original passage; ambiguous/rejected results are counted per run. A verified quote certifies provenance, not interpretation ([evaluation](docs/evaluation.md)).
+
+## Cache and cost accounting
+
+- **Keel cache (application level).** Validated stage results are cached and identical work is coalesced under keys built including WorkID, SourceHash, owner-or-public scope, edition hash, model, stage and StageVersion, prompt version, SchemaName + SchemaHash, range, reader limit (`Through`) and registry hash (`StageKeyParts` in `internal/analysis/cache.go`; plus question/history for conversational reuse) ([implementation plan](docs/implementation.md)). Question Q&A streams through admission rather than minting stage-cache entries; erasure inventories stage-row cache keys and invalidates them ([privacy/erasure](docs/privacy-erase.md)).
+- **Provider prefix cache (separate).** Keeping the scoped source prefix byte-identical is what allows provider-side prefix reuse; it is not the same mechanism as the Keel cache, and a zero cached-token count is a valid observation because the provider does not promise a hit ([provider](docs/provider.md)).
+- **Charges.** Admission reserves a conservative upper bound before dispatch and settles input / cached-input / output from actual usage (reasoning counted within output); unpriced calls are blocked and missing usage means unknown cost, never silently replayed. Browsing stored results incurs no inference ([implementation plan](docs/implementation.md), [provider](docs/provider.md), [operations](docs/operations.md)). Live operation requires explicit gates (`SAGABREAKER_LIVE_QUESTIONS`, a private `SUBQ_API_KEY`, `SAGABREAKER_PASSCODE`, and `SAGABREAKER_RATES_NANOS`) — a key alone never enables paid questions.
+
+## Measured results (fixture-labelled)
+
+The recorded numbers in [evaluation](docs/evaluation.md) are from a deterministic **fixture** provider run (`go run ./scripts/benchmark`, reproducible offline), not live Savant runs — no live provider call was made for that evaluation, and live quality/latency/cost remain unverified there. The recorded totals are:
+
+- `provider_calls=11`, `cost_nanos=17160` at the fixture rates (10/2/30 nanos per input/cached/output token; 1560 nanos per fixture call) — **computed-fixture costs, not live charges**;
+- evidence `exact=80 ambiguous=2 rejected=5` — a cross-scenario arithmetic sum of differently-sourced counts (see the footnote in [evaluation](docs/evaluation.md)), not 87 distinct quotes;
+- `planted_missed=9` — the nine dense-cast people (introduced in chapters 5–6 of the generated 29-person fixture) absent from the whole-work overview because of the production 20-character cap.
+
+The same evaluation verifies one real cross-volume evidence link offline, with no model involved: the `RACHE` signature in *A Study in Scarlet* Part I chapter 3 (original bytes `[52862, 52917)`) and its origin in Part II chapter 13 / chapter VI (`[227400, 227477)`). See [evaluation](docs/evaluation.md) for methodology, per-scenario sources and limitations.
+
+## Credits and corpus editions
+
+Runtime credit goes to [Keel v0.10.0](https://github.com/nrynss/keel/tree/v0.10.0) (Go service substrate: sqlite, job, stream, wire, cost, cache, throttle, gate, mediastore, erase) and [Chaaya 0.7.0](https://www.npmjs.com/package/@nrynss/chaaya/v/0.7.0) (Svelte reader behaviour: Keel adapter, JobStream/polling fallback, timeline geometry, shortcuts, theme/accessibility), plus SubQ Savant as the model provider. Full dependency and licence tables — Go modules from [go.mod](go.mod), npm packages from [web/package.json](web/package.json), and corpus rights — are in [submission](docs/submission.md). In short:
+
+- **The Bell Book** — original Sagabreaker fixture (`edition: "Original fixture v1"`, `rights: "Original project fixture"`, `permitted_use: "Sagabreaker tests and demonstrations"` in [corpus/manifest.json](corpus/manifest.json)).
+- **A Study in Scarlet** by Arthur Conan Doyle — Project Gutenberg #244 edition listed in the manifest as “Public domain in the USA” with provenance “Roger Squires and David Widger”; check local laws elsewhere ([corpus](docs/corpus.md), [manifest](corpus/manifest.json)).
+
+> **Licence notice:** this repository currently has **no `LICENSE` file**. Choosing and adding one is an owner decision, tracked as an unchecked item in [submission](docs/submission.md); do not infer project terms from the dependency table there.
+
+## Status and limitations (honest)
+
+- Fixture results measure plumbing (scope enforcement, grounding, evidence classification, cache/replay, caps) under a programmed provider — they do **not** measure live model recall, live latency or live cost ([evaluation](docs/evaluation.md)).
+- Analysis provisioning is not an HTTP operation yet: HTTP atlas reads need a caller-owned analysis, and the shipped demo therefore combines the imported fixture-server book (questions/recap) with the bundled Bell Book fixture (storyline/relationships). A clean deployment’s precomputed public stages are shared and replayed with no provider call once an analysis exists ([operations](docs/operations.md), [atlas API](docs/atlas-api.md)).
+- Fixture precompute covers only `the-bell-book`; other editions need live precompute or a real stage run. One process owns the data directory at a time (single SQLite service).
+- Erasure (`DELETE /works/{id}`) removes everything the service itself stored or cached for a private book (or the caller’s footprint on a public edition); provider-side retention is out of scope ([privacy/erasure](docs/privacy-erase.md)).
+- Competition posting/submission is **not** done: the demo URL is a `<DEMO_URL>` placeholder, the X post is a draft, and the entry form is field drafts — see the owner checklist in [submission](docs/submission.md). Deadline in the owner brief: **16 December 2026, 13:29 IST**.
 
 ## Working from the board
 
@@ -23,5 +115,3 @@ Size describes the scope of the change. Tier suggests the level of reasoning req
 | [P5 Reader experience](https://github.com/nrynss/sagabreaker/milestone/5) | 3 | Connect a navigable storyline, answer panel, evidence drawer and chapter-safe recaps. |
 | [P6 Scale and release](https://github.com/nrynss/sagabreaker/milestone/6) | 4 | Measure long-context quality, test private deletion, deploy and prepare the entry. |
 | [P7 Optional extensions](https://github.com/nrynss/sagabreaker/milestone/7) | 4 | Extend the atlas with additional formats, continuity analysis, chronology and exports independently of the core release. |
-
-**Submission deadline** · 16 December 2026, 13:29 IST
