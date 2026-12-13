@@ -156,6 +156,58 @@ func TestStorageLifecycle(t *testing.T) {
 	}
 }
 
+func TestEmailSettings(t *testing.T) {
+	// No key: email sign-in disabled, session reports false.
+	env := map[string]string{"SAGABREAKER_DATA_DIR": t.TempDir()}
+	s, err := LoadSettings(func(k string) string { return env[k] })
+	if err != nil || s.email != nil {
+		t.Fatalf("no key: s.email=%v err=%v", s.email, err)
+	}
+	svc, err := New(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	svc.server.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/auth/session", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"email_enabled":false`) {
+		t.Fatalf("disabled session: %d %s", w.Code, w.Body.String())
+	}
+	svc.Close()
+
+	// A key enables it (from/base default), location never printed.
+	env["SAGABREAKER_RESEND_API_KEY"] = "re_secret_test"
+	s, err = LoadSettings(func(k string) string { return env[k] })
+	if err != nil || s.email == nil || s.email.From != "Sagabreaker <sign-in@send.nryn.dev>" ||
+		s.email.APIBase != "https://api.resend.com" {
+		t.Fatalf("with key: %+v err=%v", s.email, err)
+	}
+	svc, err = New(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	svc.server.Handler.ServeHTTP(w, httptest.NewRequest("GET", "/auth/session", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"email_enabled":true`) ||
+		strings.Contains(w.Body.String(), "re_secret_test") {
+		t.Fatalf("enabled session: %d %s", w.Code, w.Body.String())
+	}
+	svc.Close()
+
+	// An invalid sender is a startup error that never carries the key.
+	env["SAGABREAKER_EMAIL_FROM"] = "Bad\r\nBcc: x@y.dev"
+	if _, err := LoadSettings(func(k string) string { return env[k] }); err == nil ||
+		strings.Contains(err.Error(), "re_secret_test") {
+		t.Fatalf("invalid from: err=%v", err)
+	}
+	// An unreadable key file fails startup (file wins over env key).
+	env["SAGABREAKER_EMAIL_FROM"] = ""
+	env["SAGABREAKER_RESEND_API_KEY_FILE"] = filepath.Join(t.TempDir(), "missing.key")
+	if _, err := LoadSettings(func(k string) string { return env[k] }); err == nil ||
+		strings.Contains(err.Error(), "re_secret_test") {
+		t.Fatalf("missing key file: err=%v", err)
+	}
+}
+
 func TestBrokenDatabaseStopsStartup(t *testing.T) {
 	dir := t.TempDir()
 	private := filepath.Join(dir, "sagabreaker")

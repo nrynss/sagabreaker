@@ -21,6 +21,7 @@ type Settings struct {
 	Fixture          bool
 	apiKey, passcode string
 	rates            store.Rates
+	email            *httpapi.EmailConfig
 }
 
 func LoadSettings(getenv func(string) string) (Settings, error) {
@@ -41,6 +42,15 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 	if err := s.questions(getenv); err != nil {
 		return Settings{}, err
 	}
+	// Email sign-in (T9.1) is independent of the paid provider: it
+	// loads in fixture mode too whenever a Resend key is configured,
+	// and stays disabled (nil) with no key. See
+	// httpapi.EmailConfigFromEnv for the env contract.
+	email, err := httpapi.EmailConfigFromEnv(getenv)
+	if err != nil {
+		return Settings{}, err
+	}
+	s.email = email
 	return s, nil
 }
 
@@ -68,7 +78,7 @@ func New(s Settings) (*Service, error) {
 	if err != nil {
 		return nil, errors.Join(err, storage.Close())
 	}
-	questions, err := httpapi.RegisterReader(mux, storage, admission, s.passcode)
+	questions, err := httpapi.RegisterReaderWithAuth(mux, storage, admission, s.passcode, s.email)
 	if err != nil {
 		return nil, errors.Join(err, storage.Close())
 	}

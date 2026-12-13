@@ -35,18 +35,35 @@ type QuestionAPI struct {
 	// RegisterReader; its detail promoter lifetime closes with this
 	// API so existing wiring (app.Service) needs no second handle.
 	atlas *AtlasAPI
+	// auth is the email sign-in service (T9.1) shared with the works
+	// surface; its account sessions satisfy the paid-route gate.
+	auth *AuthService
 }
 
 // RegisterReader shares the scope cancellation registry with the work routes.
 // A disabled provider still permits reads of stored answers.
 func RegisterReader(mux *http.ServeMux, db *store.Store, admission *analysis.Admission, passcode string) (*QuestionAPI, error) {
+	return RegisterReaderWithAuth(mux, db, admission, passcode, nil)
+}
+
+// RegisterReaderWithAuth is RegisterReader plus the email sign-in
+// configuration (T9.1). A nil email config disables email sign-in:
+// /auth/session reports email_enabled:false and /auth/email/start
+// answers the generic 200 without sending. Account sessions created
+// while email was enabled still resolve and still satisfy the paid
+// gate (via protectPaid).
+func RegisterReaderWithAuth(mux *http.ServeMux, db *store.Store, admission *analysis.Admission, passcode string, emailCfg *EmailConfig) (*QuestionAPI, error) {
 	g, err := gate.New(gate.Config{Passcode: passcode, TrustedProxies: []netip.Prefix{}})
 	if err != nil {
 		return nil, err
 	}
+	auth, err := NewAuthService(db, emailCfg)
+	if err != nil {
+		return nil, err
+	}
 	r := reader.New(db)
-	h := &QuestionAPI{db: db, reader: r, questions: reader.NewQuestions(r, admission), enabled: admission != nil, broker: stream.New(stream.Config{Buffer: 16, Replay: 1}), running: make(map[string]context.CancelFunc)}
-	create, err := g.ProtectFunc(gate.Rule{Name: "questions", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, h.create)
+	h := &QuestionAPI{db: db, reader: r, questions: reader.NewQuestions(r, admission), enabled: admission != nil, broker: stream.New(stream.Config{Buffer: 16, Replay: 1}), running: make(map[string]context.CancelFunc), auth: auth}
+	create, err := protectPaid(auth, passcode, g, gate.Rule{Name: "questions", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, http.HandlerFunc(h.create))
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +93,7 @@ func RegisterReader(mux *http.ServeMux, db *store.Store, admission *analysis.Adm
 	if admission != nil {
 		stages = analysis.NewStages(db, admission, cache, runner)
 	}
-	atlasAPI, atlasCreate, err := newAtlasAPI(db, r, admission, g, stages)
+	atlasAPI, atlasCreate, err := newAtlasAPI(db, r, admission, g, stages, auth, passcode)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +102,7 @@ func RegisterReader(mux *http.ServeMux, db *store.Store, admission *analysis.Adm
 	// or generate a stored recap over HTTP; generation is a gated,
 	// synchronous paid POST whose replay is served from the durable
 	// stage row with no provider call (see recap.go).
-	recapAPI, recapCreate, err := newRecapAPI(db, r, admission, g, stages, atlasAPI.atlas)
+	recapAPI, recapCreate, err := newRecapAPI(db, r, admission, g, stages, atlasAPI.atlas, auth, passcode)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +110,7 @@ func RegisterReader(mux *http.ServeMux, db *store.Store, admission *analysis.Adm
 		Store: db, Reader: r, Cache: cache, Runner: runner, Keel: keelEraser, Detail: atlasAPI.detail,
 	})
 	h.ctx, h.cancel = context.WithCancel(context.Background())
-	a := &api{db: db, reader: r, eraser: eraser}
+	a := &api{db: db, reader: r, eraser: eraser, auth: auth}
 	a.register(mux, h, create, atlasAPI, atlasCreate, recapAPI, recapCreate)
 	// Restart resume (T6.1): replay every persisted incomplete
 	// erasure before serving. Access to those footprints has stayed
@@ -142,7 +159,7 @@ func (h *QuestionAPI) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.WorkID = r.PathValue("work")
-	who, err := owner(w, r)
+	who, err := owner(h.auth, w, r)
 	if err != nil {
 		fail(w, err)
 		return
@@ -217,7 +234,7 @@ func (h *QuestionAPI) run(stop context.Context, who, ref string) {
 }
 
 func (h *QuestionAPI) get(w http.ResponseWriter, r *http.Request) (store.Question, string, error) {
-	who, err := owner(w, r)
+	who, err := owner(h.auth, w, r)
 	if err != nil {
 		return store.Question{}, "", err
 	}

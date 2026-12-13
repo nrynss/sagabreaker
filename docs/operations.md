@@ -88,6 +88,10 @@ All configuration is environment variables
 | `SUBQ_API_KEY` | *(unset)* | SubQ Savant key. Secret; never commit, never logged (health reports only `provider: configured|fixture|disabled`). |
 | `SAGABREAKER_PASSCODE` | *(unset)* | Passcode callers send as `X-Passcode` on question creation. Required with live questions. Secret. |
 | `SAGABREAKER_RATES_NANOS` | *(unset = unpriced)* | `input,cached,output` nanodollars per token, or literal `free` only if the model is confirmed free for all three. Required for live questions; missing/invalid/all-zero blocks unpriced calls and fails startup when live questions are on. |
+| `SAGABREAKER_RESEND_API_KEY` | *(unset = email sign-in disabled)* | Resend API key for sign-in codes. Secret; never commit or log. When `SAGABREAKER_RESEND_API_KEY_FILE` is set it wins (Keystone semantics). See “Email sign-in (T9.1)”. |
+| `SAGABREAKER_RESEND_API_KEY_FILE` | *(unset)* | Path to a file holding the Resend key (container secret). The file is trimmed; an unreadable or empty file fails startup. |
+| `SAGABREAKER_EMAIL_FROM` | `Sagabreaker <sign-in@send.nryn.dev>` | Sender for sign-in codes; an address or `Name <address>` on one line. Invalid values fail startup. The domain must be verified in Resend (shared with Keystone). |
+| `SAGABREAKER_RESEND_API_BASE` | `https://api.resend.com` | Resend API base URL (tests point it at a fake Resend). |
 | `SAGABREAKER_LIVE_CHECK` | *(unset)* | One-off paid savant live check only (`docs/provider.md`); not a service setting. |
 | `SAGABREAKER_PROXY` | `http://127.0.0.1:8080` | Vite dev-server proxy target only. |
 | `SAGABREAKER_BIND` | `127.0.0.1:8080` | Compose only: host bind for the published port. |
@@ -112,6 +116,40 @@ Corpus precompute budgets are a per-run CLI flag (`-budget-nanos`),
 not a service setting. The production values and rationale are in
 “Production configuration (T8.3)” below.
 
+### Email sign-in (T9.1)
+
+Optional Resend one-time codes (`internal/httpapi/auth.go`, following
+Keystone's `email.rs`): `POST /auth/email/start {email}` → generic
+`200 {ok:true}` → `POST /auth/email/verify {email, code}` →
+`200 {email}` + a 30-day `__Host-saga_account` session cookie;
+`GET /auth/session` → `{email_enabled, account:{email}|null}`;
+`POST /auth/logout` revokes the session. Codes are 6 digits, hashed
+at rest bound to the browser's `__Host-saga_reader` flow cookie (legacy unprefixed names still read + rotated), single-use,
+10-minute expiry, burned after 5 attempts; sends are rate-limited
+(3/address/hour, 20 starts/IP/hour keyed by trusted-proxy client IP
+— CF-Connecting-IP/rightmost XFF believed only from a private/
+loopback peer, IPv6 collapsed to /64 — plus a 20/hour per-IP verify
+throttle answering the same generic 401 without burning the code,
+50/day server-wide — the Resend free quota is shared with Keystone,
+and the counters are in-memory, so a restart resets them). Pending
+codes carry no address (migration 0016) and expired codes/sessions
+are swept opportunistically on start/sign-in. Every valid-shaped start answers the same
+200 and stores a pending code (a random unmatchable hash when no
+email goes out: disabled, capped, or a Resend failure), and the email
+goes out in the background — failures log the Resend status only,
+never the key, address or body. With no key configured email is
+disabled: `/auth/session` reports `email_enabled:false` (the web UI
+hides the sign-in form) and start still answers the generic 200 but
+sends nothing. On first sign-in from a browser, that browser's
+anonymous works/sessions/analyses/questions migrate to the account
+in one transaction (see `store.MigrateAnonOwner`); a valid account
+session satisfies the paid-route gate in place of the shared
+passcode (server-side, through the same gate and its rate limits),
+while the anonymous passcode flow is unchanged. Rotating the Resend
+key follows “Rotating secrets” below; existing account sessions stay
+valid across a key rotation (only new codes use the new key) and are
+revoked only by sign-out or expiry.
+
 ## Run (Compose + Traefik)
 
 ```sh
@@ -134,7 +172,7 @@ join Traefik's network and drop the host `ports:` mapping
 accordingly. Traefik itself is configured outside this repo.
 
 Reload (browser) needs nothing: sessions and analyses are
-server-side rows keyed by the `saga_reader` HttpOnly cookie; the
+server-side rows keyed by the `__Host-saga_reader` HttpOnly cookie; the
 embedded UI is served from the binary with immutable caching
 under `/assets/`.
 
@@ -802,6 +840,12 @@ All rotations are: edit `/srv/sagabreaker/.env` as root (file stays
   in chat, tickets or the repo.
 - **Rates/gates:** edit the non-secret lines directly; the same
   fail-closed rules in the next section apply.
+- **Resend key:** pipe the new key over SSH stdin into a server-side
+  rewrite of the `SAGABREAKER_RESEND_API_KEY=` line (never printed;
+  verify by line count + length or a SHA-256 fingerprint prefix
+  only), recreate, then confirm `GET /auth/session` reports
+  `email_enabled:true` via the edge. Existing account sessions are
+  unaffected; revoke the old key provider-side afterwards.
 
 ### Missing-settings behaviour (verified)
 
@@ -2426,3 +2470,56 @@ host) plus local evidence copy; posters in `docs/assets/t8.9/`
 not committed to git and not yet published; the owner publishes it and
 fills the video URL in [submission](submission.md). Final charge
 ledger: **25 rows**, all settled at 0 nanos, none pending.
+
+## Email accounts deploy (T9.1, #78)
+
+Deployed 2026-12-13 on foleyflow: Resend one-time-code sign-in
+(`internal/httpapi/auth.go`, migration `0015_accounts.sql`) with
+anonymous-footprint migration on first sign-in and account-session
+gate bypass on the paid routes. Image
+`sha256:993edabe6dc60c16a198a55860ebb4a4ee42bc31eb2d6fd72661441dd4d72b29`
+(tags `sagabreaker:t91-accounts` + `:local`; local fixture smoke OK:
+session disabled without a key, generic start 200, migration 0015
+applied) after pre-deploy backup
+`sagabreaker-backup-pre-t91accounts-20261213.tgz` (460,491 bytes,
+sha256 `a864917f6bfe449a1981fc0b0dbee2ffc167be7f1435250514e224aa12759487`),
+transferred digest-verified, retagged, force-recreated; rollback
+`t89-castfix` (`7d7e6a7fa494…`) retained. The Resend key was piped
+from the operator keyring (`secret-tool service resend kind api`)
+over SSH stdin into `/srv/sagabreaker/.env` server-side only —
+verified by line count (1), length (36) and SHA-256 fingerprint
+prefix match, never printed — alongside an explicit
+`SAGABREAKER_EMAIL_FROM=Sagabreaker <sign-in@send.nryn.dev>` line.
+Post-deploy: container healthy/`configured`, edge
+`GET /auth/session` → `{"email_enabled":true,"account":null}`,
+siblings untouched, charge ledger unchanged (**25 rows**, none
+pending; no provider calls were made). One live acceptance send:
+`POST /auth/email/start {delivered@resend.dev}` via the edge →
+generic `200 {ok:true}`; the server log recorded
+`email sign-in code sent status=200` (Resend accepted; log line
+carries status only). `delivered@resend.dev` is Resend's simulated
+inbox, so no code completion was possible from it — the full
+round-trip (including migration, isolation, burn/expiry/rate limits)
+is covered by the fake-Resend test suite instead. Note the schema
+migration is not downgrade-safe: roll back by restoring the
+pre-deploy backup, not by running `t89-castfix` against the migrated
+database.
+
+**Remediation redeploy (same day):** trusted-proxy client-IP keying
+for the auth limiters (the single docker peer behind Traefik no
+longer collapses every reader into one bucket; IPv6 /64), a per-IP
+verify throttle (generic 401, no attempt burn), `__Host-` cookie
+names with legacy fallback/rotation, pending codes no longer store
+the address (`0016_account_code_retention.sql` drops the column —
+applied cleanly on the already-migrated prod DB), opportunistic
+expiry sweeps, and sign-out retaining local state until the server
+confirms. Image
+`sha256:b8e6e8e9e665256cf1a1d91386846ebb0ed21728533aa4f74fe7686c598e9e39`
+(tags `sagabreaker:t91-fix` + `:local`) after pre-deploy backup
+`sagabreaker-backup-pre-t91fix-20261213.tgz` (462,952 bytes, sha256
+`62272992ef9c04a0ad7f73ef739399c2c9c1a865846dc893c2e36303681209b0`),
+transferred digest-verified, retagged, force-recreated; rollbacks
+`t91-accounts` (`993edabe…`, pre-0016 schema — restore the pre-fix
+backup to use it) and `t89-castfix` retained. Post-deploy healthy/
+`configured`, edge `/auth/session` `email_enabled:true`, `email`
+column confirmed dropped, siblings untouched, ledger still **25**.

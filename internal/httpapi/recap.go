@@ -33,6 +33,7 @@ type RecapAPI struct {
 	reader  *reader.Reader
 	recap   *reader.RecapService
 	enabled bool
+	auth    *AuthService
 }
 
 // atlasRecapSource adapts the limit-keyed atlas.Service reads to the
@@ -107,7 +108,7 @@ func (a atlasRecapSource) Atlas(ctx context.Context, owner, analysisID string, t
 // answers 503) while GET still serves stored recaps. The gated
 // create handler is returned for registration beside the other
 // paid-POST gates.
-func newRecapAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admission, g *gate.Gate, stages *analysis.Stages, atlasSvc *atlas.Service) (*RecapAPI, http.Handler, error) {
+func newRecapAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admission, g *gate.Gate, stages *analysis.Stages, atlasSvc *atlas.Service, auth *AuthService, passcode string) (*RecapAPI, http.Handler, error) {
 	var stagesArg *analysis.Stages
 	if admission != nil {
 		stagesArg = stages
@@ -116,11 +117,11 @@ func newRecapAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admissi
 	if atlasSvc != nil {
 		src = atlasRecapSource{atlasSvc}
 	}
-	a := &RecapAPI{db: db, reader: rd, recap: reader.NewRecapService(rd, stagesArg, admission, src), enabled: admission != nil}
+	a := &RecapAPI{db: db, reader: rd, recap: reader.NewRecapService(rd, stagesArg, admission, src), enabled: admission != nil, auth: auth}
 	if g == nil {
 		return a, http.HandlerFunc(a.create), nil
 	}
-	create, err := g.ProtectFunc(gate.Rule{Name: "recap", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, a.create)
+	create, err := protectPaid(auth, passcode, g, gate.Rule{Name: "recap", PerClient: gate.Limit{Burst: 8, Every: 5 * time.Second}, Global: gate.Limit{Burst: 24, Every: time.Second}}, http.HandlerFunc(a.create))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -144,7 +145,7 @@ func (a *RecapAPI) registerRoutes(routes *http.ServeMux, create http.Handler) {
 // the work path segment must name the session's work. No through is
 // ever read from the request.
 func (a *RecapAPI) sessionScope(w http.ResponseWriter, r *http.Request) (string, store.ReadingScope, bool) {
-	who, err := owner(w, r)
+	who, err := owner(a.auth, w, r)
 	if err != nil {
 		fail(w, err)
 		return "", store.ReadingScope{}, false

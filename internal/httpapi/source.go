@@ -68,7 +68,7 @@ func (a *api) limit(w http.ResponseWriter, r *http.Request) {
 		fail(w, invalid)
 		return
 	}
-	who, err := owner(w, r)
+	who, err := owner(a.auth, w, r)
 	if err != nil {
 		fail(w, err)
 		return
@@ -106,7 +106,7 @@ func (a *api) view(w http.ResponseWriter, r *http.Request) (*reader.View, error)
 	if err != nil || rev < 1 {
 		return nil, invalid
 	}
-	who, err := owner(w, r)
+	who, err := owner(a.auth, w, r)
 	if err != nil {
 		return nil, err
 	}
