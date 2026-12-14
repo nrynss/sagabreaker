@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, within } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { tick } from 'svelte'
 import App from './App.svelte'
@@ -9,11 +9,29 @@ import { books, examples, findPassage } from './lib/fixtures'
 // Reader suites open the bundled demo from its landing card first;
 // deep-link renders (?state= / ?analysis_id=) already start in the
 // reader, so the helper is a no-op there.
+// T9.6: opening a book lands on the reading pane (the book text is
+// the main surface, no popup); the atlas is one click away.
 async function openBundledDemo(user?: ReturnType<typeof userEvent.setup>) {
   const button = screen.queryByRole('button', { name: /bundled demo/i })
   if (!button) return
   await (user ?? userEvent.setup()).click(button)
+  expect(
+    await screen.findByRole('heading', { name: books[0].chapters[0].title }),
+  ).toBeTruthy()
+  expect(screen.getByLabelText('Chapter text')).toBeTruthy()
+  expect(document.querySelector('dialog.drawer')).toBeNull()
+}
+
+async function showAtlasPanel(user?: ReturnType<typeof userEvent.setup>) {
+  const u = user ?? userEvent.setup()
+  const tab = screen.queryByRole('tab', { name: 'Atlas' })
+  if (tab) await u.click(tab)
+  else await u.click(screen.getByRole('button', { name: 'Atlas' }))
   expect(await screen.findByRole('heading', { name: 'Story atlas' })).toBeTruthy()
+}
+
+function readingPane() {
+  return screen.getByLabelText('Chapter text')
 }
 
 afterEach(() => {
@@ -46,10 +64,13 @@ it.each(['loading', 'partial', 'empty', 'failed'])(
     const user = userEvent.setup()
     render(App)
     await openBundledDemo(user)
+    await showAtlasPanel(user)
     expect(screen.getByRole('status').textContent).toBeTruthy()
     await user.type(screen.getByRole('textbox'), 'Where is Teo?{Enter}')
     expect(screen.getByRole('blockquote').textContent).toContain('Reykjavík')
-    expect(screen.getByRole('button', { name: 'Read chapter' })).toBeTruthy()
+    // The book text is already the main surface — no separate
+    // "open the chapter" step (T9.6).
+    expect(readingPane().textContent).toContain('Mina opened the ferry office')
     // Bundled-demo answers are canned local excerpts, never Savant
     // reads: no scope line may claim otherwise (T9.9).
     expect(screen.queryByText(/Savant read/)).toBeNull()
@@ -60,28 +81,29 @@ it('slices the storyline to mapped chapters in partial state', async () => {
   window.history.replaceState({}, '', '/?state=partial')
   render(App)
     await openBundledDemo()
+  await showAtlasPanel()
   expect(await screen.findByRole('option', { name: /A token changes hands/ })).toBeTruthy()
   expect(screen.queryByRole('option', { name: /The crossing turns/ })).toBeNull()
   expect(screen.queryByRole('option', { name: /Rue/ })).toBeNull()
 })
 
-it('opens the passage drawer at the beat chapter from the storyline', async () => {
+it('opens the beat passage in the reading pane (no drawer) from the storyline', async () => {
   const user = userEvent.setup()
+  Element.prototype.scrollIntoView = vi.fn()
   render(App)
     await openBundledDemo(user)
-  const drawer = document.querySelector<HTMLDialogElement>('dialog.drawer')!
-  drawer.showModal = () => {
-    drawer.open = true
-  }
-  for (const paragraph of drawer.querySelectorAll('p')) paragraph.scrollIntoView = vi.fn()
+  await showAtlasPanel(user)
   const beat = await screen.findByRole('option', { name: /A token changes hands/ })
   beat.focus()
   await user.keyboard('{Enter}')
-  await vi.waitFor(() => expect(drawer.open).toBe(true))
-  expect(drawer.querySelector('h2')?.textContent).toBe(books[0].chapters[0].title)
-  // The fixture beat's quote is a verbatim book sentence, so the
-  // drawer actually highlights a paragraph.
-  expect(drawer.querySelectorAll('p.highlight').length).toBeGreaterThan(0)
+  await vi.waitFor(() =>
+    expect(readingPane().querySelector('mark.highlight')?.textContent).toContain(
+      'set down a brass token',
+    ),
+  )
+  expect(document.querySelector('dialog.drawer')).toBeNull()
+  expect(within(readingPane()).getByRole('heading', { name: books[0].chapters[0].title })).toBeTruthy()
+  expect(readingPane().querySelectorAll('mark.highlight').length).toBeGreaterThan(0)
 })
 
 it('routes keyboard shortcuts outside the composer', async () => {
@@ -96,6 +118,24 @@ it('routes keyboard shortcuts outside the composer', async () => {
   expect(screen.getByRole('heading', { name: 'The empty chair' })).toBeTruthy()
 })
 
+it('routes the mobile "/" shortcut to the Ask tab, not Atlas', async () => {
+  const media = window.matchMedia('(max-width: 900px)')
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+    query === media.media ? { ...media, matches: true } : media,
+  )
+  const user = userEvent.setup()
+  render(App)
+  await openBundledDemo(user)
+  expect(screen.getByRole('tab', { name: 'Read' }).getAttribute('aria-selected')).toBe('true')
+  await user.keyboard('/')
+  const ask = screen.getByRole('tab', { name: 'Ask' })
+  expect(ask.getAttribute('aria-selected')).toBe('true')
+  expect(screen.getByRole('tab', { name: 'Atlas' }).getAttribute('aria-selected')).toBe('false')
+  const input = screen.getByRole('textbox', { name: 'Ask a question' })
+  expect(input.closest('[hidden]')).toBeNull()
+  expect(document.activeElement).toBe(input)
+})
+
 it('retains selections and the question draft through mobile tabs', async () => {
   const media = window.matchMedia('(max-width: 900px)')
   vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
@@ -107,7 +147,8 @@ it('retains selections and the question draft through mobile tabs', async () => 
   const tab = (name: string) => screen.getByRole('tab', { name })
   await user.click(tab('Contents'))
   await user.click(screen.getByRole('button', { name: /The crossing/ }))
-  expect(document.activeElement).toBe(tab('Atlas'))
+  // Picking a chapter in Contents now lands on the book text (T9.6).
+  expect(document.activeElement).toBe(tab('Read'))
   await user.click(tab('Contents'))
   await user.click(screen.getByRole('button', { name: /Mina/ }))
   expect(document.activeElement).toBe(tab('Atlas'))
@@ -127,6 +168,7 @@ it('syncs legacy sidebar and legend selection into the shared explorer', async (
   const user = userEvent.setup()
   render(App)
     await openBundledDemo(user)
+  await showAtlasPanel(user)
   await screen.findByRole('option', { name: /Mina/ })
   await user.click(screen.getByRole('button', { name: /^MMina$/ }))
   expect(screen.getAllByText(/Mina selected/).length).toBeGreaterThan(0)
@@ -138,6 +180,7 @@ it('legend thread selection wins over a selected beat from another thread', asyn
   const user = userEvent.setup()
   render(App)
     await openBundledDemo(user)
+  await showAtlasPanel(user)
   const beat = await screen.findByRole('option', { name: /A token changes hands/ })
   await user.click(beat)
   expect(screen.getByText('Story thread: The brass token')).toBeTruthy()
@@ -156,6 +199,7 @@ it('legend pressed state follows the explorer beat thread; toggle-off clears the
   const user = userEvent.setup()
   render(App)
     await openBundledDemo(user)
+  await showAtlasPanel(user)
   const tokenLegend = () => screen.getByRole('button', { name: 'The brass token' })
   const ledgerLegend = () => screen.getByRole('button', { name: 'The ledger' })
 
@@ -188,6 +232,7 @@ it('focus paragraph follows explorer thread: toggle-off hides it, beat change mo
   const user = userEvent.setup()
   render(App)
     await openBundledDemo(user)
+  await showAtlasPanel(user)
   const tokenLegend = () => screen.getByRole('button', { name: 'The brass token' })
   const ledgerLegend = () => screen.getByRole('button', { name: 'The ledger' })
 
@@ -233,30 +278,99 @@ it('character focus-paragraph clear also clears the explorer selection', async (
   expect(screen.queryByRole('heading', { name: 'Mina' })).toBeNull()
 })
 
-it('returns focus to Atlas on chapter shortcuts and clears citation highlights on navigation', async () => {
+it('returns focus to Read on chapter shortcuts and clears citation highlights on navigation', async () => {
   const media = window.matchMedia('(max-width: 900px)')
   vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
     query === media.media ? { ...media, matches: true } : media,
   )
+  Element.prototype.scrollIntoView = vi.fn()
   const user = userEvent.setup()
   render(App)
     await openBundledDemo(user)
-  const atlas = screen.getByRole('tab', { name: 'Atlas' })
+  const read = screen.getByRole('tab', { name: 'Read' })
   const ask = screen.getByRole('tab', { name: 'Ask' })
   await user.click(ask)
   await user.keyboard(']')
-  expect(document.activeElement).toBe(atlas)
+  expect(document.activeElement).toBe(read)
   await user.click(ask)
   await user.click(screen.getByRole('button', { name: 'Where is Teo?' }))
-  // jsdom does not implement modal focus restoration or scrolling.
-  const drawer = document.querySelector<HTMLDialogElement>('dialog.drawer')!
-  drawer.showModal = () => { drawer.open = true }
-  for (const paragraph of drawer.querySelectorAll('p')) paragraph.scrollIntoView = vi.fn()
   await user.click(screen.getByRole('button', { name: 'Chapter 2' }))
-  expect(document.activeElement).toBe(atlas)
-  expect(drawer.querySelector('.highlight')?.textContent).toContain('Reykjavík')
-  await user.click(within(drawer).getByRole('button', { name: 'Next chapter' }))
-  expect(drawer.querySelector('.highlight')).toBeNull()
+  expect(document.activeElement).toBe(read)
+  expect(readingPane().querySelector('mark.highlight')?.textContent).toContain('Reykjavík')
+  expect(document.querySelector('dialog.drawer')).toBeNull()
+  await user.click(within(readingPane()).getByRole('button', { name: 'Next chapter' }))
+  expect(readingPane().querySelector('mark.highlight')).toBeNull()
+  expect(within(readingPane()).getByRole('heading', { name: books[0].chapters[2].title })).toBeTruthy()
+})
+
+it('shows the book text on open with the atlas one click away, and prev/next navigate', async () => {
+  const user = userEvent.setup()
+  render(App)
+  await openBundledDemo(user)
+  // Atlas is not the opening surface, but one click away.
+  expect(screen.queryByRole('heading', { name: 'Story atlas' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Atlas' }))
+  expect(await screen.findByRole('heading', { name: 'Story atlas' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Read' }))
+  expect(within(readingPane()).getByRole('heading', { name: books[0].chapters[0].title })).toBeTruthy()
+  await user.click(within(readingPane()).getByRole('button', { name: 'Next chapter' }))
+  expect(within(readingPane()).getByRole('heading', { name: books[0].chapters[1].title })).toBeTruthy()
+  await user.click(within(readingPane()).getByRole('button', { name: 'Previous chapter' }))
+  expect(within(readingPane()).getByRole('heading', { name: books[0].chapters[0].title })).toBeTruthy()
+  // Chapter navigation from the contents list lands on the text.
+  await user.click(screen.getByRole('button', { name: /The crossing/ }))
+  expect(within(readingPane()).getByRole('heading', { name: books[0].chapters[2].title })).toBeTruthy()
+  expect(document.querySelector('dialog.drawer')).toBeNull()
+})
+
+it('preserves the reading place across Ask on a phone', async () => {
+  const media = window.matchMedia('(max-width: 900px)')
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+    query === media.media ? { ...media, matches: true } : media,
+  )
+  Element.prototype.scrollIntoView = vi.fn()
+  const user = userEvent.setup()
+  render(App)
+  await openBundledDemo(user)
+  const pane = readingPane()
+  pane.scrollTop = 321
+  fireEvent.scroll(pane)
+  // A browser may drop scrollTop while the pane is display:none;
+  // the saved place must be what comes back.
+  pane.scrollTop = 0
+  await user.click(screen.getByRole('tab', { name: 'Ask' }))
+  await user.click(screen.getByRole('tab', { name: 'Read' }))
+  await vi.waitFor(() => expect(readingPane().scrollTop).toBe(321))
+  expect(
+    within(readingPane()).getByRole('heading', { name: books[0].chapters[0].title }),
+  ).toBeTruthy()
+})
+
+it('restores the reading place across Ask even with a citation highlighted', async () => {
+  const media = window.matchMedia('(max-width: 900px)')
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+    query === media.media ? { ...media, matches: true } : media,
+  )
+  Element.prototype.scrollIntoView = vi.fn()
+  const user = userEvent.setup()
+  render(App)
+  await openBundledDemo(user)
+  // A verified citation opens in the pane and centres its highlight.
+  await user.click(screen.getByRole('tab', { name: 'Ask' }))
+  await user.click(screen.getByRole('button', { name: 'Where is Teo?' }))
+  await user.click(screen.getByRole('button', { name: /^Chapter 2$/ }))
+  const pane = readingPane()
+  expect(pane.querySelector('mark.highlight')?.textContent).toContain('Reykjavík')
+  pane.scrollTop = 250
+  fireEvent.scroll(pane)
+  // A browser may clear scrollTop while the pane is display:none.
+  pane.scrollTop = 0
+  await user.click(screen.getByRole('tab', { name: 'Ask' }))
+  await user.click(screen.getByRole('tab', { name: 'Read' }))
+  // Returning to Read restores the saved place — it does not jump
+  // back to the citation highlight (T9.6 r2).
+  expect(readingPane().scrollTop).toBe(250)
+  expect(readingPane().querySelector('mark.highlight')).toBeTruthy()
 })
 
 it('generates the demo recap locally without a network error', async () => {
@@ -292,6 +406,7 @@ it('selects Mina in the explorer from the character suggestion', async () => {
     (await screen.findAllByText('A woman in a green coat set down a brass token.')).length,
   ).toBeGreaterThan(0)
   await user.click(screen.getByRole('button', { name: /Ask about Mina/ }))
+  await showAtlasPanel(user)
   const region = await screen.findByRole('region', { name: 'Selected in atlas' })
   expect(within(region).getAllByText('Mina').length).toBeGreaterThan(0)
 })
@@ -371,6 +486,7 @@ it('refetches the stored recap on selector change in real-API mode, never fixtur
     await user.type(screen.getByLabelText('Title'), 'Remote tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     expect(await screen.findByText('Stored recap statement.')).toBeTruthy()
     expect(recapFetches).toBeGreaterThan(0)
     // Whole-work remote session: the recap selector is hidden (T9.3)
@@ -490,6 +606,7 @@ it('provisions a session-bound analysis for a remote work and uses it for atlas 
     await user.type(screen.getByLabelText('Title'), 'Remote tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     // The provisioned id (no URL parameter in this test) drives both
     // the storyline overview load and the stored recap read.
     expect(await screen.findByText('Provisioned recap statement.')).toBeTruthy()
@@ -604,6 +721,7 @@ it('polls the storyline while extraction runs and stops at the committed stage',
     await user.type(screen.getByLabelText('Title'), 'Polling tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     // Early loads are the running partial picture; the bounded poll
     // (1s first backoff) lands the committed cast with no remount
     // and no work switch.
@@ -722,6 +840,7 @@ it('keeps polling past the old 60s budget until a late commit lands', async () =
     await user.type(screen.getByLabelText('Title'), 'Late tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     await vi.advanceTimersByTimeAsync(0)
     await tick()
     expect(screen.queryByText(/Overview stage: running/)).toBeTruthy()
@@ -845,6 +964,7 @@ it('never carries the previous work analysis id into a switched work requests', 
     await user.type(screen.getByLabelText('Title'), 'Tale A')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     expect(await screen.findByText('Recap for ana-A.')).toBeTruthy()
 
     const mark = urls.length
@@ -852,6 +972,7 @@ it('never carries the previous work analysis id into a switched work requests', 
     await user.type(screen.getByLabelText('Title'), 'Tale B')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     expect(await screen.findByText('Recap for ana-B.')).toBeTruthy()
     // From the switch onward, no request for work B carries A's id.
     const afterSwitch = urls.slice(mark)
@@ -901,6 +1022,7 @@ it('shows no fixture recap, continuity or cast strings after a failed provision'
     await user.type(screen.getByLabelText('Title'), 'Failing tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     expect(await screen.findByText('Atlas preparation unavailable.')).toBeTruthy()
 
     // Generate is gated until provisioning succeeds (T9.3): the
@@ -1009,6 +1131,7 @@ it('does not resurrect a broader recap from a generate that resolves after the s
     await user.type(screen.getByLabelText('Title'), 'Remote tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     expect(await screen.findByRole('button', { name: 'Generate recap' })).toBeTruthy()
 
     // Generate starts a request that is held pending.
@@ -1023,6 +1146,7 @@ it('does not resurrect a broader recap from a generate that resolves after the s
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.type(screen.getByLabelText(/Read through chapter/), '2')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     expect(await screen.findByRole('button', { name: 'Generate recap' })).toBeTruthy()
 
     // The stale broader generate now resolves late. It must be
@@ -1135,6 +1259,7 @@ it('unlocks extraction start after a passcode_required refusal and retries with 
     await user.type(screen.getByLabelText('Title'), 'Unlock tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     // Browsing provision (start:false) lands with NO unlock prompt;
     // the overview is pending until extraction is explicitly started.
     expect(await screen.findByText(/Overview stage: pending/)).toBeTruthy()
@@ -1273,6 +1398,7 @@ it('feeds fetched relationship transitions into the remote explorer slider (T8.7
     await user.type(screen.getByLabelText('Title'), 'Relations tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     // The fetched transitions (not the hard-wired []) drive the
     // slider: both edges at the end, scrubbing back drops them.
     const slider = (await screen.findByRole('slider', {
@@ -1399,6 +1525,7 @@ it('clears a recap-triggered unlock prompt in host analysis mode after unlock an
     await user.type(screen.getByLabelText('Title'), 'Host tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     // Host-analysis mode: stored recap GET 404s to the empty state;
     // Generate without a passcode is refused by the gate.
     await user.click(await screen.findByRole('button', { name: 'Generate recap' }))
@@ -1572,6 +1699,7 @@ it('provisions a signed-in account reader without any passcode header (T9.1)', a
     await user.type(screen.getByLabelText('Title'), 'Account tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     expect(await screen.findByText('Overview stage: committed')).toBeTruthy()
     // Provisioning ran with NO X-Passcode header at all: the account
     // session satisfied the gate server-side, and no unlock prompt
@@ -1741,6 +1869,7 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     expect(screen.queryByRole('combobox', { name: 'Select work' })).toBeNull()
     const shelfButton = await screen.findByRole('button', { name: 'Open Shelf Tale' })
     await user.click(shelfButton)
+    await showAtlasPanel(user)
     expect(await screen.findByText(/58,400 bytes ≈ 58,400 tokens \(1\.5% of 4M\)/)).toBeTruthy()
     // Fixture bleed is gone for the remote book: no demo chip, no
     // legacy Bell chart legend.
@@ -1889,6 +2018,7 @@ it('polls the detail job to committed and surfaces detail beats without remount 
     await user.type(screen.getByLabelText('Title'), 'Detail tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     expect(await screen.findByText(/Overview stage: committed/)).toBeTruthy()
     expect(screen.queryByText('Detail beat appears')).toBeNull()
 
@@ -1996,6 +2126,7 @@ it('discards detail polling after a work switch (T9.3 r2)', async () => {
     await user.type(screen.getByLabelText('Title'), 'Detail tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     expect(await screen.findByText(/Overview stage: committed/)).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Request chapter detail' }))
     expect(await screen.findByRole('button', { name: /Requesting detail/ })).toBeTruthy()
@@ -2006,6 +2137,7 @@ it('discards detail polling after a work switch (T9.3 r2)', async () => {
     // then the bundled card reopens the demo.
     await user.click(screen.getByRole('button', { name: 'Sagabreaker home' }))
     await user.click(await screen.findByRole('button', { name: /Open the bundled demo/ }))
+    await showAtlasPanel(user)
     expect(await screen.findByText(/Bundled demo text/)).toBeTruthy()
     const settledJobs = jobGets
     // Past the next backoff tick: the stale poll must not fire again.
@@ -2086,6 +2218,7 @@ it('stops detail polling on unmount (T9.3 r3)', async () => {
     await user.type(screen.getByLabelText('Title'), 'Detail tale')
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
     expect(await screen.findByText(/Overview stage: committed/)).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Request chapter detail' }))
     expect(await screen.findByRole('button', { name: /Requesting detail/ })).toBeTruthy()
