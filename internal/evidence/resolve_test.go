@@ -316,3 +316,21 @@ func TestResolveNormalizesABookOnce(t *testing.T) {
 		t.Fatalf("%d bytes allocated for one quote in a book already read", r.AllocedBytesPerOp())
 	}
 }
+
+func TestWrappedQuote(t *testing.T) {
+	d, err := ingest.Paste("Chapter I\nMina rang the bell. “Who is there?” Teo slept. Teo slept.\nChapter II\nVale lied.")
+	check(t, err)
+	got, err := evidence.Resolve(d, 2, evidence.Candidate{Quote: `"Mina rang the bell."`})
+	if err != nil || got.Status != evidence.Exact || got.Passage.Highlight != "Mina rang the bell." {
+		t.Fatal(got, err)
+	}
+	// Marks that are in the book stay part of the passage.
+	if p := resolve(t, d, 2, evidence.Candidate{Quote: `"Who is there?"`}, evidence.Exact); p.Highlight != "“Who is there?”" {
+		t.Fatal(p)
+	}
+	resolve(t, d, 2, evidence.Candidate{Quote: `"Teo slept."`}, evidence.Ambiguous)
+	resolve(t, d, 1, evidence.Candidate{Quote: `"Vale lied."`}, evidence.Rejected) // beyond the limit
+	for _, q := range []string{`""`, `" "`, `"Mina rang the bell.`, `"Mina sang."`, `"Mina" rang "the bell."`} {
+		resolve(t, d, 1, evidence.Candidate{Quote: q}, evidence.Rejected)
+	}
+}

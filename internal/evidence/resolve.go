@@ -73,7 +73,30 @@ type Counts struct {
 // only one place it can be, so that passage is Exact: models often describe
 // the surroundings instead of copying them. A repeated quote whose anchors
 // match nothing stays Rejected.
+//
+// Models also wrap a copied passage in quotation marks of their own. Only when
+// the quote as given is Rejected, and one pair of double quotation marks
+// encloses all of it, the words inside are resolved by the same rules. The
+// passage returned is always the book's own text.
 func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
+	res, err := resolve(d, through, c)
+	if err != nil || res.Status != Rejected {
+		return res, err
+	}
+	quote, err := ingest.Normalize(c.Quote)
+	if err != nil {
+		return res, nil
+	}
+	inner, opened := strings.CutPrefix(quote.Value, `"`)
+	inner, closed := strings.CutSuffix(inner, `"`)
+	if !opened || !closed || strings.TrimSpace(inner) == "" || strings.Contains(inner, `"`) {
+		return res, nil
+	}
+	c.Quote = inner
+	return resolve(d, through, c)
+}
+
+func resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 	if d == nil || through < 1 || through > len(d.Chapters) {
 		return Result{}, ingest.ErrRange
 	}
