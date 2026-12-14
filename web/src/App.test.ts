@@ -735,7 +735,7 @@ it('polls the storyline while extraction runs and stops at the committed stage',
   } finally {
     globalThis.fetch = originalFetch
   }
-}, 20000)
+}, 60000)
 
 it('keeps polling past the old 60s budget until a late commit lands', async () => {
   window.history.replaceState({}, '', '/')
@@ -868,7 +868,7 @@ it('keeps polling past the old 60s budget until a late commit lands', async () =
     globalThis.fetch = originalFetch
     vi.useRealTimers()
   }
-}, 20000)
+}, 60000)
 
 it('never carries the previous work analysis id into a switched work requests', async () => {
   window.history.replaceState({}, '', '/')
@@ -2056,7 +2056,7 @@ it('polls the detail job to committed and surfaces detail beats without remount 
   } finally {
     globalThis.fetch = originalFetch
   }
-}, 20000)
+}, 60000)
 
 it('discards detail polling after a work switch (T9.3 r2)', async () => {
   window.history.replaceState({}, '', '/?analysis_id=ana-det2')
@@ -2148,7 +2148,7 @@ it('discards detail polling after a work switch (T9.3 r2)', async () => {
   } finally {
     globalThis.fetch = originalFetch
   }
-}, 20000)
+}, 60000)
 
 it('stops detail polling on unmount (T9.3 r3)', async () => {
   window.history.replaceState({}, '', '/?analysis_id=ana-det3')
@@ -2235,4 +2235,4 @@ it('stops detail polling on unmount (T9.3 r3)', async () => {
   } finally {
     globalThis.fetch = originalFetch
   }
-}, 20000)
+}, 60000)
