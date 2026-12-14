@@ -350,7 +350,7 @@
                 aria-label={`Open ${work.title}`}
                 onclick={() => void open(work)}
               >
-                <BookOpen size={17} />{busyId === work.id ? 'Opening&hellip;' : 'Open'}
+                <BookOpen size={17} />{busyId === work.id ? 'Opening…' : 'Open'}
               </button>
             </article>
           {/each}
@@ -362,7 +362,7 @@
     <section class="own" aria-labelledby="own-title">
       <h2 id="own-title">Your own books</h2>
       <p class="section-lede">
-        Upload a UTF-8 text or EPUB file up to 5&nbsp;MiB, paste the text, or reopen a book by its
+        Upload a UTF-8 text or EPUB file up to 50&nbsp;MB, paste the text, or reopen a book by its
         ID. You&rsquo;ll see the token estimate &mdash; the size against Savant&rsquo;s 4M context
         &mdash; before anything is imported.
       </p>
