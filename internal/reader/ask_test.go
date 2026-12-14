@@ -417,3 +417,38 @@ func TestClaimsIncludePreamblesAndLaterWholeWords(t *testing.T) {
 		}
 	}
 }
+
+// Real editions wrap their lines and use curly marks; the model's copy does
+// neither. Such an answer is the book's wording. A changed word is not, nor is
+// part of a word.
+func TestAnswersAcrossLineBreaks(t *testing.T) {
+	const source = "Chapter I\nAll the time the roses in her cheeks are fading, and\nshe gets weaker day by day. “‘Rache,’ is the German for\n‘revenge,’” said Holmes."
+	for _, tc := range []struct{ answer, quote, want string }{
+		{"the roses in her cheeks are fading, and she gets weaker", "All the time the roses in her cheeks are fading, and she gets weaker day by day.", "the roses in her cheeks are fading, and she gets weaker"},
+		{"'Rache,' is the German for 'revenge,'", "'Rache,' is the German for 'revenge,'", "‘Rache,’ is the German for ‘revenge,’"},
+		{"the roses in his cheeks are fading", "All the time the roses in her cheeks are fading, and she gets weaker day by day.", reader.Insufficient},
+		{"fading, and she get", "All the time the roses in her cheeks are fading, and she gets weaker day by day.", reader.Insufficient},
+	} {
+		ctx := t.Context()
+		db := library(t, t.TempDir())
+		_, _, q := setupAsk(t, db, func(*http.Request) (*http.Response, error) {
+			return response(fmt.Sprintf(`{"claims":[{"answer":%q,"source":{"quote":%q}}]}`, tc.answer, tc.quote))
+		})
+		w, err := db.CreateWork(ctx, owner, "Book", []byte(source))
+		check(t, err)
+		_, err = db.IndexWork(ctx, owner, w.ID)
+		check(t, err)
+		session, err := db.CreateSession(ctx, owner, w.ID)
+		check(t, err)
+		scope, err := db.Scope(ctx, owner, session)
+		check(t, err)
+		record, _, err := q.Create(ctx, owner, "wrapped", store.QuestionInput{WorkID: w.ID, SessionID: session, ScopeRevision: scope.Revision, Question: "What happens?"})
+		check(t, err)
+		check(t, q.Run(ctx, owner, record.ID, nil))
+		snap, err := q.Get(ctx, owner, record.ID)
+		check(t, err)
+		if snap.Answer != tc.want {
+			t.Errorf("%q: answer %q, want %q", tc.answer, snap.Answer, tc.want)
+		}
+	}
+}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/evidence"
+	"github.com/nrynss/sagabreaker/internal/ingest"
 	"github.com/nrynss/sagabreaker/internal/savant"
 	"github.com/nrynss/sagabreaker/internal/store"
 	"github.com/nrynss/sagabreaker/prompts"
@@ -247,22 +248,36 @@ func verifyClaims(v *View, claims []claim) ([]string, []evidence.Result, error) 
 	return answers, results, nil
 }
 
+// answerSpan finds the answer inside its verified passage and returns the
+// book's own words. It compares the same normalized forms as the quote check:
+// source lines are wrapped and use curly marks, and the model's copy does not.
+// Line breaks in the result become spaces.
 func answerSpan(p *evidence.Passage, s string) (string, bool) {
-	s = strings.TrimSpace(s)
-	if s == "" || len(s) > 2048 {
+	if len(strings.TrimSpace(s)) > 2048 {
 		return "", false
 	}
-	first, _ := utf8.DecodeRuneInString(s)
-	last, _ := utf8.DecodeLastRuneInString(s)
+	answer, err := ingest.Normalize(s)
+	if err != nil || answer.Value == "" {
+		return "", false
+	}
+	text, err := ingest.Normalize(p.Highlight)
+	if err != nil {
+		return "", false
+	}
 	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) }
-	for offset := 0; offset < len(p.Highlight); {
-		pos := strings.Index(p.Highlight[offset:], s)
+	for offset := 0; offset < len(text.Value); {
+		pos := strings.Index(text.Value[offset:], answer.Value)
 		if pos < 0 {
 			break
 		}
 		start := offset + pos
-		end := start + len(s)
-		left, right := p.Highlight[:start], p.Highlight[end:]
+		offset = start + 1 // Keep overlapping matches eligible.
+		span, err := text.Original(ingest.Range{Start: start, End: start + len(answer.Value)})
+		if err != nil {
+			continue
+		}
+		found := p.Highlight[span.Start:span.End]
+		left, right := p.Highlight[:span.Start], p.Highlight[span.End:]
 		if left == "" {
 			left = p.Before
 		}
@@ -271,11 +286,12 @@ func answerSpan(p *evidence.Passage, s string) (string, bool) {
 		}
 		before, _ := utf8.DecodeLastRuneInString(left)
 		after, _ := utf8.DecodeRuneInString(right)
+		first, _ := utf8.DecodeRuneInString(found)
+		last, _ := utf8.DecodeLastRuneInString(found)
 		if word(before) && word(first) || word(last) && word(after) {
-			offset = start + 1 // Keep overlapping matches eligible.
 			continue
 		}
-		return p.Highlight[start:end], true
+		return strings.Join(strings.Fields(found), " "), true
 	}
 	return "", false
 }
