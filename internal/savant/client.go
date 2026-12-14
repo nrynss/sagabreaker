@@ -108,6 +108,9 @@ func (c *Client) attempt(ctx context.Context, p prepared, emit func(string) erro
 		if reply.StatusCode == 429 {
 			return ErrRateLimit
 		}
+		if reply.StatusCode == http.StatusRequestEntityTooLarge {
+			return ErrTooLong
+		}
 		return ErrFailed
 	}
 	kind, _, err := mime.ParseMediaType(reply.Header.Get("Content-Type"))

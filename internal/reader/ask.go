@@ -122,7 +122,11 @@ func (q *Questions) Run(ctx context.Context, owner, ref string, notify func(stor
 		if runErr != nil {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			if err := advance(cleanup, store.QuestionDelta{Kind: "failed"}); err != nil {
+			delta := store.QuestionDelta{Kind: "failed"}
+			if savant.ReaderMessage(runErr) != "" {
+				delta.Reason = "too_long"
+			}
+			if err := advance(cleanup, delta); err != nil {
 				runErr = errors.Join(runErr, err)
 			}
 		}

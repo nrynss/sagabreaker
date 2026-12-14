@@ -869,6 +869,8 @@ func failureCode(err error) string {
 		return "incomplete"
 	case errors.Is(err, store.ErrNotFound):
 		return "not_found"
+	case savant.ReaderMessage(err) != "":
+		return "too_long"
 	default:
 		return ""
 	}

@@ -53,9 +53,14 @@ type Request struct {
 }
 
 type Budget struct {
-	RequestBytes    int
+	RequestBytes int
+	// InputUpperBound is a hard upper bound used only to reserve cost: one
+	// token per encoded byte plus framing. Never use it to decide fit.
 	InputUpperBound int
-	OutputLimit     int // reasoning included
+	// EstimatedInputTokens is the calibrated, deliberately cautious estimate
+	// used to decide whether the request fits the window (see tokens.go).
+	EstimatedInputTokens int
+	OutputLimit          int // reasoning included
 }
 
 type prepared struct {
@@ -117,10 +122,15 @@ func prepare(req Request) (prepared, error) {
 	if err != nil {
 		return prepared{}, ErrInvalid
 	}
-	// In the absence of a provider tokenizer, reserve one token per encoded
-	// byte plus framing. Deliberately decline uncertain fits, never truncate.
-	p.budget = Budget{RequestBytes: len(p.body), InputUpperBound: len(p.body) + 1024, OutputLimit: req.MaxOutputTokens}
-	if len(p.body) > MaxRequestBytes || p.budget.InputUpperBound+req.MaxOutputTokens > ContextTokens {
+	// Reserve cost at one token per encoded byte plus framing, a bound that
+	// cannot be undercut. Decide fit separately from the calibrated estimate.
+	// Never truncate to make a request fit.
+	latin, other := ScriptBytes(string(p.body))
+	p.budget = Budget{
+		RequestBytes: len(p.body), InputUpperBound: len(p.body) + 1024, OutputLimit: req.MaxOutputTokens,
+		EstimatedInputTokens: EstimateTokens(latin, other) + FramingTokens,
+	}
+	if len(p.body) > MaxRequestBytes || p.budget.EstimatedInputTokens+req.MaxOutputTokens > ContextTokens {
 		return prepared{}, ErrOversize
 	}
 	return p, nil

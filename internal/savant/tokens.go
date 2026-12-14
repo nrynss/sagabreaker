@@ -1,0 +1,81 @@
+package savant
+
+import (
+	"errors"
+	"unicode/utf8"
+)
+
+// Two different questions need two different numbers, and they must not be
+// mixed up.
+//
+//   - Cost reservation (Budget.InputUpperBound) is a hard upper bound: one
+//     token per encoded request byte plus framing. A token never spans less
+//     than one byte, so the bound cannot be exceeded and a hold never
+//     under-reserves.
+//   - Fit (Budget.EstimatedInputTokens) asks whether the request is likely to
+//     sit inside the 4M-token window. A byte bound would call the 4.3 MB King
+//     James Bible oversize when it is roughly a million tokens, so this is a
+//     calibrated estimate with a deliberate margin.
+//
+// Calibration comes from live Savant input counts for English prose
+// (docs/operations.md, T9.3): Alice 3.66, Dracula 3.82 and Frankenstein 4.14
+// bytes per token. Latin-script text is therefore counted at 3.0 bytes per
+// token, which is at least 18% (3.66 / 3.0 = 1.22) more tokens than the worst
+// measurement. That also leaves room for verse numbers, punctuation and other
+// text that tokenizes denser than prose. Text outside Latin script has no
+// measurement and tokenizers spend far more tokens per byte on it (a
+// two-byte Cyrillic or Greek letter, or a three-byte CJK character, is often
+// one token or more), so it is counted at the conservative 1 byte per token.
+// Both ratios are mirrored by web/src/lib/ingest/client.ts and pinned to the
+// shared cases in testdata/tokens/estimate_cases.json.
+const (
+	LatinBytesPerToken = 3
+	OtherBytesPerToken = 1
+	// FramingTokens covers the wrapper fields and instructions' framing.
+	FramingTokens = 1024
+)
+
+// ErrTooLong is returned when the provider itself rejects a request as too
+// long, after the local estimate allowed it. SubQ's published documentation
+// (docs.subq.ai FAQ, rate limits and Responses API pages) names no error code
+// or status for this case, so only the generic HTTP 413 Payload Too Large is
+// recognised and every other rejection stays ErrFailed.
+var ErrTooLong = errors.New("savant: provider rejected the request as too long")
+
+// isLatin is the "mostly Latin script" classifier shared with the web app:
+// Basic Latin through Latin Extended-B, Latin Extended Additional and general
+// punctuation (curly quotes, dashes).
+func isLatin(r rune) bool {
+	return r <= 0x24F || (r >= 0x1E00 && r <= 0x1EFF) || (r >= 0x2000 && r <= 0x206F)
+}
+
+// ScriptBytes splits the UTF-8 length of s into Latin-script and other bytes.
+func ScriptBytes(s string) (latin, other int) {
+	for _, r := range s {
+		n := utf8.RuneLen(r)
+		if n < 0 {
+			n = 3
+		}
+		if isLatin(r) {
+			latin += n
+		} else {
+			other += n
+		}
+	}
+	return latin, other
+}
+
+// EstimateTokens is the fit estimate for text of the given byte counts,
+// without framing.
+func EstimateTokens(latinBytes, otherBytes int) int {
+	return (latinBytes+LatinBytesPerToken-1)/LatinBytesPerToken + (otherBytes+OtherBytesPerToken-1)/OtherBytesPerToken
+}
+
+// ReaderMessage is the text a reader sees when a request cannot fit. It
+// returns "" for any other error.
+func ReaderMessage(err error) string {
+	if errors.Is(err, ErrOversize) || errors.Is(err, ErrTooLong) {
+		return "This book is too long to read in one go. Savant reads up to about 4 million tokens at once, and the text, the question and the reply have to fit. Nothing was cut."
+	}
+	return ""
+}

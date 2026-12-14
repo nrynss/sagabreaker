@@ -624,6 +624,8 @@ func detailFailureCode(err error) string {
 		return "incomplete"
 	case errors.Is(err, savant.ErrOutput):
 		return "output"
+	case savant.ReaderMessage(err) != "":
+		return "too_long"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
 	default:
