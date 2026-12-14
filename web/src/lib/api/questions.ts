@@ -19,6 +19,18 @@ interface Snapshot extends Answer {
   input: { work_id: string; session_id: string; scope_revision: number }
 }
 
+/**
+ * Scope line for a live answer: what Savant was actually sent for
+ * that answer. `through` is the frozen submission-time limit
+ * (0 = whole work), never the reader's current limit.
+ */
+export function savantScopeLine(through: number | undefined): string {
+  if (through === undefined || !Number.isSafeInteger(through) || through < 0) return ''
+  if (through === 0) return 'Savant read the whole book for this answer'
+  if (through === 1) return 'Savant read chapter 1 for this answer'
+  return `Savant read chapters 1 to ${through} for this answer`
+}
+
 interface Delta {
   revision: number
   kind: 'running' | 'text' | 'citations' | 'complete' | 'failed'
