@@ -9,6 +9,7 @@ import (
 	"iter"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -38,6 +39,10 @@ type Document struct {
 	Volumes     []Volume
 	Chapters    []Chapter
 	source      string
+	// normalized keeps each chapter's normalized text for this Document's
+	// lifetime (one request or job), so checking many quotes reads a long book
+	// once instead of once per quote.
+	normalized sync.Map // Range -> Text
 }
 
 // Excerpt never returns publisher material outside the indexed body.
