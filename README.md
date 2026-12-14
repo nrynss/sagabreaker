@@ -6,11 +6,21 @@ Built for the SubQ Savant competition context described in the [implementation p
 
 ## Live production reader
 
-The deployed reader is live at **https://sagabreaker.nryn.dev** (production, status: live since T8.8). Release identity: container image `sha256:7d7e6a7fa494733bab41068bcde00aedb100fafdfeb9ef15a988135964bf4bfa` (the T8.9 alias-drop + recap-filter + per-character fixes, built from the `codex/t8-9-demo-finalize` working tree on base `2749bb27bc5f1b78583a2612d3ff911e9efc34c2`, the `main` merge of PR #76; rollback images retained on the host). Verify with `curl https://sagabreaker.nryn.dev/healthz` → `{"provider":"configured","status":"ok"}`.
+The deployed reader is live at **https://sagabreaker.nryn.dev** (production, live since T8.8). T9.12 shipped the redesigned reader from commit `a537f557ca3e0d1384a9ccfde46ce2d588376cc8` as image `sha256:d203b15e2ba1e9acdf3e8346ffd5c7cf6bb652ab180c63b83b3490389e5eff48` (embedded UI asset `index-CVwyiRC2.js`); during verification a later `t922` build (`sha256:8aacf10f55bb9f7601b21bf53168ca750ac0252c4f4735344cd98191dea2c8f8`) became the running image with the same UI asset. Release identity, backup and rollback steps are in [operations](docs/operations.md) (T9.12). Verify with `curl https://sagabreaker.nryn.dev/healthz` → `{"provider":"configured","status":"ok"}`.
 
-Honest access note: the site loads and the source text of a public edition can be opened by Book ID, but the passcode-gated actions (atlas unlock/provisioning for a remote book, questions, recap generation) require the reader passcode held by the operator — a first visit shows the unlock prompt rather than loading a remote atlas. The bundled fixture books on the landing page need no passcode. A recorded production demo video is **recorded and stored, not yet published** (final take completed 2026-12-13 — see [demo](docs/demo.md)); the owner publishes it and fills the video URL in [submission](docs/submission.md).
+Honest access note: a fresh visitor on desktop or phone can browse the public library, open a book, choose a spoiler limit, read, ask and open verified quotes **with no passcode prompt** — public works and their questions are passcode-free. The operator passcode is a break-glass for private books and other live actions. The recorded demo video predates the reader redesign and no longer matches the live UI scene-for-scene ([demo](docs/demo.md)); it is recorded and stored but not published, and the owner publishes it and fills the video URL in [submission](docs/submission.md).
 
 [Task Board](https://github.com/users/nrynss/projects/3/views/1) · [Issues Table](https://github.com/users/nrynss/projects/3/views/2) · [Implementation plan](docs/implementation.md) · [Task index](docs/tasks.md)
+
+## The reader today (T9.12)
+
+- **Landing:** hero, Savant explanation and an 18-edition public library shelf with realistic token estimates (the King James Bible shows its 66 books).
+- **First open:** *What brings you to this book?* chooses the spoiler limit before any atlas, answer or source renders. *Starting it* restricts Savant to chapter 1; *Read it, or don't mind spoilers* opens the whole work; *Coming back to it* picks a chapter and a recap.
+- **Centre pane:** chapter text is the main surface; the story atlas is one **Read / Atlas** switch away. **Ask the book** sits beside it, and a verified citation opens the exact passage highlighted in the centre pane — no chapter-text popup.
+- **Ask:** change the single limit at any time with **Savant reads**; raising it never happens silently. **Find phrase** is a local, free passage search.
+- **Peek:** a limited reader can ask to **Show everything**; a warning explains the spoiler and the decline path changes nothing. Nothing broadens on its own.
+- **Reading settings:** the **T** control offers text size, line spacing, margins and page theme, and the reader's place is remembered.
+- **Accessibility:** the reader targets WCAG 2.2 AA; the audit and fixes are tracked in [issue #92](https://github.com/nrynss/sagabreaker/issues/92).
 
 ## Try the fixture demo (no key, no network)
 
@@ -31,11 +41,11 @@ SAGABREAKER_FIXTURE=true ./sagabreaker
 # then open http://127.0.0.1:8080
 ```
 
-In the reader, choose **Open book**, upload or paste [The Bell Book](testdata/stories/the-bell-book.txt), set **Read through chapter** to `2`, and press **Start reading**. Then, in **Ask the book**:
+In the reader, choose **Open book** and upload or paste [The Bell Book](testdata/stories/the-bell-book.txt). The first open asks *What brings you to this book?* — choose **Coming back to it → chapter 2** for the spoiler-safe path (or *Starting it* for chapter 1). The chapter text fills the centre reading pane and **Ask the book** sits beside it; change the limit later with **Savant reads** in Ask, open a verified citation to jump to the passage, and use the **T** button for text size and page theme. Then:
 
 - Ask `Where is Teo?` — the fixture answers from the visible prefix and the verified quote opens the original passage in chapter 2.
 - Ask `Who is Wren really?` at the same limit — the answer is the insufficient-evidence text, because chapter 4 is outside the permitted prefix.
-- Reopen the same book with **Read through chapter** left blank (whole book) and ask again — only then does the answer reveal the chapter-4 identity. That reopening is the deliberate reveal in the [demo script](docs/demo.md); do not present the bundled web-only fixture as spoiler-safe, because its question panel searches the whole work with no spoiler limit ([web/README.md](web/README.md)).
+- Reopen the same book choosing **Read it, or don't mind spoilers** (whole book) and ask again — only then does the answer reveal the chapter-4 identity. That reopening is the deliberate reveal in the [demo script](docs/demo.md); do not present the bundled web-only fixture as spoiler-safe, because its question panel searches the whole work with no spoiler limit ([web/README.md](web/README.md)).
 
 For a deployed shape instead of a bare binary, the Docker/Compose path, corpus precompute flow, backup/restore and health routes are documented in [Operations](docs/operations.md):
 

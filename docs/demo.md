@@ -8,6 +8,39 @@ reveal answer, and finish in the storyline/relationships atlas. Narration is
 spoken/burned-in by the presenter using the beats below; the recording
 itself is the UI as-is, with no added overlays.
 
+> **T9.12 caveat — the recording predates the reader redesign.** The MP4
+> was recorded on 2026-12-13 against the T8.9 reader. The T9.6–T9.11
+> redesign is now live, and frames extracted from `web/public/demo.mp4`
+> were compared with fresh desktop (1280×800) and phone (390×844)
+> screenshots on 2026-12-14: the video **does not match the live reader
+> scene-for-scene**. Differences, all of them in the recording, not the
+> live site:
+>
+> - **No landing page.** The video opens straight into a book; the live
+>   reader starts on a hero, a Savant section and an 18-edition library
+>   shelf (with realistic token estimates, including the Bible's 66
+>   books).
+> - **Centre surface changed.** The video's centre is the *Story atlas*
+>   constellation graph; the live centre is the chapter text reading
+>   pane by default, with the atlas behind a **Read / Atlas** switch.
+> - **No opening question or spoiler-limit choice.** The video uses the
+>   old *Open book → Book ID* + unlock prompt; the live reader asks
+>   *What brings you to this book?* on first open and sets the limit
+>   before any atlas, answer or source renders.
+> - **Chapter text is no longer a popup.** In the video the chapter 4
+>   reveal appears in a side dialog; the live reader highlights the
+>   verified passage in the centre pane with **Ask** beside it.
+> - **No Ask limit control, peek warning or reading settings.** The live
+>   **Savant reads** select, *Show everything* spoiler warning and **T**
+>   text-size/theme popover have no counterpart in the recording.
+> - **Old announcements gone.** Frames show *Scope changed. Selection
+>   cleared.*; the live reader no longer announces a no-op scope switch.
+>
+> Re-recording, publishing and submission remain **owner actions**. T9.12
+> did not re-record or publish the video, and did not edit the MP4; the
+> beat table below still describes the recorded take, not a current
+> walkthrough of the live UI.
+
 > **Recording status (2026-12-13): COMPLETED and stored — not yet
 > published.** Final take (rerun 5, Δ3/3, ledger 22 → 25) filmed every
 > beat in one continuous fresh-profile take: unlock → Q1 + citation →
