@@ -321,3 +321,65 @@ it('shows no chapter-4 reveal in the Bell Book at chapter 2, and clears stale an
   expect(screen.queryByText('Who is Wren?')).toBeNull()
   expect(document.body.textContent).not.toContain('Lúcia Vale')
 })
+
+it.each([
+  ['lifts it to the whole book', '0', 0],
+  ['moves it to another chapter', '3', 3],
+])('prepares the atlas again when a public reader %s', async (_name, option, through) => {
+  const user = userEvent.setup()
+  remember('returning', 2)
+  mockBell()
+  // A public edition whose atlas stays pending, limit by limit, until
+  // extraction is requested at that limit; chapter 2 ends uncertain.
+  const bellFetch = globalThis.fetch
+  const started: number[] = []
+  let revision = 1
+  let limit = 0
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const at = limit
+      if (url.includes('/analyses')) {
+        if (JSON.parse(String(init?.body ?? '{}')).start === true) started.push(at)
+        return Response.json({
+          analysis_id: 'ana',
+          work_id: id,
+          session_id: session,
+          created: started.length === 1,
+          extraction: at === 2 ? 'uncertain' : 'committed',
+        })
+      }
+      if (url.includes('/atlas') && !url.includes('/atlas/')) {
+        const done = started.includes(at) && at !== 2
+        const status = at === 2 ? 'uncertain' : done ? 'committed' : 'pending'
+        return Response.json({
+          ...atlas(at),
+          scope_revision: revision,
+          partial: !done,
+          overview: done ? atlas(at).overview : null,
+          stages: [{ stage: 'overview', status, through_chapter: at }],
+        })
+      }
+      const response = await bellFetch(input, init)
+      if (init?.method !== 'POST' || !response.ok || url.includes('/questions')) return response
+      const body = await response.json()
+      if (typeof body.through !== 'number') return Response.json(body)
+      revision = body.revision
+      limit = body.through
+      return Response.json({ ...body, public: true })
+    }),
+  )
+  render(App)
+  await openPasted(user)
+  await vi.waitFor(() => expect(started).toEqual([2]))
+  await user.click(await screen.findByRole('button', { name: 'Atlas' }))
+  expect(await screen.findByText(/Overview stage: uncertain/)).toBeTruthy()
+  await user.selectOptions(
+    await screen.findByRole('combobox', { name: 'Savant reads through chapter' }),
+    option,
+  )
+  await vi.waitFor(() => expect(started).toEqual([2, through]))
+  await vi.waitFor(() => expect(screen.queryByText(/Overview stage: (pending|uncertain)/)).toBeNull())
+  expect((await screen.findAllByRole('button', { name: /Wren/ })).length).toBeGreaterThan(0)
+})
