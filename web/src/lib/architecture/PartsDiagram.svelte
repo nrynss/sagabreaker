@@ -5,7 +5,7 @@
 <Diagram
   id="parts"
   title="A work too long for one call"
-  description="A flow from top to bottom. The permitted text is too long for one call, so your limit is applied first and the text is then cut at volume or chapter breaks. Four parts are drawn in a two-by-two grid, each labelled as its own call with its own check. A rule under them says the cost is reserved for all of it before the first call. One last call then combines the checked results and never sees the book. The last block says the reader is told that Savant read this in N parts. A note under the drawing says a failed part is named and finished parts are kept."
+  description="A flow from top to bottom. You ask about a text too long for one call, so your limit is applied first and the text is then cut at volume or chapter breaks. Four parts are drawn in a two-by-two grid, each labelled as its own call with its own check. A rule under them says the cost is reserved for all of it before the first call. One last call then combines the checked results and never sees the book. The last block says the reader is told that Savant read this in N parts. A note under the drawing says a failed part is named and finished parts are kept."
   caption="Two to four parts, each checked against its own text, and one last call that only chooses among what was already checked."
   height={450}
 >

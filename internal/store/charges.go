@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"regexp"
 	"strings"
@@ -45,7 +46,13 @@ type Limits struct{ Public, Reader, Work, Admin cost.Price }
 type Billing struct {
 	Ref, Reader, Work string
 	Admin             bool
+	// Hold names a reservation made by ReserveHolds that this call replaces.
+	Hold string
 }
+
+// HoldPrefix marks reservations for calls that have not been sent. Unlike a
+// pending charge, such a row never stands for possibly paid work.
+const HoldPrefix = "hold_"
 
 func (p Rates) price(input, cached, output int64) (cost.Price, error) {
 	if p.input < 0 || p.cached < 0 || p.output < 0 || p.model != savant.Model {
@@ -70,6 +77,59 @@ func (p Rates) price(input, cached, output int64) (cost.Price, error) {
 // ReserveCharge serializes the Keel budget check and durable hold in one
 // SQLite write transaction. Pending calls never expire automatically.
 func (s *Store) ReserveCharge(ctx context.Context, b Billing, limits Limits, p Rates, bound savant.Budget) error {
+	tx, err := s.db.BeginWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if b.Hold != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE inference_charges SET actual=0 WHERE ref=? AND actual IS NULL`, b.Hold); err != nil {
+			return err
+		}
+	}
+	if err := reserveCharge(ctx, tx, b, limits, p, bound); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ReserveHolds reserves several future calls for one reader and work, or none
+// of them. The calls have not been sent, so ReleaseHolds may free them.
+func (s *Store) ReserveHolds(ctx context.Context, b Billing, refs []string, limits Limits, p Rates, bounds []savant.Budget) error {
+	if len(refs) == 0 || len(refs) != len(bounds) {
+		return ErrInvalid
+	}
+	tx, err := s.db.BeginWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for i, ref := range refs {
+		if !strings.HasPrefix(ref, HoldPrefix) {
+			return ErrInvalid
+		}
+		b.Ref = ref
+		if err := reserveCharge(ctx, tx, b, limits, p, bounds[i]); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ReleaseHolds frees the holds that no call has replaced.
+func (s *Store) ReleaseHolds(ctx context.Context, refs []string) error {
+	for _, ref := range refs {
+		if !strings.HasPrefix(ref, HoldPrefix) {
+			return ErrInvalid
+		}
+		if _, err := s.db.Writer().ExecContext(ctx, `UPDATE inference_charges SET actual=0 WHERE ref=? AND actual IS NULL`, ref); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reserveCharge(ctx context.Context, tx *sql.Tx, b Billing, limits Limits, p Rates, bound savant.Budget) error {
 	if strings.TrimSpace(b.Ref) == "" || strings.TrimSpace(b.Reader) == "" || strings.TrimSpace(b.Work) == "" || bound.InputUpperBound <= 0 || bound.OutputLimit <= 0 {
 		return ErrInvalid
 	}
@@ -89,11 +149,6 @@ func (s *Store) ReserveCharge(ctx context.Context, b Billing, limits Limits, p R
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginWrite(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	reader, work := sha256.Sum256([]byte(b.Reader)), sha256.Sum256([]byte(b.Work))
 	var day string
 	if err := tx.QueryRowContext(ctx, "SELECT date('now')").Scan(&day); err != nil {
@@ -148,7 +203,7 @@ func (s *Store) ReserveCharge(ctx context.Context, b Billing, limits Limits, p R
 	} else if n == 0 {
 		return ErrConflict
 	}
-	return tx.Commit()
+	return nil
 }
 
 func reserve(limit, used, estimate cost.Price) error {

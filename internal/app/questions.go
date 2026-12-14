@@ -18,6 +18,20 @@ func (s *Settings) questions(getenv func(string) string) error {
 		return nil
 	}
 	s.apiKey = strings.TrimSpace(getenv("SUBQ_API_KEY"))
+	for name, at := range map[string]*int{
+		"SAGABREAKER_CALL_TOKENS": &s.split.CallTokens,
+		"SAGABREAKER_PART_TOKENS": &s.split.PartTokens,
+	} {
+		raw := strings.TrimSpace(getenv(name))
+		if raw == "" {
+			continue
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 || n > savant.ContextTokens {
+			return errors.New(name + " must be a positive token count within Savant's window")
+		}
+		*at = n
+	}
 	raw := getenv("SAGABREAKER_LIVE_QUESTIONS")
 	if raw == "" {
 		return nil
@@ -55,12 +69,11 @@ func (s *Settings) questions(getenv func(string) string) error {
 }
 
 // admissionSlots is the provider concurrency for every admission
-// mode. It must stay at 2: analysis.NewAdmission reserves one of the
-// slots for interactive classes (questions, recaps, selected-chapter
-// detail) whenever Slots > 1, which is what guarantees a blocked
-// background extraction (e.g. a provisioned overview) can never
-// starve a question in production. Slots: 1 would reserve nothing.
-const admissionSlots = 2
+// mode. analysis.NewAdmission reserves one slot for interactive classes
+// (questions, recaps, selected-chapter detail) whenever Slots > 1, so
+// background extraction can never starve a question in production. The
+// other three let the parts of a long text be read at the same time.
+const admissionSlots = 4
 
 func (s Settings) admission(db *store.Store) (*analysis.Admission, error) {
 	if s.Fixture {
@@ -73,5 +86,5 @@ func (s Settings) admission(db *store.Store) (*analysis.Admission, error) {
 	if s.passcode == "" {
 		return nil, nil
 	}
-	return analysis.NewAdmission(db, analysis.AdmissionConfig{Slots: admissionSlots, PerMinute: 6, Rates: s.rates, Provider: savant.Config{APIKey: s.apiKey}})
+	return analysis.NewAdmission(db, analysis.AdmissionConfig{Slots: admissionSlots, PerMinute: 6, Rates: s.rates, Split: s.split, Provider: savant.Config{APIKey: s.apiKey}})
 }

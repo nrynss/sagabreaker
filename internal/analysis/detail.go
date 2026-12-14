@@ -726,6 +726,52 @@ type StageStatus struct {
 	RangeHi   int    `json:"range_hi"`
 	Through   int    `json:"through_chapter"`
 	KeelJobID string `json:"keel_job_id,omitempty"`
+	// Parts is set on an overview that needed several calls, in book order.
+	Parts []PartStatus `json:"parts,omitempty"`
+}
+
+// PartStatus is the state of one part of a long text.
+type PartStatus struct {
+	RangeLo int    `json:"range_lo"`
+	RangeHi int    `json:"range_hi"`
+	Status  string `json:"status"`
+}
+
+// foldParts reports the parts of a split overview on the overview itself.
+// Until the combined overview has a row, its status is that of its parts:
+// uncertain, then running, then failed, as any of them is.
+func (s *DetailService) foldParts(ctx context.Context, owner string, st *StageStatus, overview, rows []store.StageJob) {
+	if len(rows) == 0 || st.Revision > 0 && !strings.HasSuffix(overview[len(overview)-1].StageVersion, PartsSuffix) {
+		return
+	}
+	// Rows of an earlier way of cutting the text carry another plan hash.
+	plan := rows[len(rows)-1].RegistryHash
+	seen := make(map[string]int)
+	for _, row := range rows {
+		if row.RegistryHash != plan {
+			continue
+		}
+		part := PartStatus{RangeLo: row.RangeLo, RangeHi: row.RangeHi, Status: row.Status}
+		if row.Revision > 0 {
+			part.Status = store.StageCommitted
+		} else if pending, err := s.db.HasPendingAttempt(ctx, owner, row.ID); err == nil && pending {
+			part.Status = store.StageUncertain
+		}
+		seen[part.Status]++
+		st.Parts = append(st.Parts, part)
+	}
+	sort.SliceStable(st.Parts, func(i, j int) bool { return st.Parts[i].RangeLo < st.Parts[j].RangeLo })
+	if len(overview) > 0 {
+		return
+	}
+	switch {
+	case seen[store.StageUncertain] > 0:
+		st.Status = store.StageUncertain
+	case seen[store.StageRunning] > 0 || seen[store.StageValidated] > 0:
+		st.Status = store.StageRunning
+	case seen[store.StageFailed] > 0:
+		st.Status = store.StageFailed
+	}
 }
 
 // knownAtlasStages are reported, in this order, even when no row
@@ -768,6 +814,8 @@ func (s *DetailService) StageStatuses(ctx context.Context, owner, analysisID str
 	for _, row := range rows {
 		byStage[row.Stage] = append(byStage[row.Stage], row)
 	}
+	partRows := byStage[OverviewPartStage]
+	delete(byStage, OverviewPartStage)
 	order := append([]string{}, knownAtlasStages...)
 	extra := make([]string, 0)
 	for stage := range byStage {
@@ -830,6 +878,9 @@ func (s *DetailService) StageStatuses(ctx context.Context, owner, analysisID str
 			if st.Status == "" {
 				st.Status = store.StagePending
 			}
+		}
+		if stage == "overview" {
+			s.foldParts(ctx, owner, &st, group, partRows)
 		}
 		out = append(out, st)
 	}

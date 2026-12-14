@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nrynss/keel/wire"
+	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/httpapi"
 	"github.com/nrynss/sagabreaker/internal/store"
 )
@@ -22,7 +23,9 @@ type Settings struct {
 	Fixture          bool
 	apiKey, passcode string
 	rates            store.Rates
-	email            *httpapi.EmailConfig
+	// split decides when a long text is read in several calls.
+	split analysis.SplitPolicy
+	email *httpapi.EmailConfig
 	// operators is the canonical-email publish allowlist (T9.2);
 	// empty means nobody can publish.
 	operators map[string]bool

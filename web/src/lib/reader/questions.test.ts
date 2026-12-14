@@ -315,6 +315,16 @@ it('formats the Savant scope line for whole, single and limited scopes', () => {
   expect(savantScopeLine(undefined)).toBe('')
 })
 
+it('says when a long text was read in parts and what is missing', () => {
+  expect(savantScopeLine(0, { parts: 3 })).toBe('Savant read the whole book in 3 parts for this answer')
+  expect(savantScopeLine(40, { parts: 2, missing: [] })).toBe(
+    'Savant read chapters 1 to 40 in 2 parts for this answer',
+  )
+  const line = savantScopeLine(0, { parts: 3, missing: [{ from: 11, to: 20 }] })
+  expect(line).toContain('chapters 11 to 20 could not be read')
+  expect(line).not.toContain('whole book')
+})
+
 function mockLiveAsk(snapshotPayload: unknown) {
   const live = connection()
   vi.spyOn(window, 'fetch')
@@ -547,4 +557,38 @@ it('aborts an in-flight question and shows none of its answer after a limit remo
   expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true)
   expect(screen.queryByText('Where is Teo?')).toBeNull()
   expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it('follows a reading in parts and names the chapters that failed', async () => {
+  const live = connection()
+  vi.spyOn(window, 'fetch')
+    .mockResolvedValueOnce(live.response)
+    .mockResolvedValueOnce(Response.json(snapshot))
+  const update = vi.fn()
+  const lost = vi.fn()
+  followQuestion(work, 'q', update, lost)
+  await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1))
+  const reading = { parts: 3, missing: [{ from: 2, to: 2 }] }
+  live.emit('reading', 3, { reading: { parts: 3 } })
+  live.emit('reading', 4, { reading })
+  live.emit('text', 5, { text: 'A' })
+  live.emit('complete', 6)
+  await vi.waitFor(() => expect(update.mock.lastCall?.[0].state).toBe('complete'))
+  expect(update.mock.lastCall?.[0]).toMatchObject({ answer: 'A', reading })
+  expect(lost).not.toHaveBeenCalled()
+})
+
+it('keeps the unread chapters when the whole answer fails', async () => {
+  const live = connection()
+  vi.spyOn(window, 'fetch')
+    .mockResolvedValueOnce(live.response)
+    .mockResolvedValueOnce(Response.json(snapshot))
+  const update = vi.fn()
+  followQuestion(work, 'q', update, vi.fn())
+  await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1))
+  const reading = { parts: 2, missing: [{ from: 1, to: 2 }] }
+  live.emit('reading', 3, { reading })
+  live.emit('failed', 4)
+  await vi.waitFor(() => expect(update.mock.lastCall?.[0].state).toBe('failed'))
+  expect(update.mock.lastCall?.[0].reading).toEqual(reading)
 })

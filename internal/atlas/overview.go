@@ -221,7 +221,24 @@ func (s *Service) Run(ctx context.Context, owner, analysisID, sessionID string) 
 		},
 	}
 
-	measureJobID, callsBefore, measureOK := s.measure(ctx, owner, scope, spec, prompt.Source)
+	fits, err := s.stages.Fits(spec)
+	if err != nil {
+		return Result{}, err
+	}
+	if !fits && s.stages.Split().Overviews {
+		combined, release, err := s.partsSpec(v.Context(), v, spec, doc)
+		defer release()
+		switch {
+		case err == nil:
+			spec = combined
+		case !errors.Is(err, savant.ErrOversize):
+			return Result{}, err
+		}
+	}
+	// A text still too long goes on as it is: the stage then refuses it before
+	// any call and records why.
+
+	measureJobID, callsBefore, measureOK := s.measure(ctx, owner, scope, spec)
 	out, err := s.stages.Run(v.Context(), spec)
 	if err != nil {
 		return Result{}, err
@@ -286,7 +303,7 @@ func (s *Service) Run(ctx context.Context, owner, analysisID, sessionID string) 
 // analysis.Stages.prepare does and reports how many provider attempts
 // it already has. Failures are not fatal: Run proceeds and falls back
 // to committed-before recovery evidence for its cache-hit signal.
-func (s *Service) measure(ctx context.Context, owner string, scope store.ReadingScope, spec analysis.Spec, source string) (string, int, bool) {
+func (s *Service) measure(ctx context.Context, owner string, scope store.ReadingScope, spec analysis.Spec) (string, int, bool) {
 	work, err := s.db.Work(ctx, owner, scope.WorkID)
 	if err != nil {
 		return "", 0, false
@@ -296,12 +313,12 @@ func (s *Service) measure(ctx context.Context, owner string, scope store.Reading
 		OwnerScope:    analysis.OwnerScopeFor(work.Public, owner, effective),
 		WorkID:        scope.WorkID,
 		EditionHash:   scope.EditionHash,
-		SourceHash:    analysis.SourceHashOf(source),
+		SourceHash:    analysis.SourceHashOf(spec.Source),
 		Model:         savant.Model,
 		Stage:         StageName,
-		StageVersion:  StageVersion,
-		PromptVersion: prompts.OverviewVersion,
-		SchemaName:    SchemaName,
+		StageVersion:  spec.StageVersion,
+		PromptVersion: spec.PromptVersion,
+		SchemaName:    spec.Schema.Name,
 		SchemaHash:    analysis.SchemaHashOf(spec.Schema),
 		RangeLo:       spec.RangeLo,
 		RangeHi:       spec.RangeHi,
@@ -314,8 +331,8 @@ func (s *Service) measure(ctx context.Context, owner string, scope store.Reading
 	}
 	row, err := s.db.CreateStageJob(ctx, owner, store.StageJobInput{
 		AnalysisID: spec.AnalysisID, Stage: StageName, CacheKey: key, ScopeKey: scope.CacheKey(),
-		SessionID: scope.ID, OwnerScope: parts.OwnerScope, StageVersion: StageVersion,
-		PromptVersion: prompts.OverviewVersion, SchemaName: SchemaName, SchemaHash: parts.SchemaHash,
+		SessionID: scope.ID, OwnerScope: parts.OwnerScope, StageVersion: spec.StageVersion,
+		PromptVersion: spec.PromptVersion, SchemaName: spec.Schema.Name, SchemaHash: parts.SchemaHash,
 		Model: savant.Model, RangeLo: spec.RangeLo, RangeHi: spec.RangeHi,
 		RegistryHash: spec.RegistryHash, Through: effective,
 	})

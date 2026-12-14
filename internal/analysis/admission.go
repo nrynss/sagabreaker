@@ -28,6 +28,7 @@ type AdmissionConfig struct {
 	Slots, PerMinute int
 	Rates            store.Rates
 	Limits           store.Limits
+	Split            SplitPolicy
 }
 
 type Admission struct {
@@ -37,6 +38,7 @@ type Admission struct {
 	client *savant.Client
 	rates  store.Rates
 	limits store.Limits
+	split  SplitPolicy
 }
 
 // NewAdmission is constructed once and shared by reader and background
@@ -65,7 +67,7 @@ func NewAdmission(db *store.Store, c AdmissionConfig) (*Admission, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Admission{db: db, client: client, gate: gate, rates: c.Rates, limits: c.Limits, pace: throttle.Config{Name: "subq-savant", PerMinute: c.PerMinute, Attempts: 1}}, nil
+	return &Admission{db: db, client: client, gate: gate, rates: c.Rates, limits: c.Limits, split: c.Split, pace: throttle.Config{Name: "subq-savant", PerMinute: c.PerMinute, Attempts: 1}}, nil
 }
 
 func (a *Admission) admit(ctx context.Context, task Task, call throttle.Call) error {

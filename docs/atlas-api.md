@@ -89,10 +89,10 @@ the existing one:
 only with `"start": true`, and then only the *overview* stage, at
 background (Extraction) admission priority — the same class corpus
 precompute uses — so a running extraction never starves interactive
-questions: production admission runs at `Slots: 2`, and the gate
+questions: production admission runs at `Slots: 4`, and the gate
 reserves one slot for interactive classes (questions, recaps,
 selected-chapter detail) whenever `Slots > 1` (at `Slots: 1` nothing
-is reserved — the app wiring pins 2 in every mode). `extraction`
+is reserved — the app wiring pins 4 in every mode, so three background calls can run at once). `extraction`
 reports:
 
 - `started` — a dispatch for this scope was accepted;

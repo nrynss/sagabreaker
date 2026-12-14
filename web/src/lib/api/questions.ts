@@ -14,6 +14,14 @@ export interface Answer {
   suggestions?: string[]
   /** On a failed answer: "too_long" when the request was refused as too large (usually the book is too long). */
   reason?: string
+  /** Set when the text was too long for one call and was read in parts. */
+  reading?: Reading
+}
+
+/** `missing` lists the chapters of parts that could not be read (inclusive, whole-book numbers). */
+export interface Reading {
+  parts: number
+  missing?: { from: number; to: number }[]
 }
 
 interface Snapshot extends Answer {
@@ -26,20 +34,31 @@ interface Snapshot extends Answer {
  * that answer. `through` is the frozen submission-time limit
  * (0 = whole work), never the reader's current limit.
  */
-export function savantScopeLine(through: number | undefined): string {
+export function savantScopeLine(through: number | undefined, reading?: Reading): string {
   if (through === undefined || !Number.isSafeInteger(through) || through < 0) return ''
-  if (through === 0) return 'Savant read the whole book for this answer'
-  if (through === 1) return 'Savant read chapter 1 for this answer'
-  return `Savant read chapters 1 to ${through} for this answer`
+  const what = through === 0 ? 'the whole book' : chapterRange(1, through)
+  if (!reading) return `Savant read ${what} for this answer`
+  const missing = reading.missing ?? []
+  if (!missing.length) return `Savant read ${what} in ${reading.parts} parts for this answer`
+  return `Savant read this in ${reading.parts} parts, but ${missingChapters(missing)} could not be read. This answer does not cover ${missing.length === 1 && missing[0].from === missing[0].to ? 'it' : 'them'}. Ask again to retry only what is missing.`
+}
+
+export function chapterRange(from: number, to: number): string {
+  return from === to ? `chapter ${from}` : `chapters ${from} to ${to}`
+}
+
+export function missingChapters(missing: { from: number; to: number }[]): string {
+  return missing.map((m) => chapterRange(m.from, m.to)).join(' and ')
 }
 
 interface Delta {
   revision: number
-  kind: 'running' | 'text' | 'citations' | 'complete' | 'failed'
+  kind: 'running' | 'reading' | 'text' | 'citations' | 'complete' | 'failed'
   text?: string
   citations?: Citation[]
   suggestions?: string[]
   reason?: string
+  reading?: Reading
 }
 
 export function submission(work: Work, chapter: number, question: string) {
@@ -102,6 +121,8 @@ function apply(current: Answer, delta: Delta): Answer {
   switch (delta.kind) {
     case 'running':
       return { ...next, state: 'running' }
+    case 'reading':
+      return { ...next, reading: delta.reading }
     case 'text':
       return { ...next, answer: current.answer + delta.text }
     case 'citations':
@@ -109,7 +130,7 @@ function apply(current: Answer, delta: Delta): Answer {
     case 'complete':
       return { ...next, state: 'complete', suggestions: delta.suggestions }
     case 'failed':
-      return { revision: delta.revision, state: 'failed', answer: '', reason: delta.reason }
+      return { revision: delta.revision, state: 'failed', answer: '', reason: delta.reason, reading: current.reading }
   }
 }
 
@@ -150,7 +171,7 @@ export function followQuestion(
 
   const stream = createEventStream(url + '/events', {
     maxEvents: 0,
-    events: ['reset', 'running', 'text', 'citations', 'complete', 'failed'],
+    events: ['reset', 'running', 'reading', 'text', 'citations', 'complete', 'failed'],
     terminal: ['complete', 'failed'],
     requestInit: { cache: 'no-store' },
     async catchUp() {

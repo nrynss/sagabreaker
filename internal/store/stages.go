@@ -491,6 +491,17 @@ func (s *Store) CallsForJob(ctx context.Context, owner, jobID string) ([]Call, e
 	return out, rows.Err()
 }
 
+// StageKeyCommitted reports whether any analysis already holds a committed
+// result for this cache key. The key pins the owner scope, so a private result
+// is only ever found by its own owner.
+func (s *Store) StageKeyCommitted(ctx context.Context, key string) (bool, error) {
+	var found bool
+	err := s.db.Reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analysis_jobs j
+	 JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id
+	 WHERE j.cache_key=? AND j.revision IS NOT NULL AND w.erasing=0)`, key).Scan(&found)
+	return found, err
+}
+
 // EarlierReplies returns the saved answers, newest first, that the same
 // request received under another stage version. Everything that shaped the
 // request must match, and so must the owner scope: a private or limited stage

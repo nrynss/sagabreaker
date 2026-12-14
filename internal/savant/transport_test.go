@@ -360,6 +360,18 @@ func TestDeadlineKeepsDiagnosis(t *testing.T) {
 	}
 }
 
+func TestRequestTimeoutEndsCall(t *testing.T) {
+	c, _ := serve(t, false, func(w http.ResponseWriter, r *http.Request) {
+		openStream(w)
+		<-r.Context().Done()
+	})
+	req := extraction()
+	req.Timeout = idleCutoff / 4
+	if _, err := c.Do(t.Context(), req, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+
 func TestDiagnosisRedactsUntrustedText(t *testing.T) {
 	c := &Client{transport: transport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}, "X-Request-Id": {"private book text"}},

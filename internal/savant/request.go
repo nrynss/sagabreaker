@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -50,7 +51,12 @@ type Request struct {
 	CacheKey                            string
 	MaxOutputTokens                     int
 	Schema                              *Schema // nil for questions
+	// Timeout ends the call, not the wait for a slot. Zero means CallTimeout.
+	Timeout time.Duration
 }
+
+// CallTimeout is how long one call may take. A whole book can need most of it.
+const CallTimeout = 15 * time.Minute
 
 type Budget struct {
 	RequestBytes int
