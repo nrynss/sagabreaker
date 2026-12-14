@@ -3599,7 +3599,7 @@ were recovered from their saved answers, with no new call.
 
 ### Mahabharata releases (2026-12-14)
 
-| | t924 | t925 | t926 (running) |
+| | t924 | t925 | t926 |
 |---|---|---|---|
 | Brings | T9.15, T9.16, T9.17, the Mahabharata | #122: every chapter opens, very long calls kept apart | #124: a smaller atlas request for very long books |
 | Commit | `02418db` | `60f1811` | `9714ecc` |
@@ -3630,6 +3630,19 @@ Since t926 the Mahabharata has a
 whole book shares. t924 and t925 could not build one; they also cannot use this one,
 so after going back, opening the whole book can start another call that sends the
 whole text.
+
+### Landing and architecture text (t927, 2026-12-14)
+
+The running release. #125 put the Mahabharata on the architecture page, corrected
+the upload limit on the landing page and removed em dashes from the site's text.
+
+- Commit `91affde`, image `sha256:d8d19f88c2984955d44452d7e26be3a871131895de19efcd998e63d1123da86c`.
+- Down from 18:14:02 to 18:14:10 UTC. Healthy, other containers unchanged.
+- Backup before: `sagabreaker-backup-pre-t927-20261214181356.tgz`.
+- Checked at 1440 px and 390 px: 19 public books on the landing page, and both
+  pages without sideways scrolling or script errors.
+- To go back, use the commands above with `sagabreaker:t926`. The stored
+  Mahabharata atlas keeps working there.
 
 ### Web checks run offline (2026-12-14)
 

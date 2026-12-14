@@ -181,8 +181,8 @@
       </div>
       <figure class="hero-figure">
         <img
-          src="/posters/demo-poster.png"
-          alt="An answer about the King James Bible, with its verified verse highlighted in the Book of Daniel"
+          src="/posters/demo-mahabharata.png"
+          alt="An answer about the Mahabharata, with its verified quote highlighted in chapter 100"
         />
         <figcaption>
           A question answered from the whole work, jumped to its verified passage: a still
@@ -277,25 +277,25 @@
     <section class="demo" id="demo" aria-labelledby="demo-title">
       <h2 id="demo-title">See it on the live site</h2>
       <p class="section-lede">
-        A question put to the entire King James Bible, a murder mystery that keeps its secret
-        until you have finished it, and the story atlas of The Count of Monte Cristo.
+        The whole Mahabharata in one call: a question answered with checked quotes, and its story
+        atlas. Then a murder mystery, with Savant stopped at chapter 3.
       </p>
       <figure class="film">
-        <!-- The film has no sound; its captions are part of the picture. -->
+        <!-- The sound is a song, with no speech; the captions are part of the picture. -->
         <!-- svelte-ignore a11y_media_has_caption -->
         <video
           controls
           playsinline
           preload="metadata"
-          poster="/posters/demo-poster.png"
-          src="/demo.mp4"
+          poster="/posters/demo-mahabharata.png"
+          src="/demo-mahabharata.mp4"
         >
           Your browser could not play the film. The poster frame above is from the same recorded
           take: a verified citation opened at its passage.
         </video>
         <figcaption>
-          Recorded on the live site, about two minutes, no sound. Long waits are sped up, with
-          the real time shown.
+          Recorded on the live site, two minutes, with music. Waits for Savant are cut, and the real
+          time is shown.
         </figcaption>
       </figure>
     </section>

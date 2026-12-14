@@ -6,7 +6,7 @@ Built for the SubQ Savant competition context described in the [implementation p
 
 ## Live production reader
 
-The deployed reader is live at **https://sagabreaker.nryn.dev** (production, live since T8.8). The running release is commit `9714ecc`, image `sha256:27b5538719d77646224074828d83077d2da0ea7bbf3a67de64efdabada4f394b`, deployed on 2026-12-14. The library holds 19 public books. Backup and rollback steps are in [operations](docs/operations.md#mahabharata-releases-2026-12-14). Verify with `curl https://sagabreaker.nryn.dev/healthz` → `{"provider":"configured","status":"ok"}`.
+The deployed reader is live at **https://sagabreaker.nryn.dev** (production, live since T8.8). The running release is commit `91affde`, image `sha256:d8d19f88c2984955d44452d7e26be3a871131895de19efcd998e63d1123da86c`, deployed on 2026-12-14. The library holds 19 public books. Backup and rollback steps are in [operations](docs/operations.md#mahabharata-releases-2026-12-14). Verify with `curl https://sagabreaker.nryn.dev/healthz` → `{"provider":"configured","status":"ok"}`.
 
 Honest access note: a fresh visitor on desktop or phone can browse the public library, open a book, choose a spoiler limit, read, ask and open verified quotes **with no passcode prompt**: public works and their questions are passcode-free. The operator passcode is a break-glass for private books and other live actions. The [demo film](docs/demo.md) was recorded on the redesigned live site.
 
