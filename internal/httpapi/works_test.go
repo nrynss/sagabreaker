@@ -19,6 +19,7 @@ import (
 
 	"github.com/nrynss/sagabreaker/corpus"
 	"github.com/nrynss/sagabreaker/internal/evidence"
+	"github.com/nrynss/sagabreaker/internal/savant"
 	"github.com/nrynss/sagabreaker/internal/store"
 )
 
@@ -437,4 +438,33 @@ func TestOpenReindexesFallbackIndex(t *testing.T) {
 		t.Fatalf("shelf count %d after open", n)
 	}
 	send(t, mux, nil, "POST", "/works/"+pub.ID+"/open?through=67", "", "", 400)
+}
+
+// TestOpenReturnsTokenEstimate (T9.13): the open response carries the Go
+// estimate for the whole book, script aware and independent of the limit.
+func TestOpenReturnsTokenEstimate(t *testing.T) {
+	db, mux := setup(t)
+	latin := "Chapter I\n" + strings.Repeat("The sea was calm. ", 100) + "\nChapter II\nEnd."
+	cyr := "Chapter I\n" + strings.Repeat("Море было спокойно. ", 100) + "\nChapter II\nКонец."
+	for name, text := range map[string]string{"latin": latin, "cyrillic": cyr} {
+		work, err := db.CreatePublicEdition(t.Context(), "publisher", name, []byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.IndexWork(t.Context(), "publisher", work.ID); err != nil {
+			t.Fatal(err)
+		}
+		l, o := savant.ScriptBytes(text)
+		want := savant.EstimateTokens(l, o)
+		for _, path := range []string{"/open", "/open?through=1"} {
+			got := read[index](t, send(t, mux, nil, "POST", "/works/"+work.ID+path, "", "", 200))
+			// The body may start after a preamble, so allow the heading line.
+			if got.EstimatedTokens < want-40 || got.EstimatedTokens > want {
+				t.Errorf("%s %s: estimated_tokens %d, want about %d", name, path, got.EstimatedTokens, want)
+			}
+		}
+		if name == "cyrillic" && want < 2*len(text)/3 {
+			t.Fatalf("cyrillic estimate %d is not script aware for %d bytes", want, len(text))
+		}
+	}
 }

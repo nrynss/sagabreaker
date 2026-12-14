@@ -25,7 +25,12 @@ type index struct {
 	Through   int    `json:"through"`
 	Title     string `json:"title"`
 	SizeBytes int    `json:"size_bytes"`
-	Ready     bool   `json:"ready"`
+	// EstimatedTokens is the server's estimate for the whole book (script
+	// aware, ASCII digits counted densely; the same function that decides
+	// whether a request fits). Additive: absent when it cannot be computed.
+	// An estimate, not a count.
+	EstimatedTokens int  `json:"estimated_tokens,omitempty"`
+	Ready           bool `json:"ready"`
 	// Public reports whether this is a public edition (T9.5): the
 	// reader auto-starts extraction on open for public works only
 	// (ungated cache replay / library extraction), while private
@@ -47,7 +52,7 @@ func (a *api) index(r *http.Request, who string, work store.Work, key string, ex
 	if snap.Scope.Revision != expected {
 		return index{}, store.ErrStaleScope
 	}
-	out := index{ID: work.ID, Session: key, Revision: snap.Scope.Revision, Through: snap.Scope.Through, Title: work.Title, SizeBytes: work.SizeBytes, Ready: true, Public: work.Public}
+	out := index{ID: work.ID, Session: key, Revision: snap.Scope.Revision, Through: snap.Scope.Through, Title: work.Title, SizeBytes: work.SizeBytes, EstimatedTokens: v.EstimatedTokens(), Ready: true, Public: work.Public}
 	if out.Through > 0 {
 		out.Title = "Limited reading"
 	}

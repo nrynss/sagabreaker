@@ -63,7 +63,20 @@ func isLatin(r rune) bool {
 // ScriptBytes splits the UTF-8 length of s into Latin-script bytes (counted
 // at 3 per token) and other bytes: non-Latin script and ASCII digits.
 func ScriptBytes(s string) (latin, other int) {
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		if c := s[i]; c < utf8.RuneSelf {
+			// ASCII fast path: a book is mostly ASCII and this runs on
+			// every open of a work.
+			if isLatin(rune(c)) {
+				latin++
+			} else {
+				other++
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
 		n := utf8.RuneLen(r)
 		if n < 0 {
 			n = 3

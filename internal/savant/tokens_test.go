@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // The web app mirrors this table (web/src/lib/ingest/client.test.ts).
@@ -140,5 +141,34 @@ func TestProviderTooLongIsDistinct(t *testing.T) {
 	}
 	if ReaderMessage(ErrFailed) != "" {
 		t.Fatal("unrelated error got a too-long message")
+	}
+}
+
+// ScriptBytes has an ASCII fast path; it must agree with a plain rune loop,
+// invalid bytes included.
+func TestScriptBytesFastPathMatchesRuneLoop(t *testing.T) {
+	reference := func(s string) (latin, other int) {
+		for _, r := range s {
+			n := utf8.RuneLen(r)
+			if n < 0 {
+				n = 3
+			}
+			if isLatin(r) {
+				latin += n
+			} else {
+				other += n
+			}
+		}
+		return latin, other
+	}
+	for _, s := range []string{
+		"", "plain ascii 1998", "café “quoted”", "Война 1812", "\xff\xfe broken \xc3", "emoji \U0001F30A 7",
+		strings.Repeat("Ab1 é中", 50),
+	} {
+		l, o := ScriptBytes(s)
+		rl, ro := reference(s)
+		if l != rl || o != ro {
+			t.Errorf("%q: got %d/%d, want %d/%d", s, l, o, rl, ro)
+		}
 	}
 }

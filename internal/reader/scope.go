@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nrynss/sagabreaker/internal/ingest"
+	"github.com/nrynss/sagabreaker/internal/savant"
 	"github.com/nrynss/sagabreaker/internal/store"
 )
 
@@ -56,6 +57,9 @@ type View struct {
 	start    int
 	source   string
 	chapters []ingest.Chapter
+	// estimated is the fit estimate for the whole book body, whatever the
+	// reading limit, kept so the open response can show it.
+	estimated int
 }
 
 func (r *Reader) Open(ctx context.Context, owner, sessionID string) (*View, error) {
@@ -81,8 +85,15 @@ func (r *Reader) Open(ctx context.Context, owner, sessionID string) (*View, erro
 	if err != nil {
 		return nil, err
 	}
+	// The same calibrated estimate the admission check uses, over the body the
+	// full prefix is cut from; it reads text this call already holds.
+	estimated := 0
+	if whole, err := d.Excerpt(d.Body); err == nil {
+		latin, other := savant.ScriptBytes(whole)
+		estimated = savant.EstimateTokens(latin, other)
+	}
 	child, cancel := context.WithCancelCause(ctx)
-	v := &View{reader: r, scope: scope, ctx: child, cancel: cancel, start: d.Body.Start,
+	v := &View{estimated: estimated, reader: r, scope: scope, ctx: child, cancel: cancel, start: d.Body.Start,
 		source: strings.Clone(prefix), chapters: slices.Clone(d.Chapters[:limit])}
 	for i := range v.chapters {
 		v.chapters[i].Title = strings.Clone(v.chapters[i].Title)
@@ -110,6 +121,10 @@ func (v *View) Close()                   { v.cancel(context.Canceled) }
 
 // Through resolves whole-work mode to the explicit inclusive ordinal
 // required by evidence verification.
+// EstimatedTokens is the Go fit estimate for the whole book, framing excluded.
+// It is an estimate, not a count, and ignores the reading limit.
+func (v *View) EstimatedTokens() int { return v.estimated }
+
 func (v *View) Through() int { return len(v.chapters) }
 
 // Check guards against publishing a delayed result after a scope change.
