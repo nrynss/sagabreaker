@@ -1472,3 +1472,32 @@ func TestPrepareRejectsForgedRangeRow(t *testing.T) {
 		t.Fatalf("forged row published: %+v %v", snap, err)
 	}
 }
+
+// An answer that failed our own checks is paid for. Once the checks accept
+// it, a rerun must use it rather than buy another.
+func TestRerunRechecksSavedAnswerBeforePaying(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t, &fakeTransport{handler: func(int, *http.Request, []byte) (*http.Response, error) {
+		return completedResponse(`{"name":"Wren"}`), nil
+	}})
+	scope, analysisID := h.book(t, "alice")
+	spec := specFor(scope, analysisID, "FULLSOURCE recheck")
+	strict := func(json.RawMessage) error { return errors.New("too strict") }
+
+	spec.Validate = strict
+	if _, err := h.st.Run(ctx, spec); !errors.Is(err, savant.ErrOutput) || h.ft.count() != 1 {
+		t.Fatalf("first run: %v after %d calls", err, h.ft.count())
+	}
+	// Still rejected: the saved answer is no use, so a rerun buys a new one.
+	if _, err := h.st.Run(ctx, spec); !errors.Is(err, savant.ErrOutput) || h.ft.count() != 2 {
+		t.Fatalf("second run: %v after %d calls", err, h.ft.count())
+	}
+	spec.Validate = nil
+	out, err := h.st.Run(ctx, spec)
+	if err != nil || h.ft.count() != 2 || string(out.Projection) != `{"name":"Wren"}` {
+		t.Fatalf("recheck: %+v %v after %d calls", out, err, h.ft.count())
+	}
+	if row := stageRowFor(t, h, spec); row.Status != store.StageCommitted {
+		t.Fatalf("status %s", row.Status)
+	}
+}

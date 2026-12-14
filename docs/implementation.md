@@ -83,7 +83,7 @@ Illustrative IDs only. Allow introductions, discoveries, choices, reversals, reu
 
 ### Verification and charts
 
-Match normalized quotes exactly within the permitted source. Resolve duplicates using chapter and surrounding anchors. Leave ambiguous matches unverified and reject absent ones. Only verified quotes link to the original. Count exact, ambiguous and rejected matches per run. A real passage can still be misinterpreted. Present continuity findings as hypotheses and search for contrary evidence.
+Match normalized quotes exactly within the permitted source. Resolve duplicates using chapter and surrounding anchors. A quote that occurs exactly once has one possible place, so anchors that do not match it are ignored. Leave ambiguous matches unverified and reject absent ones. Only verified quotes link to the original. Count exact, ambiguous and rejected matches per run. A real passage can still be misinterpreted. Present continuity findings as hypotheses and search for contrary evidence.
 
 Use [Chaaya timeline geometry](https://github.com/nrynss/chaaya/issues/118) for scene coordinates. Map with createAxis, unitsToPixels and pixelsToUnits. Zoom with zoomAxis and cull with visibleAxisRange. Start with 12–20 visible characters. Group scene participants, preserve prior order, sweep forward and backward to reduce crossings and draw smooth SVG paths. Pin a minor character, fade inactive lines and highlight an entire thread on selection. D3 computes layout, Svelte owns selection and SVG. Use stable graph positions and update relationships as the slider moves. If time permits, export a Three.js constellation flythrough with Playwright and ffmpeg.
 
