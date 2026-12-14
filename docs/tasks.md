@@ -97,3 +97,17 @@ Deploy the reader at `sagabreaker.nryn.dev`, verify the public atlas from a fres
 | [T8.7 Verify the public reader end to end](https://github.com/nrynss/sagabreaker/issues/65) | T8.4, T8.6 | M | frontier |
 | [T8.8 Set up production monitoring, scheduled backups and rollback](https://github.com/nrynss/sagabreaker/issues/66) | T8.5 | M | mid |
 | [T8.9 Record the production demo and finalize submission materials](https://github.com/nrynss/sagabreaker/issues/67) | T8.7 | M | mid |
+
+## P9 Reader redesign
+
+Turn the reader into a comfortable e-reader, let readers choose their spoiler limit and put Savant front and centre. Earlier T9 tasks (T9.1 to T9.5) are tracked as GitHub issues.
+
+| Issue | Requires | Size | Tier |
+|---|---|---|---|
+| [T9.6 Make the book text the main reading pane on desktop and phone](https://github.com/nrynss/sagabreaker/issues/87) | T9.5 | L | frontier |
+| [T9.7 Ask what brings the reader here and let them set the spoiler limit](https://github.com/nrynss/sagabreaker/issues/88) | T9.6 | M | frontier |
+| [T9.8 Warn before a whole-book atlas peek](https://github.com/nrynss/sagabreaker/issues/89) | T9.7 | M | frontier |
+| [T9.9 Put Savant front and centre on the landing page and beside answers](https://github.com/nrynss/sagabreaker/issues/90) | None | M | mid |
+| [T9.10 Add reading settings and remember the reader's place](https://github.com/nrynss/sagabreaker/issues/91) | T9.6 | M | mid |
+| [T9.11 Report accessibility against WCAG 2.2 AA](https://github.com/nrynss/sagabreaker/issues/92) | T9.6, T9.7, T9.8, T9.9, T9.10 | S | mid |
+| [T9.12 Ship the redesigned reader](https://github.com/nrynss/sagabreaker/issues/93) | T9.6, T9.7, T9.8, T9.9, T9.10, T9.11 | M | mid |
