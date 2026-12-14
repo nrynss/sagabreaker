@@ -110,4 +110,9 @@ Turn the reader into a comfortable e-reader, let readers choose their spoiler li
 | [T9.9 Put Savant front and centre on the landing page and beside answers](https://github.com/nrynss/sagabreaker/issues/90) | None | M | mid |
 | [T9.10 Add reading settings and remember the reader's place](https://github.com/nrynss/sagabreaker/issues/91) | T9.6 | M | mid |
 | [T9.11 Report accessibility against WCAG 2.2 AA](https://github.com/nrynss/sagabreaker/issues/92) | T9.6, T9.7, T9.8, T9.9, T9.10 | S | mid |
-| [T9.12 Ship the redesigned reader](https://github.com/nrynss/sagabreaker/issues/93) | T9.6, T9.7, T9.8, T9.9, T9.10, T9.11 | M | mid |
+| [T9.12 Ship the redesigned reader](https://github.com/nrynss/sagabreaker/issues/93) | T9.6, T9.7, T9.8, T9.9, T9.10, T9.11, T9.13, T9.14 | M | mid |
+| [T9.13 Count tokens realistically so the Bible fits in one call](https://github.com/nrynss/sagabreaker/issues/97) | None | M | frontier |
+| [T9.14 Stop long atlas builds failing at 5m41s](https://github.com/nrynss/sagabreaker/issues/98) | None | M | frontier |
+| [T9.15 Split works beyond one Savant call and combine the results](https://github.com/nrynss/sagabreaker/issues/99) | T9.13, T9.14 | L | frontier |
+| [T9.16 Accept books over 5 MB and add a work of more than 3M tokens](https://github.com/nrynss/sagabreaker/issues/100) | T9.13, T9.14 | L | frontier |
+| [T9.17 Add an architecture page with diagrams that put Savant centre stage](https://github.com/nrynss/sagabreaker/issues/118) | None | M | frontier |
