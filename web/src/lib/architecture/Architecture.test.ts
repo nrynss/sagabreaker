@@ -13,7 +13,7 @@ afterEach(() => {
 // One figure per drawing on the page, in reading order.
 const figures = [
   { title: 'The whole system', described: /browser.*Go service.*Savant.*SQLite/s },
-  { title: 'One call against fragments', described: /four-million-token window.*1,209,002 tokens/s },
+  { title: 'One call against fragments', described: /four-million-token window.*Mahabharata, 3\.63 million tokens.*1,209,002 tokens/s },
   { title: 'A question, from asking to a verified quote', described: /limit is applied first/i },
   { title: 'Building the atlas', described: /overview stage.*checked.*saved/s },
   { title: 'A work too long for one call', described: /cut at volume or chapter breaks/i },
@@ -58,8 +58,8 @@ it('states the claim, the action and the two roles above the drawings', () => {
   expect(screen.getByRole('link', { name: /Skip to the diagrams/ }).getAttribute('href')).toBe(
     '#system-title',
   )
-  expect(screen.getByText(/the model\. It reads the text you allowed/)).toBeTruthy()
-  expect(screen.getByText(/our code\. It applies your limit/)).toBeTruthy()
+  expect(screen.getByText(/is the model\. It reads the text you allowed/)).toBeTruthy()
+  expect(screen.getByText(/is our code\. It applies your limit/)).toBeTruthy()
 })
 
 it('keeps the page free of repository paths and issue references', () => {

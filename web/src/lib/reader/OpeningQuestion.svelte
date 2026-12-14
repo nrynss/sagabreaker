@@ -122,7 +122,7 @@
       </button>
     </div>
     <p class="honest">
-      This chooses how far Savant reads and what the atlas and recap can draw on — it is not a
+      This chooses how far Savant reads and what the atlas and recap can draw on. It is not a
       guarantee: the model may already know a famous book. You can change the limit in Ask at any
       time.
     </p>
@@ -150,7 +150,7 @@
         >
           <span>{String(chapter.ordinal).padStart(2, '0')}</span>
           <span>{chapter.title}</span>
-          {#if !limits.includes(chapter.ordinal)}<small>boundary uncertain — not a limit</small>{/if}
+          {#if !limits.includes(chapter.ordinal)}<small>boundary uncertain, not a limit</small>{/if}
         </button>
       {/each}
     </div>

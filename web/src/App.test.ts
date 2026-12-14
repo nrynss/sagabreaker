@@ -1309,7 +1309,7 @@ it('unlocks extraction start after a passcode_required refusal and retries with 
     // A wrong passcode is refused again, with an honest hint.
     await user.type(passInput, 'wrong')
     await user.click(screen.getByRole('button', { name: 'Unlock' }))
-    expect(await screen.findByText('Passcode not accepted — try again.')).toBeTruthy()
+    expect(await screen.findByText('Passcode not accepted. Try again.')).toBeTruthy()
     // The correct passcode retries the extraction start with the
     // header. (Re-query: the retry re-rendered the prompt, so the
     // first reference may be detached.)
@@ -1457,8 +1457,8 @@ it('feeds fetched relationship transitions into the remote explorer slider (T8.7
     // for the bundled demo (T9.3).
     const body = document.body.textContent ?? ''
     expect(body).toContain('Relations Mina')
-    expect(body).toContain('ally · mutual — Relations Wren · Chapter 1')
-    expect(body).toContain('ally · mutual — Relations Teo · Chapter 2')
+    expect(body).toContain('ally ↔ Relations Wren · mutual · Chapter 1')
+    expect(body).toContain('ally ↔ Relations Teo · mutual · Chapter 2')
     expect(body).not.toContain('green coat set down a brass token')
   } finally {
     globalThis.fetch = originalFetch
@@ -1775,7 +1775,7 @@ it('keeps the account chip and shows an error when sign-out cannot reach the ser
     // The chip stays (the server session is still live) and the
     // failure is shown rather than silently signing out locally.
     expect(
-      await screen.findByText('Sign-out did not reach the server — you are still signed in.'),
+      await screen.findByText('Sign-out did not reach the server. You are still signed in.'),
     ).toBeTruthy()
     expect(screen.getByText('reader@example.com')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeTruthy()
@@ -1902,7 +1902,7 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     expect(
       await screen.findByRole('heading', { name: 'Ask a whole novel anything.' }),
     ).toBeTruthy()
-    expect(screen.getByText(/Bundled demo — hand-authored atlas/)).toBeTruthy()
+    expect(screen.getByText(/Bundled demo, hand-authored atlas/)).toBeTruthy()
     expect(screen.queryByRole('combobox', { name: 'Select work' })).toBeNull()
     const shelfButton = await screen.findByRole('button', { name: 'Open Shelf Tale' })
     await user.click(shelfButton)

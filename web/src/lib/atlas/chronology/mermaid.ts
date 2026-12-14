@@ -88,7 +88,7 @@ export const MERMAID_DIRECTION_MUTUAL = 'mutual'
 export function graphSizeWarning(nodeCount: number, edgeCount: number): string {
   if (nodeCount <= MERMAID_WARN_NODES && edgeCount <= MERMAID_WARN_EDGES) return ''
   return (
-    `Large graph: ${nodeCount} nodes, ${edgeCount} edges — keep exported graphs small ` +
+    `Large graph: ${nodeCount} nodes, ${edgeCount} edges. Keep exported graphs small ` +
     `(at or below ${MERMAID_WARN_NODES} nodes and ${MERMAID_WARN_EDGES} edges).`
   )
 }

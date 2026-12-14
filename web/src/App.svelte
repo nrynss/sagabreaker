@@ -908,7 +908,7 @@
     if (!current()) return
     const terminalError = (status: string, failureCode?: string) =>
       status === 'uncertain'
-        ? new Error('Detail outcome is uncertain — reopen the chapter before retrying.')
+        ? new Error('Detail outcome is uncertain. Reopen the chapter before retrying.')
         : failureCode === 'too_long'
           ? new Error(TOO_LONG_MESSAGE)
           : new Error(
@@ -1688,7 +1688,7 @@
       <div class="limit-offer" role="status">
         <p>
           You're on chapter {chapter + 1}, past the chapter {remote.through} limit. Ask, the atlas
-          and the recap still stop at chapter {remote.through} — nothing moved on its own.
+          and the recap still stop at chapter {remote.through}. Nothing moved on its own.
         </p>
         {#if !limitOfferDismissed}
           {#if offerAllowed}
@@ -1817,7 +1817,7 @@
             >
               <X size={16} />
             </button>
-            {#if passcodeRejected}<span role="alert">Passcode not accepted — try again.</span>{/if}
+            {#if passcodeRejected}<span role="alert">Passcode not accepted. Try again.</span>{/if}
           </form>
         {/if}
       {:else if states[analysis]}<p class="status" role="status">{states[analysis]}</p>{/if}
@@ -1912,7 +1912,7 @@
         <div class="ask-peek-note" role="status">
           <p>
             Ask still reads through chapter {remote.through}. It won't tell you about what you saw
-            in the whole-book atlas. Change the limit if you want answers about it — nothing changes
+            in the whole-book atlas. Change the limit if you want answers about it. Nothing changes
             on its own.
           </p>
           {#if !peekLimitOfferDismissed}

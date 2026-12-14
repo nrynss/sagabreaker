@@ -3599,13 +3599,13 @@ were recovered from their saved answers, with no new call.
 
 ### Mahabharata releases (2026-12-14)
 
-| | t924 | t925 (running) |
-|---|---|---|
-| Brings | T9.15, T9.16, T9.17, the Mahabharata | #122: every chapter opens, very long calls kept apart |
-| Commit | `02418db` | `60f1811` |
-| Image | `sha256:cbb51a55564b39fbb3c7d70142b0395a195ba3c25fbcc31b091c5c287c44cd12` | `sha256:b729d601a77687e587061030d1c1dffea478e674d7ca33b3bc4b5ad713071793` |
-| Down (UTC) | 16:46:38 to 16:46:47 | 17:01:31 to 17:01:39 |
-| Backup before | `sagabreaker-backup-pre-t924-20261214164634.tgz` | `sagabreaker-backup-pre-t925-20261214170125.tgz` |
+| | t924 | t925 | t926 (running) |
+|---|---|---|---|
+| Brings | T9.15, T9.16, T9.17, the Mahabharata | #122: every chapter opens, very long calls kept apart | #124: a smaller atlas request for very long books |
+| Commit | `02418db` | `60f1811` | `9714ecc` |
+| Image | `sha256:cbb51a55564b39fbb3c7d70142b0395a195ba3c25fbcc31b091c5c287c44cd12` | `sha256:b729d601a77687e587061030d1c1dffea478e674d7ca33b3bc4b5ad713071793` | `sha256:27b5538719d77646224074828d83077d2da0ea7bbf3a67de64efdabada4f394b` |
+| Down (UTC) | 16:46:38 to 16:46:47 | 17:01:31 to 17:01:39 | 17:38:27 to 17:38:34 |
+| Backup before | `sagabreaker-backup-pre-t924-20261214164634.tgz` | `sagabreaker-backup-pre-t925-20261214170125.tgz` | `sagabreaker-backup-pre-t926-20261214173820.tgz` |
 
 t924 raised the container's memory to 1 GB, set `GOMEMLIMIT=850MiB`, applied
 migration 0017 and imported the 19th public book.
@@ -3614,17 +3614,22 @@ Checked after t925: healthy, 19 public books, other containers unchanged. At
 1440 px and 390 px the Mahabharata, limited to chapter 1, listed all 2,108
 chapters and opened chapter 701.
 
-To go back to t924, on the server:
+Checked after t926: healthy, 19 public books, `/architecture` answers, other
+containers unchanged.
+
+To go back to t925, on the server:
 
 ```sh
-docker tag sagabreaker:t924 sagabreaker:local
+docker tag sagabreaker:t925 sagabreaker:local
 cd /srv/sagabreaker && docker compose -f deploy/docker-compose.yml \
   -f deploy/docker-compose.prod.yml up -d --force-recreate sagabreaker
 ```
 
-In these releases the Mahabharata has
-[no atlas](evaluation.md#the-mahabharatas-atlas-live), and opening it as a whole
-book can start another attempt that sends the whole text.
+Since t926 the Mahabharata has a
+[stored atlas](evaluation.md#the-mahabharatas-atlas-live), which every reader of the
+whole book shares. t924 and t925 could not build one; they also cannot use this one,
+so after going back, opening the whole book can start another call that sends the
+whole text.
 
 ### Web checks run offline (2026-12-14)
 

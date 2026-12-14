@@ -614,6 +614,16 @@ The trial still asked Savant for a quote per character, and most were made up. I
 the final run the events reach from chapter 1 to chapter 2,105. Two new readers
 then opened the stored atlas with no further call.
 
+The live site then built its own with the same request, in about 6 minutes on
+2026-12-14 (3,628,118 input and 18,842 output tokens). It is smaller, because each
+run answers differently: 10 of 10 characters, 28 of 32 events and 8 of 9 threads
+were kept. Its events run from chapter 61 to chapter 2,105. This cast leaves out
+Bhishma.
+
+The Bhishma question was asked twice more on the live site that evening. The
+answers took 103 and 126 seconds, each with three exact quotes: from chapters 1,019
+(two) and 1,476, then from chapters 100, 1,019 and 1,476.
+
 Known limits: a first mention is where the name first occurs, which for this epic
 is often a summary in chapter 1. An event is placed at the chapter of its quote, so
 two deaths told in the opening summary stand at chapter 2. A quote in the book

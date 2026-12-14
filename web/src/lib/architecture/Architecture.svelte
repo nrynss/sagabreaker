@@ -54,7 +54,7 @@
       <h1>The whole book goes to Savant. Every quote comes back checked.</h1>
       <p class="lede">
         Sagabreaker is a reader with an atlas beside it. It sends SubQ Savant the entire text you
-        are allowed to read &mdash; up to four million tokens &mdash; in a single call, then matches
+        are allowed to read, up to four million tokens, in a single call, then matches
         every quote Savant returns against the book before that quote can link to a passage. For a
         book too long for one call, questions are answered in parts, each checked the same way. Six drawings
         show how it is built.
@@ -84,7 +84,7 @@
             />
           </svg>
           <span>
-            <strong>SubQ Savant</strong> &mdash; the model. It reads the text you allowed and writes
+            <strong>SubQ Savant</strong> is the model. It reads the text you allowed and writes
             the answer, the overview or the combination of parts.
           </span>
         </p>
@@ -100,7 +100,7 @@
             />
           </svg>
           <span>
-            <strong>Sagabreaker</strong> &mdash; our code. It applies your limit, checks every quote
+            <strong>Sagabreaker</strong> is our code. It applies your limit, checks every quote
             against the book, stores the results and reserves the cost.
           </span>
         </p>
@@ -130,11 +130,11 @@
         <h2 id="window-title">A whole book in one call, not fragments</h2>
         <p>
           The usual way is to cut a book into chunks and retrieve a few before the model sees
-          anything. Sagabreaker sends the permitted text whole. The King James Bible went out as
-          1,209,002 input tokens &mdash; about 30% of Savant&rsquo;s four-million-token window
-          &mdash; and the answer came back in 31 seconds. The whole Mahabharata
-          went out as 3,627,709, about 91% of the window, and came back with quotes from chapters 100,
-          1,959 and 1,960. The window also has to hold the answer and
+          anything. Sagabreaker sends the permitted text whole. The Mahabharata, all 2,108 chapters of
+          it, goes out as about 3.63 million tokens, 91% of Savant&rsquo;s window. Asked on the live
+          site how Bhishma won the choice of his own death and when he died, Savant answered in 126
+          seconds with exact quotes from chapters 100, 1,019 and 1,476. The King James Bible takes
+          30% of the window and was answered in 31 seconds. The window also has to hold the answer and
           Savant&rsquo;s reasoning, so the app reserves room for both and never clips the book to
           make it fit.
         </p>
@@ -165,6 +165,13 @@
           quote in them, and only then is anything saved. Beats, scenes and continuity follow as
           later stages, and each one reports whether it has run. Reading a saved atlas calls nobody.
         </p>
+        <p>
+          A book as long as the Mahabharata gets a shorter request. Savant lists its people and
+          events, and our code finds the first sentence that names each person. Savant returned 10
+          characters, 32 events and 9 threads; the 10 characters, 28 events and 8 threads that
+          passed our checks were kept. That atlas was built once, and every reader who opens the
+          whole book shares it.
+        </p>
       </div>
       <AtlasDiagram />
     </section>
@@ -176,9 +183,10 @@
           When a text does not fit one call, a question is asked of two to four parts, cut at
           volume or chapter breaks. Each part is read in its own call, and its quotes are checked against that part
           alone. The cost of every part and of the last call is reserved before the first goes out.
-          One last call then works on the checked results &mdash; never on the book &mdash; and our
+          One last call then works on the checked results, never on the book, and our
           code applies its choices, so every quote in the answer is one already checked. Finished
-          parts are kept, so a retry re-reads only what failed. A book this long gets no atlas yet.
+          parts are kept, so a retry re-reads only what failed. A book this long gets no atlas yet. The
+          Mahabharata does not need this: it still fits in one call.
         </p>
       </div>
       <PartsDiagram />
@@ -193,6 +201,11 @@
           call goes out its cost is reserved at an upper bound; afterwards it is settled from what
           Savant actually used. What SubQ keeps afterwards is governed by its own data-retention
           policy.
+        </p>
+        <p>
+          Our Savant account takes five million input tokens at a time, so two calls the size of the
+          Mahabharata cannot run together. The second waits for the first, and atlas building gives
+          way to a reader&rsquo;s question.
         </p>
       </div>
       <SafetyDiagram />
@@ -349,6 +362,9 @@
     color: var(--dim);
     max-width: 60ch;
     margin: 0;
+  }
+  .prose p + p {
+    margin-top: 14px;
   }
   .foot {
     border-top: 1px solid var(--line);

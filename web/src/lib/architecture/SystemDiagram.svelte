@@ -31,7 +31,7 @@
   <text class="t-small t-dim" x="202" y="94">asks, answers</text>
 
   <rect class="box" x="40" y="104" width="300" height="60" rx="9" />
-  <text class="t-strong" x="52" y="129">Go service &mdash; one binary</text>
+  <text class="t-strong" x="52" y="129">Go service: one binary</text>
   <text x="52" y="149">applies the limit, checks quotes, saves</text>
 
   <path class="arrow" d="M190 164V196" marker-start="url(#sys-arrow)" marker-end="url(#sys-arrow)" />

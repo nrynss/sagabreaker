@@ -147,7 +147,7 @@ it('shows the bundled demo as a distinct labelled card', async () => {
   const onOpenBundled = vi.fn()
   const user = userEvent.setup()
   renderLanding(vi.fn(), onOpenBundled)
-  expect(screen.getByText(/Bundled demo — hand-authored atlas/)).toBeTruthy()
+  expect(screen.getByText(/Bundled demo, hand-authored atlas/)).toBeTruthy()
   expect(screen.getByText('The Bell Book')).toBeTruthy()
   await user.click(screen.getByRole('button', { name: /Open the bundled demo/ }))
   expect(onOpenBundled).toHaveBeenCalledTimes(1)

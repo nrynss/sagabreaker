@@ -46,7 +46,7 @@
 <section class="continuity" aria-label="Possible continuity issues">
   <div class="continuity-head">
     <h3>Possible continuity issues</h3>
-    <span class="note">Hypotheses to check — not verdicts</span>
+    <span class="note">Hypotheses to check, not verdicts</span>
   </div>
   {#if loading}
     <p role="status">Checking passages against each other…</p>

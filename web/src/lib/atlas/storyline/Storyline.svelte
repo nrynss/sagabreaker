@@ -267,7 +267,7 @@
   const emptyMessage = $derived(
     scenesStage?.status === 'committed'
       ? 'No scenes recorded yet.'
-      : "Scene extraction hasn't run for this edition yet — scenes will appear here once it has.",
+      : "Scene extraction hasn't run for this edition yet. Scenes will appear here once it has.",
   )
 
   const range = $derived(visibleAxisRange(axis, PLOT_WIDTH))
@@ -547,8 +547,8 @@
   {:else}
     <p class="intro">
       A beat is a moment that matters in the story. Each line follows a character through those
-      moments; pick one in the list to see where it&rsquo;s told &mdash; and, when the text says
-      so, when it happens.
+      moments; pick one in the list to see where it&rsquo;s told and, when the text says so,
+      when it happens.
     </p>
     <div class="toolbar" role="group" aria-label="Storyline controls">
       <button type="button" class="tool" onclick={() => zoomBy(1.5)}>Zoom in</button>
