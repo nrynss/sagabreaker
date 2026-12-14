@@ -130,7 +130,7 @@ function apply(current: Answer, delta: Delta): Answer {
     case 'complete':
       return { ...next, state: 'complete', suggestions: delta.suggestions }
     case 'failed':
-      return { revision: delta.revision, state: 'failed', answer: '', reason: delta.reason }
+      return { revision: delta.revision, state: 'failed', answer: '', reason: delta.reason, reading: current.reading }
   }
 }
 
