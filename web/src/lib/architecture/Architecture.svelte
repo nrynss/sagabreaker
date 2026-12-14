@@ -132,7 +132,9 @@
           The usual way is to cut a book into chunks and retrieve a few before the model sees
           anything. Sagabreaker sends the permitted text whole. The King James Bible went out as
           1,209,002 input tokens &mdash; about 30% of Savant&rsquo;s four-million-token window
-          &mdash; and the answer came back in 31 seconds. The window also has to hold the answer and
+          &mdash; and the answer came back in 31 seconds. The whole Mahabharata
+          went out as 3,627,709, about 91% of the window, and came back with quotes from chapters 100,
+          1,959 and 1,960. The window also has to hold the answer and
           Savant&rsquo;s reasoning, so the app reserves room for both and never clips the book to
           make it fit.
         </p>

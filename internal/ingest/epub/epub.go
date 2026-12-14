@@ -55,20 +55,20 @@ import (
 )
 
 // Size caps. Defaults align with the HTTP plain-text limit
-// (internal/httpapi.MaxTextBytes, 5 MiB): an EPUB whose extracted
+// (internal/httpapi.MaxTextBytes, 50 MB): an EPUB whose extracted
 // text would exceed the text limit is declined, never truncated.
 const (
 	// MaxArchiveBytes bounds the compressed archive.
-	MaxArchiveBytes = 5 << 20
+	MaxArchiveBytes = 50 << 20
 	// MaxEntries bounds the number of ZIP entries.
 	MaxEntries = 1024
 	// MaxFileBytes bounds any single entry, declared and as read.
-	MaxFileBytes = 5 << 20
+	MaxFileBytes = 50 << 20
 	// MaxTotalExpandedBytes bounds the sum of declared uncompressed
-	// sizes over all entries.
-	MaxTotalExpandedBytes = 16 << 20
+	// sizes over all entries. Only the entries that are read take memory.
+	MaxTotalExpandedBytes = 100 << 20
 	// MaxExtractedBytes bounds the synthesized text fed to ingest.
-	MaxExtractedBytes = 5 << 20
+	MaxExtractedBytes = 50 << 20
 	// MaxExpansionRatio bounds total expanded bytes per archive byte
 	// once the expanded total exceeds expansionRatioMinBytes.
 	MaxExpansionRatio = 100

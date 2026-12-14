@@ -21,11 +21,20 @@ type Edition struct {
 	SourceSHA256  string `json:"source_sha256,omitempty"`
 	SourceLicense string `json:"source_license,omitempty"`
 	LicenseURL    string `json:"license_url,omitempty"`
-	Path          string `json:"path"`
-	SHA256        string `json:"sha256"`
-	Verified      bool   `json:"verified"`
-	ChapterStarts []int  `json:"chapter_starts"`
-	PartStarts    []int  `json:"part_starts,omitempty"`
+	// FurtherSources lists the other files of an edition joined from several.
+	FurtherSources []Source `json:"further_sources,omitempty"`
+	Path           string   `json:"path"`
+	SHA256         string   `json:"sha256"`
+	Verified       bool     `json:"verified"`
+	ChapterStarts  []int    `json:"chapter_starts"`
+	PartStarts     []int    `json:"part_starts,omitempty"`
+}
+
+// Source is one downloaded file an edition was made from.
+type Source struct {
+	SourceURL    string `json:"source_url"`
+	DownloadURL  string `json:"download_url"`
+	SourceSHA256 string `json:"source_sha256"`
 }
 
 // Load returns only verified model inputs. The checked-in manifest is the

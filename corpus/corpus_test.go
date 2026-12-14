@@ -25,6 +25,14 @@ func readJSON[T any](t *testing.T, path string) T {
 	return v
 }
 
+// The parts of the Mahabharata are its eighteen books.
+func partPattern(id string) string {
+	if id == "mahabharata" {
+		return "(?m)^[ \t]*BOOK "
+	}
+	return "(?m)^[ \t]*(PART|VOLUME) "
+}
+
 func TestEditions(t *testing.T) {
 	books, err := Load(os.DirFS(".."))
 	if err != nil {
@@ -38,7 +46,7 @@ func TestEditions(t *testing.T) {
 		if !utf8.Valid(data) || bytes.Contains(data, []byte("\r")) {
 			t.Errorf("%s: require UTF-8 and LF", e.ID)
 		}
-		for pattern, want := range map[string][]int{"(?m)^[ \t]*(Chapter|CHAPTER) ": e.ChapterStarts, "(?m)^[ \t]*(PART|VOLUME) ": e.PartStarts} {
+		for pattern, want := range map[string][]int{"(?m)^[ \t]*(Chapter|CHAPTER) ": e.ChapterStarts, partPattern(e.ID): e.PartStarts} {
 			var got []int
 			for _, m := range regexp.MustCompile(pattern).FindAllIndex(data, -1) {
 				got = append(got, m[0])
@@ -60,17 +68,20 @@ func TestEditions(t *testing.T) {
 		case "alice", "sherlock-adventures", "frankenstein", "dracula", "monte-cristo",
 			"pride-and-prejudice", "hamlet", "the-great-gatsby", "huckleberry-finn",
 			"a-christmas-carol", "the-time-machine", "treasure-island",
-			"meditations", "faraday-as-a-discoverer", "bhagavad-gita", "holy-bible":
+			"meditations", "faraday-as-a-discoverer", "bhagavad-gita", "holy-bible", "mahabharata":
 			wantChapters := map[string]int{
 				"alice": 12, "sherlock-adventures": 12, "frankenstein": 24,
 				"dracula": 27, "monte-cristo": 117,
 				"pride-and-prejudice": 61, "hamlet": 0, "the-great-gatsby": 0,
 				"huckleberry-finn": 86, "a-christmas-carol": 0,
 				"the-time-machine": 0, "treasure-island": 0, "meditations": 0,
-				"faraday-as-a-discoverer": 32, "bhagavad-gita": 18, "holy-bible": 0,
+				"faraday-as-a-discoverer": 32, "bhagavad-gita": 18, "holy-bible": 0, "mahabharata": 2108,
 			}[e.ID]
 			if len(e.ChapterStarts) != wantChapters || bytes.Contains(bytes.ToUpper(data), []byte("GUTENBERG")) || bytes.Contains(data, []byte("Project Gutenberg eBook")) {
 				t.Errorf("expected %d chapters without publisher material", wantChapters)
+			}
+			if e.ID == "mahabharata" && (len(e.PartStarts) != 18 || len(e.FurtherSources) != 3) {
+				t.Error("expected eighteen books from four volumes")
 			}
 			if e.ID == "monte-cristo" && len(e.PartStarts) != 5 {
 				t.Error("expected five volumes")

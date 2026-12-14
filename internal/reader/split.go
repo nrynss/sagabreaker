@@ -33,8 +33,7 @@ func (v *View) Parts(policy analysis.SplitPolicy) ([]Part, error) {
 	}
 	tokens := make([]int, len(chapters))
 	for i, c := range chapters {
-		latin, other := savant.ScriptBytes(v.source[c.Start-v.start : c.End-v.start])
-		tokens[i] = savant.EstimateTokens(latin, other)
+		tokens[i] = savant.EstimateText(v.scope.EditionHash, v.source[c.Start-v.start:c.End-v.start])
 	}
 	plan, err := policy.Plan(chapters, tokens)
 	if err != nil {

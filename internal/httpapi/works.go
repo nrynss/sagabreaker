@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nrynss/keel/stream"
@@ -23,11 +24,15 @@ import (
 	"github.com/nrynss/sagabreaker/internal/ingest"
 	"github.com/nrynss/sagabreaker/internal/ingest/epub"
 	"github.com/nrynss/sagabreaker/internal/reader"
+	"github.com/nrynss/sagabreaker/internal/savant"
 	"github.com/nrynss/sagabreaker/internal/store"
 )
 
 const (
-	MaxTextBytes      = 5 << 20
+	MaxTextBytes = 50 << 20
+	// smallUploadBytes is the size up to which uploads are not counted.
+	smallUploadBytes  = 5 << 20
+	largeUploadTime   = 10 * time.Minute
 	ownerCookie       = "__Host-saga_reader"
 	legacyOwnerCookie = "saga_reader"
 )
@@ -36,6 +41,13 @@ var (
 	tooLarge    = errors.New("request too large")
 	unsupported = errors.New("unsupported format")
 	invalid     = errors.New("invalid request")
+	busy        = errors.New("too many large uploads")
+
+	// largeUploads limits how many large books are received at once, and
+	// largeImport lets one at a time be unpacked, stored and indexed, which
+	// takes several times its size in memory.
+	largeUploads = make(chan struct{}, 3)
+	largeImport  = make(chan struct{}, 1)
 )
 
 type api struct {
@@ -176,7 +188,10 @@ func fail(w http.ResponseWriter, err error) {
 	var limit *http.MaxBytesError
 	switch {
 	case errors.Is(err, tooLarge), errors.As(err, &limit), errors.Is(err, epub.ErrTooLarge):
-		_ = wire.WriteError(w, 413, "too_large", "Request too large. Books are limited to 5 MiB.", nil)
+		_ = wire.WriteError(w, 413, "too_large", "Request too large. Books are limited to 50 MB.", nil)
+	case errors.Is(err, busy):
+		w.Header().Set("Retry-After", "60")
+		_ = wire.WriteError(w, 503, "busy", "Other large books are being uploaded. Try again in a minute.", nil)
 	case errors.Is(err, unsupported), errors.Is(err, epub.ErrNotEPUB),
 		errors.Is(err, epub.ErrExternal), errors.Is(err, epub.ErrProtected), errors.Is(err, epub.ErrUnsupported):
 		_ = wire.WriteError(w, 415, "unsupported", "Use a UTF-8 plain text (.txt) or EPUB file.", nil)
@@ -218,7 +233,16 @@ func readBody(w http.ResponseWriter, r *http.Request, max int64) ([]byte, error)
 	if r.ContentLength > max {
 		return nil, tooLarge
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, max))
+	body := http.MaxBytesReader(w, r.Body, max)
+	var raw []byte
+	var err error
+	if r.ContentLength > 0 {
+		// The size is known and within max, so the buffer need not grow.
+		raw = make([]byte, r.ContentLength)
+		_, err = io.ReadFull(body, raw)
+	} else {
+		raw, err = io.ReadAll(body)
+	}
 	if err != nil {
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {
@@ -259,14 +283,18 @@ func parseEPUB(raw []byte) (*ingest.Document, string, error) {
 	return res.Document, res.Metadata.Title, nil
 }
 
-func input(w http.ResponseWriter, r *http.Request) (imported, error) {
-	kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+func uploadBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || r.Header.Get("Content-Encoding") != "" || !validCharset(params) {
-		return imported{}, unsupported
+		return nil, unsupported
 	}
-	raw, err := readBody(w, r, MaxTextBytes+64*1024)
+	return readBody(w, r, MaxTextBytes+64*1024)
+}
+
+func input(r *http.Request, raw []byte) (imported, error) {
+	kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil {
-		return imported{}, err
+		return imported{}, unsupported
 	}
 	out := imported{title: "Untitled"}
 	switch kind {
@@ -309,10 +337,12 @@ func input(w http.ResponseWriter, r *http.Request) (imported, error) {
 		if terr != nil || !validCharset(opts) || (!isText && !isEPUB) || file.Header.Get("Content-Transfer-Encoding") != "" {
 			return imported{}, unsupported
 		}
-		data, err := io.ReadAll(file)
-		if err != nil {
+		var held bytes.Buffer
+		held.Grow(len(raw) + bytes.MinRead) // The file is never larger than its body.
+		if _, err := held.ReadFrom(file); err != nil {
 			return imported{}, invalid
 		}
+		data := held.Bytes()
 		if _, err = parts.NextRawPart(); err != io.EOF {
 			return imported{}, invalid
 		}
@@ -368,6 +398,8 @@ type publicWork struct {
 	Title        string `json:"title"`
 	SizeBytes    int    `json:"size_bytes"`
 	ChapterCount int    `json:"chapter_count"`
+	// MeasuredTokens is Savant's own count, when the edition has one.
+	MeasuredTokens int `json:"measured_tokens,omitempty"`
 }
 
 // listPublic serves the landing library shelf: every live public
@@ -382,21 +414,48 @@ func (a *api) listPublic(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]publicWork, 0, len(works))
 	for _, work := range works {
-		out = append(out, publicWork{ID: work.ID, Title: work.Title, SizeBytes: work.SizeBytes, ChapterCount: work.ChapterCount})
+		tokens, _ := savant.MeasuredTokens(work.EditionHash)
+		out = append(out, publicWork{MeasuredTokens: tokens, ID: work.ID, Title: work.Title, SizeBytes: work.SizeBytes, ChapterCount: work.ChapterCount})
 	}
 	respond(w, http.StatusOK, map[string]any{"works": out})
 }
 
 func (a *api) create(w http.ResponseWriter, r *http.Request) {
-	in, err := input(w, r)
+	large := r.ContentLength < 0 || r.ContentLength > smallUploadBytes
+	if large {
+		select {
+		case largeUploads <- struct{}{}:
+			defer func() { <-largeUploads }()
+		default:
+			fail(w, busy)
+			return
+		}
+		// A stalled sender must not keep its place.
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(largeUploadTime))
+	}
+	raw, err := uploadBody(w, r)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	title, raw := in.title, in.stored
+	if large {
+		select {
+		case largeImport <- struct{}{}:
+			defer func() { <-largeImport }()
+		case <-r.Context().Done():
+			return
+		}
+	}
+	in, err := input(r, raw)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	title := in.title
+	raw = in.stored
 	d := in.doc
 	if d == nil {
-		d, err = ingest.Parse(raw)
+		d, err = ingest.ParseShared(raw)
 		if err != nil {
 			fail(w, err)
 			return

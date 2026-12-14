@@ -200,6 +200,7 @@ func (s *Store) BeginErase(ctx context.Context, owner, workID string) (EraseOper
 	if err := tx.Commit(); err != nil {
 		return EraseOperation{}, err
 	}
+	s.kept.drop(workID)
 	op = EraseOperation{
 		ID: opID, Owner: owner, WorkID: workID, Kind: kind, State: EraseRevoked,
 		Phase: ErasePhaseCache, OriginalID: originalID, EditionHash: editionHash, Public: public != 0,

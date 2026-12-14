@@ -47,8 +47,8 @@ it('loads public IDs and rejects unsupported or oversized files before sending',
   expect(spy.mock.calls[0][0]).toBe('/works/' + work.id + '/open?through=1')
   expect(() => openWork({ file: new File(['pdf'], 'a.pdf') }, 0, signal)).toThrow(/txt/)
   expect(() =>
-    openWork({ file: new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'a.txt') }, 0, signal),
-  ).toThrow(/5 MiB/)
+    openWork({ file: new File([new Uint8Array(50 * 1024 * 1024 + 1)], 'a.txt') }, 0, signal),
+  ).toThrow(/50 MB/)
   expect(spy).toHaveBeenCalledTimes(1)
 })
 

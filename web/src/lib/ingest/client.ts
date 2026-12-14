@@ -23,6 +23,8 @@ export interface PublicWork {
   title: string
   size_bytes: number
   chapter_count: number
+  /** Savant's own token count for the edition, when it has been measured. */
+  measured_tokens?: number
 }
 
 /** Savant's context size the upload estimates are percentages of. */
@@ -146,7 +148,7 @@ export function openWork(source: ImportSource, through: number, signal: AbortSig
         ? source.file
         : new File([source.text], (source.title.trim() || 'Untitled') + '.txt', { type: 'text/plain' })
     if (!picked.size) throw new Error('Choose a file with some text.')
-    if (picked.size > 5 * 1024 * 1024) throw new Error('Choose a file of 5 MiB or less.')
+    if (picked.size > 50 * 1024 * 1024) throw new Error('Choose a file of 50 MB or less.')
     const lowerName = picked.name.toLowerCase()
     const isEPUB = lowerName.endsWith('.epub')
     if (!isEPUB && !lowerName.endsWith('.txt')) throw new Error('Choose a UTF-8 .txt or .epub file.')

@@ -136,7 +136,7 @@ it('lists shelf cards with size, tokens and context share, and opens by id', asy
   expect(screen.getByText(/est\. ~81,172 tokens \(2\.0% of 4M, estimate\)/)).toBeTruthy()
   expect(screen.getByText(/9 chapters/)).toBeTruthy()
   // The oversize edition's card says so honestly on its token line.
-  expect(screen.getByText(/larger than a single 4M call — read & search work, atlas building/)).toBeTruthy()
+  expect(screen.getByText(/larger than a single 4M call, so it is read in parts/)).toBeTruthy()
   await user.click(scarlet)
   expect(onOpenWork).toHaveBeenCalledTimes(1)
   expect(onOpenWork.mock.calls[0][0]).toMatchObject({ id: 'b'.repeat(32), title: 'A Study in Scarlet' })

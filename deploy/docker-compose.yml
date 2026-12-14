@@ -52,6 +52,8 @@ services:
       # 127.0.0.1:8080 (see docs/operations.md config table).
       SAGABREAKER_ADDR: "0.0.0.0:8080"
       SAGABREAKER_DATA_DIR: "/data"
+      # Collect garbage harder before reaching the memory limit below.
+      GOMEMLIMIT: "850MiB"
     ports:
       - "${SAGABREAKER_BIND:-127.0.0.1:8080}:8080"
     volumes:
@@ -85,7 +87,7 @@ services:
       resources:
         limits:
           cpus: "1.0"
-          memory: 512M
+          memory: 1G
         reservations:
           memory: 128M
 

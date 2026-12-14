@@ -553,6 +553,21 @@ parts was never reached, so it has only offline tests. Atlases in parts are
 therefore switched off: a text too long for one call gets no atlas, and no book
 in the library is that long.
 
+## The full Mahabharata, live (T9.16)
+
+Asked on 2026-12-14 with all 14.1 MB in one call: "How did Bhishma receive the
+boon of choosing the time of his own death, and when did he finally give up his
+life?"
+
+- **3,627,709 input tokens**, none cached: 91% of the 4M window and 3.89 bytes per
+  token. The request body was 14.6 MB. A bare API call took 101 s and answered
+  correctly.
+- The same question through the app took 144 s. It returned three passages, each
+  checked against the book: the boon in chapter 100 (byte 633,744), and the
+  sun's northward course and his death in chapters 1,959 and 1,960 (bytes
+  13,324,324 and 13,329,279). They are 12.7 MB apart.
+- One run each, on a development machine.
+
 ## Limitations
 
 - **Fixture candidates are programmed.** "Detected" means a

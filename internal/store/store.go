@@ -30,6 +30,7 @@ var (
 )
 
 type Store struct {
+	kept  documentCache
 	db    *sqlite.DB
 	media *mediastore.Store
 	// eraseBlobHook, when set, runs before a blob deletion during
