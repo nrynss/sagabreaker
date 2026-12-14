@@ -29,6 +29,9 @@
     // reader unlocks once. This component shows no second field.
     passcode = $bindable(''),
     onPasscodeRequired,
+    onLimitChange,
+    limitBusy = false,
+    limitError = '',
   }: {
     work: Work
     chapter: number
@@ -44,7 +47,19 @@
     passcode?: string
     /** A live question was refused for want of unlock/sign-in: the host shows its single prompt. */
     onPasscodeRequired?: () => void
+    /** The one limit for Ask, atlas, recap and source text. The host POSTs it and bumps the scope. */
+    onLimitChange?: (through: number) => Promise<void> | void
+    limitBusy?: boolean
+    limitError?: string
   } = $props()
+
+  const limitOptions = $derived(work.chapters.filter((chapter) => !chapter.uncertain).map((chapter) => chapter.ordinal))
+
+  function selectLimit(event: Event) {
+    const value = Number((event.currentTarget as HTMLSelectElement).value)
+    if (!Number.isSafeInteger(value) || value < 0 || value === work.through) return
+    void onLimitChange?.(value)
+  }
 
   function openCitation(p: { chapter: number; original: NonNullable<Match['range']>; highlight: string }) {
     explorer?.highlightPassage({
@@ -357,6 +372,25 @@
     </button>
   {/if}
 </form>
+{#if onLimitChange}
+  <div class="limit">
+    <label for="ask-limit">Savant reads</label>
+    <select
+      id="ask-limit"
+      aria-label="Savant reads through chapter"
+      value={work.through}
+      disabled={limitBusy || busy}
+      onchange={selectLimit}
+    >
+      <option value={0}>Whole book</option>
+      {#each limitOptions as ordinal}
+        <option value={ordinal}>Through chapter {ordinal}</option>
+      {/each}
+    </select>
+    {#if limitBusy}<span role="status">Updating…</span>{/if}
+  </div>
+  {#if limitError}<p class="limit-error" role="alert">{limitError}</p>{/if}
+{/if}
 <small>
   {#if askDisabled && !literal}Opening the atlas… · {/if}{work.through
     ? 'Through chapter ' + work.through
@@ -422,5 +456,32 @@
   }
   .note:empty {
     display: none;
+  }
+  .limit {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+    color: var(--dim);
+    font-size: 13px;
+  }
+  .limit label {
+    font-weight: 600;
+  }
+  .limit select {
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--ground);
+    color: var(--text);
+    padding: 5px 8px;
+    font: inherit;
+  }
+  .limit-error {
+    color: var(--rust);
+    font-size: 13px;
+    margin: 8px 0 0;
   }
 </style>

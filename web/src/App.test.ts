@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { tick } from 'svelte'
@@ -34,6 +34,20 @@ function readingPane() {
   return screen.getByLabelText('Chapter text')
 }
 
+// Existing reader suites open remote books with a remembered
+// whole-book choice so T9.7's first-open gate does not interrupt what
+// they are testing. The opening suites below restore this spy to walk
+// the fresh-first-open path.
+const originalGetItem = window.localStorage.getItem.bind(window.localStorage)
+function rememberWholeBook() {
+  vi.spyOn(window.localStorage, 'getItem').mockImplementation((key: string) => {
+    if (key.startsWith('sagabreaker:opening:'))
+      return JSON.stringify({ choice: 'whole', through: 0 })
+    return originalGetItem(key)
+  })
+}
+
+beforeEach(rememberWholeBook)
 afterEach(() => {
   cleanup()
   window.history.replaceState({}, '', '/')
