@@ -53,10 +53,12 @@ func (a *api) index(r *http.Request, who string, work store.Work, key string, ex
 		return index{}, store.ErrStaleScope
 	}
 	out := index{ID: work.ID, Session: key, Revision: snap.Scope.Revision, Through: snap.Scope.Through, Title: work.Title, SizeBytes: work.SizeBytes, EstimatedTokens: v.EstimatedTokens(), Ready: true, Public: work.Public}
-	if out.Through > 0 {
-		out.Title = "Limited reading"
+	// The contents list names every chapter, so the reader can turn to any.
+	doc, err := a.db.Document(r.Context(), who, work.ID)
+	if err != nil {
+		return index{}, err
 	}
-	for _, c := range snap.Chapters {
+	for _, c := range doc.Chapters {
 		out.Chapters = append(out.Chapters, chapter{c.Ordinal, c.Title, c.Start, c.End, c.Uncertain})
 	}
 	if err := v.Check(); err != nil {
@@ -142,6 +144,9 @@ type passage struct {
 	After     string `json:"after"`
 }
 
+// source returns any chapter of the book: a reader may turn past the limit,
+// which only bounds what Savant and everything made from it can use.
+//
 // source accepts an optional pair of absolute original byte offsets. Slicing
 // stays on the server so the client can render Unicode segments verbatim.
 func (a *api) source(w http.ResponseWriter, r *http.Request) {
@@ -153,17 +158,21 @@ func (a *api) source(w http.ResponseWriter, r *http.Request) {
 	defer v.Close()
 	q := r.URL.Query()
 	ordinal, err := strconv.Atoi(q.Get("chapter"))
-	if err != nil || ordinal < 1 || ordinal > v.Through() {
+	if err != nil || ordinal < 1 {
 		fail(w, ingest.ErrRange)
 		return
 	}
-	chapters, err := v.ReadingChapters()
+	book, err := v.Book()
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	ch := chapters[ordinal-1]
-	body, err := v.Excerpt(ch.Range)
+	if ordinal > len(book.Chapters) {
+		fail(w, ingest.ErrRange)
+		return
+	}
+	ch := book.Chapters[ordinal-1]
+	body, err := book.Excerpt(ch.Range)
 	if err != nil {
 		fail(w, err)
 		return
@@ -176,7 +185,7 @@ func (a *api) source(w http.ResponseWriter, r *http.Request) {
 			fail(w, ingest.ErrRange)
 			return
 		}
-		highlight, err := v.Excerpt(ingest.Range{Start: start, End: end})
+		highlight, err := book.Excerpt(ingest.Range{Start: start, End: end})
 		if err != nil {
 			fail(w, err)
 			return

@@ -114,7 +114,7 @@
           <strong>Just looking around</strong>
           <small>
             {firstCertain
-              ? 'Read chapter 1 with Ask open. Nothing beyond it is read yet.'
+              ? 'Turn to any chapter, with Ask open. Savant reads only chapter 1 until you say more.'
               : 'Chapter 1 has an uncertain boundary, so it cannot be a limit.'}
           </small>
         </span>

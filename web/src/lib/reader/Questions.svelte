@@ -48,7 +48,7 @@
     passcode?: string
     /** A live question was refused for want of unlock/sign-in: the host shows its single prompt. */
     onPasscodeRequired?: () => void
-    /** The one limit for Ask, atlas, recap and source text. The host POSTs it and bumps the scope. */
+    /** The one limit for Ask, atlas and recap. Every chapter can still be opened. The host POSTs it and bumps the scope. */
     onLimitChange?: (through: number) => Promise<void> | void
     limitBusy?: boolean
     limitError?: string

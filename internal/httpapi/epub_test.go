@@ -86,7 +86,7 @@ func TestEpubImportFlow(t *testing.T) {
 	// Reading limit composes with EPUB chapters.
 	w = send(t, mux, nil, "POST", "/works?through=2", "application/epub+zip", string(committed), 201)
 	limited := read[index](t, w)
-	if limited.Through != 2 || len(limited.Chapters) != 2 || limited.Revision != 2 {
+	if limited.Through != 2 || len(limited.Chapters) != 4 || limited.Revision != 2 {
 		t.Fatalf("limited %+v", limited)
 	}
 

@@ -113,11 +113,19 @@ func TestLocalImportAndNavigation(t *testing.T) {
 	get(strings.Replace(query, book.ID, book.Session, 1), 404)
 	w = send(t, mux, c, "POST", base+"/limit", "application/json", `{"through":1,"revision":1}`, 200)
 	limited := read[index](t, w)
-	if len(limited.Chapters) != 1 || limited.Revision != 2 || limited.Through != 1 || strings.Contains(w.Body.String(), "Secret") {
+	// Every chapter stays in the contents list; the limit does not hide pages.
+	if len(limited.Chapters) != 2 || limited.Revision != 2 || limited.Through != 1 || limited.Title != "My book" {
 		t.Fatal(limited)
 	}
 	get(query, 409)
-	get(base+"/source?revision=2&chapter=2", 416)
+	if past := read[passage](t, get(base+"/source?revision=2&chapter=2", 200)); !strings.Contains(past.Before, "SENTINEL") {
+		t.Fatal(past)
+	}
+	get(base+"/source?revision=2&chapter=3", 416)
+	// Search still stops at the limit.
+	if hidden := send(t, mux, c, "POST", base+"/find?revision=2", "application/json", `{"quote":"SENTINEL"}`, 200); strings.Contains(hidden.Body.String(), "passage") {
+		t.Fatal(hidden.Body)
+	}
 	get(base+"/source?revision=2&chapter=1&start=0&end="+fmt.Sprint(len(source)), 416)
 	result := send(t, mux, c, "POST", base+"/find?revision=2", "application/json", `{"quote":"Lúcia"}`, 200)
 	if !strings.Contains(result.Body.String(), `"highlight":"Lúcia"`) || strings.Contains(result.Body.String(), "SENTINEL") {
@@ -191,7 +199,7 @@ func TestPublicEdition(t *testing.T) {
 	one := send(t, mux, nil, "POST", path, "", "", 200)
 	two := send(t, mux, nil, "POST", path, "", "", 200)
 	a, b := read[index](t, one), read[index](t, two)
-	if a.ID != b.ID || a.Session == b.Session || len(a.Chapters) != 1 || strings.Contains(one.Body.String(), "SENTINEL") {
+	if a.ID != b.ID || a.Session == b.Session || len(a.Chapters) != 2 || a.Through != 1 {
 		t.Fatal(a, b)
 	}
 	source := "/works/" + a.ID + "/sessions/" + a.Session + "/source?revision=2&chapter=1"
@@ -431,7 +439,7 @@ func TestOpenReindexesFallbackIndex(t *testing.T) {
 		t.Fatalf("seeded shelf count %d", n)
 	}
 	got := read[index](t, send(t, mux, nil, "POST", "/works/"+pub.ID+"/open?through=2", "", "", 200))
-	if got.Through != 2 || len(got.Chapters) != 2 {
+	if got.Through != 2 || len(got.Chapters) != 66 {
 		t.Fatalf("open through 2: %+v", got)
 	}
 	if n := shelf(); n != 66 {
