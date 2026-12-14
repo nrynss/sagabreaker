@@ -5,7 +5,7 @@
 <Diagram
   id="atlas"
   title="Building the atlas"
-  description="A flow from top to bottom. Extraction starts as a background job. The overview stage asks Savant for the cast, beats and threads of the permitted text. Every quote in what comes back is checked against the book inside your limit; three outcomes are listed side by side: exact, which is kept, and ambiguous and rejected, which refuse the candidate. What survives is saved, and reading it back makes no call to Savant. A dashed arrow leads to three later stages, drawn side by side: beats, what changed; scenes, who was there; and continuity, hypotheses."
+  description="A flow from top to bottom. Extraction starts as a background job. The overview stage asks Savant for the cast, beats and threads of the permitted text. Every quote in what comes back is checked against the book inside your limit; three outcomes are listed side by side: exact, which is kept, and ambiguous and rejected, which refuse the candidate. What survives is saved, and reading it back makes no call to Savant. A dashed arrow leads to two later stages, drawn side by side: beats, what changed; and continuity, hypotheses."
   caption="Nothing is published until its quotes are found in the book, and a saved atlas is read back for free."
   height={470}
 >
@@ -60,15 +60,11 @@
   <path class="arrow arrow-dashed" d="M180 380V404" marker-end="url(#atlas-arrow)" />
   <text class="t-small t-dim" x="192" y="396">later stages</text>
 
-  <rect class="box" x="20" y="404" width="100" height="48" rx="8" />
-  <text class="t-strong t-mid" x="70" y="425">beats</text>
-  <text class="t-small t-dim t-mid" x="70" y="442">what changed</text>
+  <rect class="box" x="20" y="404" width="155" height="48" rx="8" />
+  <text class="t-strong t-mid" x="97.5" y="425">beats</text>
+  <text class="t-small t-dim t-mid" x="97.5" y="442">what changed</text>
 
-  <rect class="box" x="130" y="404" width="100" height="48" rx="8" />
-  <text class="t-strong t-mid" x="180" y="425">scenes</text>
-  <text class="t-small t-dim t-mid" x="180" y="442">who was there</text>
-
-  <rect class="box" x="240" y="404" width="100" height="48" rx="8" />
-  <text class="t-strong t-mid" x="290" y="425">continuity</text>
-  <text class="t-small t-dim t-mid" x="290" y="442">hypotheses</text>
+  <rect class="box" x="185" y="404" width="155" height="48" rx="8" />
+  <text class="t-strong t-mid" x="262.5" y="425">continuity</text>
+  <text class="t-small t-dim t-mid" x="262.5" y="442">hypotheses</text>
 </Diagram>

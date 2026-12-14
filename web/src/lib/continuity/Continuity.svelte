@@ -57,9 +57,13 @@
     {/if}
   {:else if !findings || findings.length === 0}
     <p class="empty">
-      {stageStatus !== 'committed'
-        ? "Continuity check hasn't run for this edition."
-        : 'No tentative continuity findings at this stopping point.'}
+      {stageStatus === 'running' || stageStatus === 'validated'
+        ? 'Continuity check is running in the background.'
+        : stageStatus === 'failed'
+          ? 'Continuity check did not finish for this edition.'
+          : stageStatus !== 'committed'
+            ? "Continuity check hasn't run for this edition."
+            : 'No tentative continuity findings at this stopping point.'}
     </p>
   {:else}
     <ul>

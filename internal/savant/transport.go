@@ -62,12 +62,15 @@ func (e *TransportError) Unwrap() []error { return e.causes }
 
 var safeID = regexp.MustCompile(`^[a-zA-Z0-9._:-]{1,256}$`)
 
+var errIdleTimeout = errors.New("savant: stream idle timeout")
+
 // probe times one attempt. httptrace may call back from other goroutines.
 type probe struct {
-	start time.Time
-	last  atomic.Int64 // offset from start of the last observed progress
-	phase atomic.Value // Phase
-	bytes int64
+	start   time.Time
+	last    atomic.Int64 // offset from start of the last observed progress
+	phase   atomic.Value // Phase
+	bytes   int64
+	onTouch func()
 }
 
 func newProbe() *probe {
@@ -76,7 +79,12 @@ func newProbe() *probe {
 	return p
 }
 
-func (p *probe) touch() { p.last.Store(int64(time.Since(p.start))) }
+func (p *probe) touch() {
+	p.last.Store(int64(time.Since(p.start)))
+	if p.onTouch != nil {
+		p.onTouch()
+	}
+}
 
 func (p *probe) trace(ctx context.Context) context.Context {
 	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
@@ -119,7 +127,9 @@ func (w *watched) Read(b []byte) (int, error) {
 func (p *probe) fail(out *Result, err error, causes ...error) *TransportError {
 	e := &TransportError{Phase: p.phase.Load().(Phase), Class: classify(err), Elapsed: time.Since(p.start),
 		BodyBytes: p.bytes, HTTPStatus: out.HTTPStatus, causes: append([]error{ErrTransport}, causes...)}
-	e.Silent = e.Elapsed - time.Duration(p.last.Load())
+	if last := time.Duration(p.last.Load()); e.Elapsed > last {
+		e.Silent = e.Elapsed - last
+	}
 	if safeID.MatchString(out.RequestID) {
 		e.RequestID = out.RequestID
 	}
@@ -136,6 +146,8 @@ func classify(err error) string {
 	var host x509.HostnameError
 	var timeout net.Error
 	switch {
+	case errors.Is(err, errIdleTimeout):
+		return "idle_timeout"
 	case errors.Is(err, errNoTerminal):
 		return "closed_without_terminal_event"
 	case errors.Is(err, context.Canceled):

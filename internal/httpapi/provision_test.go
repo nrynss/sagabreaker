@@ -106,6 +106,32 @@ func (f *atlasFixture) waitOverview(t *testing.T, cookie *http.Cookie, workID, s
 	}
 }
 
+// waitStages polls the stored atlas until every named stage reaches a terminal state.
+func (f *atlasFixture) waitStages(t *testing.T, cookie *http.Cookie, workID, sessionID, analysisID string, stages ...string) atlasOverview {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		w := f.req(t, cookie, "GET", fmt.Sprintf("/works/%s/sessions/%s/atlas?analysis_id=%s", workID, sessionID, analysisID), "", 200, nil)
+		out := read[atlasOverview](t, w)
+		by := stagesByName(out.Stages)
+		done := true
+		for _, name := range stages {
+			st, ok := by[name]
+			if !ok || (st.Status != store.StageCommitted && st.Status != store.StageFailed && st.Status != store.StageUncertain) {
+				done = false
+				break
+			}
+		}
+		if done {
+			return out
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stages %v never finished; stages=%+v", stages, out.Stages)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // T8.2 (1): two independent cookies provision the same public work —
 // repeat and concurrent calls converge on one analysis per session,
 // distinct across sessions; foreign/cross-work/private attempts 404.
@@ -213,6 +239,12 @@ func TestProvisionStoredPublicAtlasZeroInference(t *testing.T) {
 	if _, err := f.api.atlas.atlas.Run(ctx, "publisher", pubAnalysis, pubSession); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.api.atlas.atlas.RunDetail(ctx, "publisher", pubAnalysis, pubSession, atlas.DetailRequest{RangeLo: 1, RangeHi: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.api.atlas.atlas.RunContinuity(ctx, "publisher", pubAnalysis, pubSession, atlas.ContinuityRequest{RangeLo: 1, RangeHi: 3}); err != nil {
+		t.Fatal(err)
+	}
 	baseline := f.ft.count()
 
 	// Fresh reader: open, provision with start, read the atlas.
@@ -221,7 +253,7 @@ func TestProvisionStoredPublicAtlasZeroInference(t *testing.T) {
 	if prov.Extraction != "started" && prov.Extraction != "committed" {
 		t.Fatalf("provision start = %+v", prov)
 	}
-	out := f.waitOverview(t, cookie, publicID, book.Session, prov.AnalysisID)
+	out := f.waitStages(t, cookie, publicID, book.Session, prov.AnalysisID, "overview", "beats", "continuity")
 	if len(out.Overview.Characters) != 4 {
 		t.Fatalf("stored atlas characters = %+v, want the precomputed cast", out.Overview.Characters)
 	}
@@ -235,7 +267,7 @@ func TestProvisionStoredPublicAtlasZeroInference(t *testing.T) {
 	if again.AnalysisID != prov.AnalysisID || again.Created || again.Extraction != "committed" {
 		t.Fatalf("reload provision = %+v", again)
 	}
-	f.waitOverview(t, cookie, publicID, book.Session, prov.AnalysisID)
+	f.waitStages(t, cookie, publicID, book.Session, prov.AnalysisID, "overview", "beats", "continuity")
 	if f.ft.count() != baseline {
 		t.Fatalf("reload dispatched provider calls: %d != %d", f.ft.count(), baseline)
 	}
@@ -290,14 +322,14 @@ func TestProvisionBlockedExtractionQuestionCompletes(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// Unblock: extraction commits and the atlas is readable.
+	// Unblock: extraction commits (overview, beats, continuity) and the atlas is readable.
 	close(blocker.release)
-	out := f.waitOverview(t, f.cookie, f.workID, f.sessionID, prov.AnalysisID)
+	out := f.waitStages(t, f.cookie, f.workID, f.sessionID, prov.AnalysisID, "overview", "beats", "continuity")
 	if stagesByName(out.Stages)["overview"].Status != store.StageCommitted {
 		t.Fatalf("overview stage after unblock = %+v", out.Stages)
 	}
-	if delta := f.ft.count() - baseline; delta != 2 {
-		t.Fatalf("provider calls = %d, want 1 extraction + 1 question", delta)
+	if delta := f.ft.count() - baseline; delta != 4 {
+		t.Fatalf("provider calls = %d, want 1 overview + 1 beats + 1 continuity + 1 question", delta)
 	}
 	f.ft.setBlockOverview(nil)
 }
@@ -311,12 +343,12 @@ func TestProvisionPrivateOwnerAndNarrowedLimit(t *testing.T) {
 
 	// Owner provisions + starts on the private upload.
 	prov := f.provision(t, f.cookie, f.workID, f.sessionID, `{"start":true}`, 201)
-	out := f.waitOverview(t, f.cookie, f.workID, f.sessionID, prov.AnalysisID)
+	out := f.waitStages(t, f.cookie, f.workID, f.sessionID, prov.AnalysisID, "overview", "beats", "continuity")
 	if len(out.Overview.Characters) != 4 {
 		t.Fatalf("whole-work cast = %+v", out.Overview.Characters)
 	}
-	if delta := f.ft.count() - baseline; delta != 1 {
-		t.Fatalf("private extraction calls = %d, want 1", delta)
+	if delta := f.ft.count() - baseline; delta != 3 {
+		t.Fatalf("private extraction calls = %d, want 3 (overview, beats, continuity)", delta)
 	}
 
 	// Narrow the same session through chapter 2 and re-provision:
@@ -461,12 +493,12 @@ func TestProvisionValidatedResidueRedispatches(t *testing.T) {
 	if started.Extraction != "started" {
 		t.Fatalf("residue start = %+v, want a dispatch (started), not a wedged running", started)
 	}
-	out := f.waitOverview(t, f.cookie, f.workID, f.sessionID, prov.AnalysisID)
+	out := f.waitStages(t, f.cookie, f.workID, f.sessionID, prov.AnalysisID, "overview", "beats", "continuity")
 	if len(out.Overview.Characters) != 4 {
 		t.Fatalf("reconciled cast = %+v", out.Overview.Characters)
 	}
-	if delta := f.ft.count() - baseline; delta != 0 {
-		t.Fatalf("validated replay spent %d provider calls, want 0", delta)
+	if delta := f.ft.count() - baseline; delta != 2 {
+		t.Fatalf("validated overview replay + extra stages spent %d provider calls, want 2 (beats + continuity only)", delta)
 	}
 	again := f.provision(t, f.cookie, f.workID, f.sessionID, `{"start":true}`, 200)
 	if again.Extraction != "committed" {
@@ -525,7 +557,7 @@ func TestProvisionPostCloseStartDisabled(t *testing.T) {
 func TestProvisionCommittedBeforeClose(t *testing.T) {
 	f := setupAtlas(t)
 	prov := f.provision(t, f.cookie, f.workID, f.sessionID, `{"start":true}`, 201)
-	f.waitOverview(t, f.cookie, f.workID, f.sessionID, prov.AnalysisID)
+	f.waitStages(t, f.cookie, f.workID, f.sessionID, prov.AnalysisID, "overview", "beats", "continuity")
 	baseline := f.ft.count()
 
 	f.api.atlas.Close()
@@ -1077,10 +1109,25 @@ func TestGatePolicyMatrixPaidPosts(t *testing.T) {
 			_, gb := req(remote, cookie, "GET", "/works/"+workID+"/sessions/"+sessionID+"/atlas?analysis_id="+out.AnalysisID, "", nil)
 			var ov atlasOverview
 			if err := json.Unmarshal(gb, &ov); err == nil && ov.Overview != nil {
-				break
+				done := true
+				for _, name := range []string{"overview", "beats", "continuity"} {
+					var found bool
+					for _, st := range ov.Stages {
+						if st.Stage == name && (st.Status == store.StageCommitted || st.Status == store.StageFailed || st.Status == store.StageUncertain) {
+							found = true
+						}
+					}
+					if !found {
+						done = false
+						break
+					}
+				}
+				if done {
+					break
+				}
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("overview never committed for %s", workID)
+				t.Fatalf("stages never finished for %s", workID)
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -1255,5 +1302,276 @@ func TestGatePolicyMatrixPaidPosts(t *testing.T) {
 	}
 	if limited == 0 {
 		t.Fatal("public question spam was never rate-limited")
+	}
+}
+
+// Step 3 (1): stages start automatically after overview commits in
+// beats -> continuity order, 1 call each.
+func TestProvisionRunsExtraStagesAfterOverview(t *testing.T) {
+	f := setupAtlas(t)
+	var order []string
+	var mu sync.Mutex
+	f.ft.setHandler(func(body []byte) string {
+		mu.Lock()
+		switch {
+		case bytes.Contains(body, []byte("Extract a bounded overview")):
+			order = append(order, "overview")
+		case bytes.Contains(body, []byte("Extract finer story detail")):
+			order = append(order, "beats")
+		case bytes.Contains(body, []byte("possible continuity problems")):
+			order = append(order, "continuity")
+		}
+		mu.Unlock()
+		return atlasFixtureHandler(body)
+	})
+	defer f.ft.setHandler(nil)
+
+	prov := f.provision(t, f.cookie, f.workID, f.sessionID, `{"start":true}`, 201)
+	if prov.Extraction != "started" {
+		t.Fatalf("provision = %+v", prov)
+	}
+	out := f.waitStages(t, f.cookie, f.workID, f.sessionID, prov.AnalysisID, "overview", "beats", "continuity")
+	by := stagesByName(out.Stages)
+	if by["overview"].Status != store.StageCommitted || by["beats"].Status != store.StageCommitted || by["continuity"].Status != store.StageCommitted {
+		t.Fatalf("stages = %+v, want overview/beats/continuity committed", out.Stages)
+	}
+	if len(out.DetailBeats) != 1 {
+		t.Fatalf("detail_beats = %+v, want 1 whole-book detail beat", out.DetailBeats)
+	}
+	w := f.req(t, f.cookie, "GET", f.atlasPath(f.sessionID)+"/continuity?analysis_id="+prov.AnalysisID, "", 200, nil)
+	var cont struct {
+		Findings []atlas.ContinuityFindingView `json:"findings"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &cont); err != nil || len(cont.Findings) != 1 {
+		t.Fatalf("continuity = %v %s", err, w.Body.String())
+	}
+	mu.Lock()
+	gotOrder := strings.Join(order, ",")
+	mu.Unlock()
+	if gotOrder != "overview,beats,continuity" {
+		t.Fatalf("stage order = %q, want overview,beats,continuity", gotOrder)
+	}
+}
+
+// Step 3 (2): readers whose overview is already saved get beats and
+// continuity started in the background, and an earlier single-chapter
+// detail run neither blocks whole-book beats nor changes its cache key.
+func TestProvisionStartsExtraStagesForAlreadySavedOverview(t *testing.T) {
+	f := setupAtlas(t)
+	ctx := t.Context()
+	prov := f.provision(t, f.cookie, f.workID, f.sessionID, `{"start":false}`, 201)
+	if _, err := f.api.atlas.atlas.Run(ctx, f.owner, prov.AnalysisID, f.sessionID); err != nil {
+		t.Fatal(err)
+	}
+	// Run chapter-2 detail earlier (like Dracula's existing ch-1 beat).
+	if _, err := f.api.atlas.atlas.RunDetail(ctx, f.owner, prov.AnalysisID, f.sessionID, atlas.DetailRequest{
+		RangeLo: 2, RangeHi: 2, Task: analysis.SelectedChapter,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	baseline := f.ft.count()
+
+	again := f.provision(t, f.cookie, f.workID, f.sessionID, `{"start":true}`, 200)
+	if again.Extraction != "committed" {
+		t.Fatalf("re-provision = %+v, want committed overview receipt", again)
+	}
+	out := f.waitStages(t, f.cookie, f.workID, f.sessionID, prov.AnalysisID, "overview", "beats", "continuity")
+	by := stagesByName(out.Stages)
+	if by["beats"].Status != store.StageCommitted || by["continuity"].Status != store.StageCommitted {
+		t.Fatalf("extra stages did not commit after saved overview: %+v", out.Stages)
+	}
+	if delta := f.ft.count() - baseline; delta != 2 {
+		t.Fatalf("provider calls = %d, want 2 (whole-book beats + continuity)", delta)
+	}
+	// A second reader on a public copy with only the whole-book beats
+	// cache entry must still hit cache even though reader 1 had ch-1 detail.
+	pubID := f.makePublic(t)
+	pubBook1, pubCookie1 := f.openWork(t, nil, pubID)
+	pubOwner1 := ownerOfForTest(pubCookie1)
+	pubProv1 := f.provision(t, pubCookie1, pubID, pubBook1.Session, `{"start":false}`, 201)
+	if _, err := f.api.atlas.atlas.Run(ctx, pubOwner1, pubProv1.AnalysisID, pubBook1.Session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.api.atlas.atlas.RunDetail(ctx, pubOwner1, pubProv1.AnalysisID, pubBook1.Session, atlas.DetailRequest{
+		RangeLo: 2, RangeHi: 2, Task: analysis.SelectedChapter,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pubStart1 := f.provision(t, pubCookie1, pubID, pubBook1.Session, `{"start":true}`, 200)
+	if pubStart1.Extraction != "committed" {
+		t.Fatalf("pubStart1 = %+v", pubStart1)
+	}
+	f.waitStages(t, pubCookie1, pubID, pubBook1.Session, pubProv1.AnalysisID, "overview", "beats", "continuity")
+	pubBaseline := f.ft.count()
+
+	pubBook2, pubCookie2 := f.openWork(t, nil, pubID)
+	pubProv2 := f.provision(t, pubCookie2, pubID, pubBook2.Session, `{"start":true}`, 201)
+	f.waitStages(t, pubCookie2, pubID, pubBook2.Session, pubProv2.AnalysisID, "overview", "beats", "continuity")
+	if delta := f.ft.count() - pubBaseline; delta != 0 {
+		t.Fatalf("second public reader after ch-1 + whole-book spent %d calls, want 0", delta)
+	}
+}
+
+// Step 3 (3): two readers opening the same public book concurrently
+// coalesce per stage (3 Savant calls total, not 6), and a third
+// reader spends 0 calls.
+func TestProvisionConcurrentAndSecondReaderShareExtraStages(t *testing.T) {
+	f := setupAtlas(t)
+	publicID := f.makePublic(t)
+	beatsBlocker := &detailBlocker{entered: make(chan struct{}), release: make(chan struct{})}
+	f.ft.setBlock(beatsBlocker)
+	defer f.ft.setBlock(nil)
+	blocker := &detailBlocker{entered: make(chan struct{}), release: make(chan struct{})}
+	f.ft.setBlockContinuity(blocker)
+	defer f.ft.setBlockContinuity(nil)
+	baseline := f.ft.count()
+
+	b1, c1 := f.openWork(t, nil, publicID)
+	b2, c2 := f.openWork(t, nil, publicID)
+	p1 := f.provision(t, c1, publicID, b1.Session, `{"start":true}`, 201)
+	// While beats is blocked in flight with an open charge (and continuity is next),
+	// beats must report running (never uncertain) and continuity must stay pending.
+	select {
+	case <-beatsBlocker.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("reader 1 never reached beats")
+	}
+	wb := f.req(t, c1, "GET", fmt.Sprintf("/works/%s/sessions/%s/atlas?analysis_id=%s", publicID, b1.Session, p1.AnalysisID), "", 200, nil)
+	midBeats := read[atlasOverview](t, wb)
+	if got := stagesByName(midBeats.Stages); got["beats"].Status != store.StageRunning || got["continuity"].Status != store.StagePending {
+		t.Fatalf("mid-beats stages = %+v, want beats=running continuity=pending", got)
+	}
+	close(beatsBlocker.release)
+
+	// Wait until reader 1 has entered continuity (overview & beats committed and cached).
+	select {
+	case <-blocker.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("reader 1 never reached continuity")
+	}
+	// While continuity is blocked in flight, atlas GET reports continuity as running.
+	w := f.req(t, c1, "GET", fmt.Sprintf("/works/%s/sessions/%s/atlas?analysis_id=%s", publicID, b1.Session, p1.AnalysisID), "", 200, nil)
+	mid := read[atlasOverview](t, w)
+	if got := stagesByName(mid.Stages)["continuity"].Status; got != store.StageRunning {
+		t.Fatalf("mid-flight continuity status = %q, want running", got)
+	}
+
+	// Reader 2 starts concurrently while reader 1 is blocked on continuity.
+	p2 := f.provision(t, c2, publicID, b2.Session, `{"start":true}`, 201)
+	close(blocker.release)
+
+	f.waitStages(t, c1, publicID, b1.Session, p1.AnalysisID, "overview", "beats", "continuity")
+	f.waitStages(t, c2, publicID, b2.Session, p2.AnalysisID, "overview", "beats", "continuity")
+	if delta := f.ft.count() - baseline; delta != 3 {
+		t.Fatalf("two concurrent readers spent %d provider calls, want 3 (1 per stage)", delta)
+	}
+
+	// Third reader after completion spends 0 calls.
+	b3, c3 := f.openWork(t, nil, publicID)
+	p3 := f.provision(t, c3, publicID, b3.Session, `{"start":true}`, 201)
+	out3 := f.waitStages(t, c3, publicID, b3.Session, p3.AnalysisID, "overview", "beats", "continuity")
+	if len(out3.DetailBeats) != 1 || stagesByName(out3.Stages)["continuity"].Status != store.StageCommitted {
+		t.Fatalf("third reader stages = %+v", out3.Stages)
+	}
+	if delta := f.ft.count() - baseline; delta != 3 {
+		t.Fatalf("third reader spent extra calls: total=%d, want 3", delta)
+	}
+}
+
+// Step 3 (4): one failing stage (beats) does not stop continuity or
+// damage overview, and reloading does not auto-retry the failed stage.
+func TestProvisionOneExtraStageFailingDoesNotStopOthers(t *testing.T) {
+	f := setupAtlas(t)
+	f.ft.setHandler(func(body []byte) string {
+		if bytes.Contains(body, []byte("Extract finer story detail")) {
+			return `{"beats":[],"events":[],"thread_links":[],"thread_updates":[]}`
+		}
+		return atlasFixtureHandler(body)
+	})
+	defer f.ft.setHandler(nil)
+
+	prov := f.provision(t, f.cookie, f.workID, f.sessionID, `{"start":true}`, 201)
+	out := f.waitStages(t, f.cookie, f.workID, f.sessionID, prov.AnalysisID, "overview", "beats", "continuity")
+	by := stagesByName(out.Stages)
+	if by["overview"].Status != store.StageCommitted || len(out.Overview.Characters) != 4 {
+		t.Fatalf("overview damaged: %+v", out.Stages)
+	}
+	if by["beats"].Status != store.StageFailed {
+		t.Fatalf("beats status = %q, want failed", by["beats"].Status)
+	}
+	if by["continuity"].Status != store.StageCommitted {
+		t.Fatalf("continuity status = %q, want committed despite beats failure", by["continuity"].Status)
+	}
+	baseline := f.ft.count()
+	// Re-provisioning must not auto-retry the failed beats stage.
+	f.provision(t, f.cookie, f.workID, f.sessionID, `{"start":true}`, 200)
+	time.Sleep(50 * time.Millisecond)
+	if f.ft.count() != baseline {
+		t.Fatalf("re-provision auto-retried failed stage: calls %d -> %d", baseline, f.ft.count())
+	}
+}
+
+// Step 3 (5): a limited reading runs only the restricted overview and
+// never runs whole-book extra stages or exposes later chapters.
+func TestProvisionReadingLimitRespected(t *testing.T) {
+	f := setupAtlas(t)
+	// Narrow session through chapter 2 before provisioning.
+	f.req(t, f.cookie, "POST", fmt.Sprintf("/works/%s/sessions/%s/limit", f.workID, f.sessionID),
+		`{"through":2,"revision":1}`, 200, nil)
+	baseline := f.ft.count()
+
+	prov := f.provision(t, f.cookie, f.workID, f.sessionID, `{"start":true}`, 201)
+	out := f.waitOverview(t, f.cookie, f.workID, f.sessionID, prov.AnalysisID)
+	// Give background goroutine time to finish (if any extra stage mistakenly ran).
+	time.Sleep(50 * time.Millisecond)
+	if delta := f.ft.count() - baseline; delta != 1 {
+		t.Fatalf("limited session spent %d calls, want 1 (overview only)", delta)
+	}
+	by := stagesByName(out.Stages)
+	if by["beats"].Status != store.StagePending || by["continuity"].Status != store.StagePending {
+		t.Fatalf("limited session ran extra stages: %+v", out.Stages)
+	}
+	for _, c := range out.Overview.Characters {
+		if c.Name == "Lúcia Vale" {
+			t.Fatalf("limited cast leaked ch-3 character: %+v", out.Overview.Characters)
+		}
+	}
+}
+
+// Step 3 (6): texts over 2M estimated tokens skip whole-book extra stages.
+func TestProvisionSkipsExtraStagesForVeryLongText(t *testing.T) {
+	f := setupAtlas(t)
+	// >2M estimated tokens via non-Latin script (1 byte/token) while staying well under 4M context.
+	longText := "Chapter 1. Long\n\n" + strings.Repeat("अ ", 1_050_000) + "Karna walked.\n"
+	w := send(t, f.mux, f.cookie, "POST", "/works", "text/plain", longText, 201)
+	book := read[index](t, w)
+	f.ft.setHandler(func(body []byte) string {
+		if bytes.Contains(body, []byte("overview_long")) {
+			return `{"characters":[{"key":"c1","name":"Karna","other_names":[]}],"events":[{"character_keys":["c1"],"key":"e1","kind":"other","quote":"Karna walked.","title":"Karna walks"}],"threads":[]}`
+		}
+		return atlasFixtureHandler(body)
+	})
+	defer f.ft.setHandler(nil)
+
+	baseline := f.ft.count()
+	prov := f.provision(t, f.cookie, book.ID, book.Session, `{"start":true}`, 201)
+	out := f.waitOverview(t, f.cookie, book.ID, book.Session, prov.AnalysisID)
+	time.Sleep(50 * time.Millisecond)
+	if delta := f.ft.count() - baseline; delta != 1 {
+		t.Fatalf(">2M text spent %d calls, want 1 (overview_long only)", delta)
+	}
+	by := stagesByName(out.Stages)
+	if by["beats"].Status != store.StagePending || by["continuity"].Status != store.StagePending {
+		t.Fatalf(">2M text ran extra stages: %+v", out.Stages)
+	}
+
+	// Already-saved >2M overview re-provisioned later must also skip extra stages.
+	reprov := f.provision(t, f.cookie, book.ID, book.Session, `{"start":true}`, 200)
+	if reprov.AnalysisID != prov.AnalysisID {
+		t.Fatalf("reprovision = %+v", reprov)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if delta := f.ft.count() - baseline; delta != 1 {
+		t.Fatalf(">2M already-saved overview dispatched extra calls: total=%d, want 1", delta)
 	}
 }

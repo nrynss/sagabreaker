@@ -190,6 +190,9 @@ func (a *AtlasAPI) provisionAnalysis(w http.ResponseWriter, r *http.Request) {
 		}
 		if stageStatus == store.StageCommitted {
 			out.Extraction = "committed"
+			if a.extractionEnabled && a.atlas != nil && !a.provisionClosed() {
+				a.kickExtraStages(r.Context(), who, scope, analysisID)
+			}
 			respond(w, status, out)
 			return
 		}
@@ -287,6 +290,11 @@ func (a *AtlasAPI) overviewStageStatus(ctx context.Context, owner string, scope 
 	return store.StagePending, nil
 }
 
+type stageRun struct {
+	current string
+	next    string
+}
+
 func (a *AtlasAPI) kickOverview(ctx context.Context, owner string, scope store.ReadingScope, analysisID string) (string, error) {
 	status, err := a.overviewStageStatus(ctx, owner, scope, analysisID)
 	if err != nil {
@@ -310,7 +318,7 @@ func (a *AtlasAPI) kickOverview(ctx context.Context, owner string, scope store.R
 		a.pmu.Unlock()
 		return "uncertain", nil
 	}
-	a.inflight[key] = struct{}{}
+	a.inflight[key] = &stageRun{current: atlas.StageName}
 	a.pwg.Add(1)
 	a.pmu.Unlock()
 
@@ -323,27 +331,163 @@ func (a *AtlasAPI) kickOverview(ctx context.Context, owner string, scope store.R
 		}()
 		runCtx, cancel := context.WithCancel(a.pctx)
 		defer cancel()
-		_, _ = a.atlas.Run(runCtx, owner, analysisID, scope.ID)
+		if _, ok, err := a.atlas.ExtraStagesEligible(runCtx, owner, scope.ID); err == nil && ok {
+			a.setLiveStage(key, atlas.StageName, atlas.BeatsStageName)
+		}
+		if _, err := a.atlas.Run(runCtx, owner, analysisID, scope.ID); err != nil {
+			return
+		}
+		a.runExtraStages(runCtx, key, owner, scope, analysisID)
 	}()
 	return "started", nil
 }
 
-// overviewLive reports whether this process is extracting the overview now.
-func (a *AtlasAPI) overviewLive(analysisID string, scope store.ReadingScope) bool {
+func (a *AtlasAPI) setLiveStage(key, current, next string) {
 	a.pmu.Lock()
 	defer a.pmu.Unlock()
-	_, live := a.inflight[analysisID+"\x00"+scope.ID+"\x00"+scopeCacheSuffix(scope)]
-	return live
+	if r, ok := a.inflight[key]; ok {
+		r.current = current
+		r.next = next
+	}
 }
 
-// showRunning corrects the overview's status while its extraction is live. The
-// stored rows alone cannot tell a call in progress from one whose outcome was
-// lost: both have an open charge, which reads as "uncertain". A reader told
+// stageNeedsWholeRun reports whether stage still needs a whole-book (1..totalChapters)
+// background run at effective == 0. Already committed, failed, or uncertain
+// whole-range rows (including pending attempts) are not automatically re-run.
+func (a *AtlasAPI) stageNeedsWholeRun(ctx context.Context, owner, analysisID, stage string, totalChapters int) (bool, error) {
+	rows, err := a.db.StageJobs(ctx, owner, analysisID, 0)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if row.Stage != stage || row.RangeLo != 1 || row.RangeHi != totalChapters {
+			continue
+		}
+		if row.Revision > 0 || row.Status == store.StageUncertain || row.Status == store.StageFailed {
+			return false, nil
+		}
+		pending, perr := a.db.HasPendingAttempt(ctx, owner, row.ID)
+		if perr != nil {
+			return false, perr
+		}
+		if pending {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (a *AtlasAPI) planExtraStages(ctx context.Context, owner, analysisID string, scope store.ReadingScope) (totalChapters int, needBeats, needContinuity bool) {
+	chapters, ok, err := a.atlas.ExtraStagesEligible(ctx, owner, scope.ID)
+	if err != nil || !ok {
+		return 0, false, false
+	}
+	needBeats, berr := a.stageNeedsWholeRun(ctx, owner, analysisID, atlas.BeatsStageName, chapters)
+	if berr != nil {
+		needBeats = false
+	}
+	needContinuity, cerr := a.stageNeedsWholeRun(ctx, owner, analysisID, atlas.ContinuityStageName, chapters)
+	if cerr != nil {
+		needContinuity = false
+	}
+	return chapters, needBeats, needContinuity
+}
+
+func (a *AtlasAPI) runExtraStages(ctx context.Context, key, owner string, scope store.ReadingScope, analysisID string) {
+	chapters, needBeats, needContinuity := a.planExtraStages(ctx, owner, analysisID, scope)
+	if chapters == 0 || (!needBeats && !needContinuity) {
+		return
+	}
+	if needBeats {
+		next := ""
+		if needContinuity {
+			next = atlas.ContinuityStageName
+		}
+		a.setLiveStage(key, atlas.BeatsStageName, next)
+		_, _ = a.atlas.RunDetail(ctx, owner, analysisID, scope.ID, atlas.DetailRequest{
+			RangeLo: 1, RangeHi: chapters, Task: analysis.Extraction,
+		})
+	}
+	if needContinuity && ctx.Err() == nil {
+		a.setLiveStage(key, atlas.ContinuityStageName, "")
+		_, _ = a.atlas.RunContinuity(ctx, owner, analysisID, scope.ID, atlas.ContinuityRequest{
+			RangeLo: 1, RangeHi: chapters,
+		})
+	}
+}
+
+func (a *AtlasAPI) kickExtraStages(ctx context.Context, owner string, scope store.ReadingScope, analysisID string) {
+	chapters, needBeats, needContinuity := a.planExtraStages(ctx, owner, analysisID, scope)
+	if chapters == 0 || (!needBeats && !needContinuity) {
+		return
+	}
+	first := atlas.ContinuityStageName
+	next := ""
+	if needBeats {
+		first = atlas.BeatsStageName
+		if needContinuity {
+			next = atlas.ContinuityStageName
+		}
+	}
+	key := analysisID + "\x00" + scope.ID + "\x00" + scopeCacheSuffix(scope)
+	a.pmu.Lock()
+	if a.pclosed {
+		a.pmu.Unlock()
+		return
+	}
+	if _, dup := a.inflight[key]; dup {
+		a.pmu.Unlock()
+		return
+	}
+	a.inflight[key] = &stageRun{current: first, next: next}
+	a.pwg.Add(1)
+	a.pmu.Unlock()
+
+	go func() {
+		defer a.pwg.Done()
+		defer func() {
+			a.pmu.Lock()
+			delete(a.inflight, key)
+			a.pmu.Unlock()
+		}()
+		runCtx, cancel := context.WithCancel(a.pctx)
+		defer cancel()
+		a.runExtraStages(runCtx, key, owner, scope, analysisID)
+	}()
+}
+
+// liveStage reports the active stage run for this analysis and scope.
+func (a *AtlasAPI) liveStage(analysisID string, scope store.ReadingScope) (stageRun, bool) {
+	a.pmu.Lock()
+	defer a.pmu.Unlock()
+	r, live := a.inflight[analysisID+"\x00"+scope.ID+"\x00"+scopeCacheSuffix(scope)]
+	if !live || r == nil {
+		return stageRun{}, false
+	}
+	return *r, true
+}
+
+// showRunning corrects the active stage's status while its extraction is live.
+// The stored rows alone cannot tell a call in progress from one whose outcome
+// was lost: both have an open charge, which reads as "uncertain". A reader told
 // "uncertain" stops waiting for an atlas that is on its way.
-func showRunning(stages []analysis.StageStatus) {
+func showRunning(stages []analysis.StageStatus, live stageRun) {
+	target := live.current
+	if live.next != "" {
+		for _, st := range stages {
+			if st.Stage != live.current {
+				continue
+			}
+			if st.Status == store.StageCommitted ||
+				(live.current != atlas.StageName && st.Status == store.StageFailed) {
+				target = live.next
+			}
+			break
+		}
+	}
 	for i := range stages {
 		st := &stages[i]
-		if st.Stage != atlas.StageName || st.Status == store.StageCommitted {
+		if st.Stage != target || st.Status == store.StageCommitted {
 			continue
 		}
 		st.Status = store.StageRunning

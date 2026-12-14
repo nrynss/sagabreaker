@@ -302,6 +302,39 @@ func (s *Service) Run(ctx context.Context, owner, analysisID, sessionID string) 
 	return res, nil
 }
 
+// ExtraStagesEligible reports whether this session should run whole-book
+// extra stages (beats and continuity): whole-book scope (effective == 0)
+// and estimated source size within longTextTokens.
+func (s *Service) ExtraStagesEligible(ctx context.Context, owner, sessionID string) (int, bool, error) {
+	if s == nil || s.db == nil || s.reader == nil ||
+		strings.TrimSpace(owner) == "" || strings.TrimSpace(sessionID) == "" {
+		return 0, false, store.ErrInvalid
+	}
+	v, err := s.reader.Open(ctx, owner, sessionID)
+	if err != nil {
+		return 0, false, err
+	}
+	defer v.Close()
+	scope := v.Scope()
+	doc, err := s.db.Document(ctx, owner, scope.WorkID)
+	if err != nil {
+		return 0, false, err
+	}
+	totalChapters := len(doc.Chapters)
+	effective := scope.Through
+	if effective != 0 && effective == totalChapters {
+		effective = 0
+	}
+	if effective != 0 || totalChapters == 0 {
+		return totalChapters, false, nil
+	}
+	prompt, err := v.Prompt(nil)
+	if err != nil {
+		return 0, false, err
+	}
+	return totalChapters, savant.EstimateText(scope.EditionHash, prompt.Source) <= longTextTokens, nil
+}
+
 // measure resolves the durable stage row for spec exactly as
 // analysis.Stages.prepare does and reports how many provider attempts
 // it already has. Failures are not fatal: Run proceeds and falls back

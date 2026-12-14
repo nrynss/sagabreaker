@@ -55,10 +55,17 @@ type Request struct {
 	Schema                              *Schema // nil for questions
 	// Timeout ends the call, not the wait for a slot. Zero means CallTimeout.
 	Timeout time.Duration
+	// IdleTimeout ends the attempt when no connection or stream progress
+	// happens for that long. Zero means IdleTimeout.
+	IdleTimeout time.Duration
 }
 
-// CallTimeout is how long one call may take. A whole book can need most of it.
-const CallTimeout = 15 * time.Minute
+// CallTimeout is the outer wall-clock ceiling for one call. Streaming calls
+// stay alive on keepalives and fail faster on IdleTimeout if the stream stalls.
+const (
+	CallTimeout = 60 * time.Minute
+	IdleTimeout = 5 * time.Minute
+)
 
 type Budget struct {
 	RequestBytes int
