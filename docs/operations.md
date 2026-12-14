@@ -3013,3 +3013,84 @@ only this round — no dispatching clicks).
   including the corpus/ingest fix now on this branch); web
   check 0 errors, `App.test.ts` green twice consecutively,
   full web suite 301/301, production build pass.
+
+### Public-book open auto-start + silent open-time scope switches (T9.5) — current release
+
+Deployed image `sagabreaker:t95-autostart` =
+`sha256:eb4f1b98a87bf5495849ac95b69aa7dfaaf48cc766fea1c13efe692e0ae5cb6b`,
+superseding `t94-fix` (`54becd5d…`) as the current `:local`
+(older tags retained on the host for rollback, usual
+retag-to-`:local` + force-recreate). Pre-deploy backup
+`sagabreaker-backup-pre-t95autostart-20261214024623.tgz` (5.8M,
+sha256
+`526ade058ab49a7d60e4a51a6a77fe05b2c4722338cb72e0a767a296be385de8`),
+prod-Compose-form `backup.sh`; digest-verified transfer
+(`Loaded image` ID identical on the host), retag,
+force-recreate, healthy/`configured`, in-container
+`/auth/session` → `email_enabled:true`, sibling container IDs
+unchanged. Ledger **57 before and after the deploy itself**.
+
+- **Root cause (production bug):** T9.4 changed App open to
+  provision `start:false` for everyone (killing the unlock
+  prompt). Stages are per-analysis, though: a fresh analysis
+  has no committed stages until extraction dispatches, so a
+  precomputed public book opened with `start:false` showed
+  `Overview/Beats/Scenes/Continuity pending — not yet
+  available` forever and the poll loop stopped on the
+  `not_requested` receipt. For public works `start:true` is
+  what replays the shared public stage cache at Δ0 (proven
+  T8.2/T8.6). Separately, `store.setScope`'s T9.3 first-prime
+  suppression covered only empty→first: the landing→open path
+  mounts a transient fixture scope before the remote work
+  lands (and demo→remote switches behave the same), so the
+  switch announced `Scope changed. Selection cleared.` on
+  open despite nothing being selected.
+- **Fix:** the index/open response now echoes `public`
+  (additive field on `internal/httpapi`'s `index`, from
+  `store.Work.Public` — verified the field did **not** exist
+  on the wire before; no gate or provisioning logic changed:
+  public `start:true` was already ungated by rate limit alone
+  under the T9.4 `protectProvision`/`protectPaid` policy,
+  `anon public start:true` test-proven). The client `Work`
+  type carries `public?`, and App's open provision now sends
+  `start:true` when `work.public === true` (shelf, Book-ID
+  and upload opens all flow through the same effect), staying
+  `start:false` for private works with the existing explicit
+  **Start atlas extraction** button; the host `?analysis_id=`
+  path and signed-in behaviour are unchanged. The existing
+  poll-to-committed on a `started`/`running` receipt now
+  engages on open for public books. `setScope` announces only
+  when a selection existed before the change **and** the
+  work identity stays the same (`remote:<id>` /
+  `fixture:<work>` segment of the scope key; bare test scopes
+  share the empty identity) — state clearing is unchanged,
+  only the announcement is honest.
+- **Live verification (fresh Playwright profile, desktop,
+  edge via host-resolver):** landing screenshot viewed (18
+  public editions, hero intact). Opening *A Study in Scarlet*
+  sent exactly one provision `{"start":true}` with no
+  `X-Passcode`, showed **no** unlock prompt and **no**
+  `Scope changed` announcement, and the atlas populated from
+  cache — `Overview stage: committed`, beat cards with cast
+  names visible (Watson/Stamford in chapter 1, scrolled beats
+  naming Hope, Watson, Drebber, Stangerson, Brigham Young;
+  screenshots viewed); Beats/Scenes/Continuity stage rows
+  remain honestly pending for this edition (they are not part
+  of the overview dispatch). Ledger **57 → 57 (Δ0)** across
+  Scarlet, checked after the deploy and again after a second
+  fresh-profile Scarlet open. Opening *The Count of Monte
+  Cristo* (single attempt, no retries) likewise sent
+  `{"start":true}` with no passcode/unlock/scope announcement
+  and settled at the honest `Overview stage: uncertain —
+  not yet available` state (screenshot viewed, Start button
+  present for a later manual retry): ledger **57 → 58**
+  (exactly one new charge row today, `actual` pending/NULL,
+  no usage recorded — the round's single authorized call).
+- **Tests:** `gofmt`/`go vet` clean; `go test ./...` passes;
+  web check 0 errors (one pre-existing warning); full web
+  suite 302/302, including new coverage — shelf open
+  provisions `start:true` with no passcode and no scope
+  announcement, private open provisions `start:false`,
+  store cases for fresh/open-over-demo/wrong-work silence
+  and same-work through-change announcing + clearing, and
+  the Go index response echoing `public:true`/`false`.

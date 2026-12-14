@@ -120,8 +120,9 @@ reports:
   and reads stay partial (`start: false` receipts remain available
   after close);
 - `not_requested` — start was absent/false (the API default; the web
-  client sends `false` when a remote work is opened and starts
-  extraction only from an explicit user action, T9.4).
+  client sends `false` for a private work when it is opened and
+  starts extraction only from an explicit user action, T9.4;
+  public works auto-start `true` on open, T9.5).
 
 The POST is gate-limited like detail creation (per-client burst 8
 per 5s, global burst 24 per second): a `start:true` spam loop against
@@ -139,9 +140,12 @@ cache / validated-row replay make that free when the work landed).
 Provisioned analyses read exactly like any other: reads derive
 `through` from the session, so an analysis created whole-work still
 reads only up to a narrowed limit (limit-keyed casts). The web flow
-is: open work (session) → provision (`start:false`, browse the stored
-atlas immediately) → use the returned `analysis_id` for the storyline
-source, recap and continuity clients; extraction starts only from the
+is: open work (session; the index/open response echoes `public`)
+→ provision (`start:true` for a public work — ungated, cache
+replay Δ0 when precomputed — `start:false` for a private work,
+browsing the stored atlas immediately) → use the returned
+`analysis_id` for the storyline source, recap and continuity
+clients; for private works extraction starts only from the
 explicit "Start atlas extraction" action (`start:true`). A
 host-supplied `?analysis_id=` keeps taking precedence in the web
 client when present.
