@@ -514,6 +514,11 @@ func (s *Stages) make(ctx context.Context, p prepared) (keelcache.Result, error)
 	} else if err != nil {
 		return keelcache.Result{}, err
 	}
+	if payload, err := s.recheckSaved(ctx, spec, row); err != nil {
+		return keelcache.Result{}, err
+	} else if payload != nil {
+		return keelcache.Result{Payload: payload, ContentType: "application/json"}, nil
+	}
 	if err := s.db.MarkStageRunning(ctx, owner, row.ID); err != nil {
 		return keelcache.Result{}, err
 	}
@@ -586,6 +591,40 @@ func (s *Stages) make(ctx context.Context, p prepared) (keelcache.Result, error)
 		return keelcache.Result{}, callErr
 	}
 	return keelcache.Result{}, savant.ErrIncomplete
+}
+
+// recheckSaved looks again at the last answer of a stage that failed our own
+// output checks, so an answer already paid for is used when the checks have
+// since been corrected. It returns nil when there is nothing usable and the
+// caller should go on to a new attempt. Callers must have ruled out a pending
+// charge.
+func (s *Stages) recheckSaved(ctx context.Context, spec Spec, row store.StageJob) ([]byte, error) {
+	if row.Status != store.StageFailed || !strings.HasPrefix(row.Error, savant.ErrOutput.Error()) {
+		return nil, nil
+	}
+	owner := spec.Scope.Owner
+	calls, err := s.db.CallsForJob(ctx, owner, row.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(calls) == 0 || calls[len(calls)-1].Reply == nil {
+		return nil, nil
+	}
+	text, err := savant.SavedText(calls[len(calls)-1].Reply, spec.Schema)
+	if err != nil {
+		return nil, nil
+	}
+	payload, err := spec.transformPayload([]byte(text))
+	if err != nil || s.validateLocal(spec, payload) != nil {
+		return nil, nil
+	}
+	if err := s.checkNotErased(ctx, owner, spec.Scope.WorkID); err != nil {
+		return nil, err
+	}
+	if err := s.setValidated(ctx, owner, row.ID, payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
 }
 
 func (s *Stages) saveReply(ctx context.Context, owner, callID string, raw []byte) {
@@ -910,17 +949,17 @@ type Report struct {
 // callers that materialize derived records from a committed projection
 // heal from the committed bytes (see atlas.Service.Get).
 //
-// Residual window (documented, not fixable without a savant re-parse):
+// Residual window:
 // two settled shapes have no validated projection to publish. (a) The
 // local Validate rejection path saves the raw reply for diagnostics
 // and then fails before SetStageValidated, so the attempt reports
 // reply_unvalidated below. (b) A crash between the provider call
 // settling and the reply being saved leaves a settled charge, no
 // reply and no validated projection; that attempt reports retryable
-// below. Shape (a) cannot be recovered without re-parsing the provider
-// envelope, which savant does not export safely, so a rerun dispatches
-// a fresh attempt under a new billing reference and may pay again for
-// either shape. The window never applies to pending charges: an
+// below. A rerun of shape (a) first rechecks the saved reply (see
+// recheckSaved) and dispatches only if it still fails. Otherwise a rerun
+// dispatches a fresh attempt under a new billing reference and may pay
+// again for either shape. The window never applies to pending charges: an
 // unconfirmed attempt is classified uncertain below regardless of any
 // saved reply.
 func (s *Stages) Reconcile(ctx context.Context, owner, jobID string, validate func(json.RawMessage) error) (Report, error) {

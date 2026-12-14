@@ -67,6 +67,12 @@ type Counts struct {
 // none is Rejected. The fallback never searches beyond through, so
 // it cannot leak a hidden passage or manufacture a spoiler-safe
 // match from outside the reader's scope.
+//
+// Anchors only choose between repeated occurrences. When they match nothing
+// but the quote itself occurs exactly once in the permitted range, there is
+// only one place it can be, so that passage is Exact: models often describe
+// the surroundings instead of copying them. A repeated quote whose anchors
+// match nothing stays Rejected.
 func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 	if d == nil || through < 1 || through > len(d.Chapters) {
 		return Result{}, ingest.ErrRange
@@ -95,7 +101,7 @@ func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 	// to that one chapter) for anchor-matching occurrences. It reports
 	// the first passage and whether a second occurrence was seen
 	// (ambiguous), stopping as soon as ambiguity is proven.
-	search := func(onlyChapter int) (*Passage, bool, error) {
+	search := func(onlyChapter int, before, after string) (*Passage, bool, error) {
 		var found *Passage
 		for _, ch := range d.Chapters[:through] {
 			if onlyChapter != 0 && ch.Ordinal != onlyChapter {
@@ -115,7 +121,7 @@ func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 				offset = start + 1
 				span := ingest.Range{Start: start, End: start + len(quote.Value)}
 				original, err := text.Original(span)
-				if err != nil || !anchorsMatch(text, span, before.Value, after.Value) {
+				if err != nil || !anchorsMatch(text, span, before, after) {
 					continue
 				}
 				if found != nil {
@@ -149,12 +155,21 @@ func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 		passes = []int{c.Chapter, 0}
 	}
 	for _, only := range passes {
-		found, ambiguous, err := search(only)
+		found, ambiguous, err := search(only, before.Value, after.Value)
 		if err != nil {
 			return Result{}, err
 		}
 		if ambiguous {
 			return Result{Status: Ambiguous}, nil
+		}
+		if found != nil {
+			return Result{Status: Exact, Passage: found}, nil
+		}
+	}
+	if before.Value != "" || after.Value != "" {
+		found, _, err := search(0, "", "")
+		if err != nil {
+			return Result{}, err
 		}
 		if found != nil {
 			return Result{Status: Exact, Passage: found}, nil

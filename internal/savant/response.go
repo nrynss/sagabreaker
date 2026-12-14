@@ -134,6 +134,25 @@ func (p prepared) finish(out *Result, raw []byte, event, streamed string, deltas
 	return nil
 }
 
+// SavedText returns the answer of a completed extraction from its saved
+// Result.Raw, after the same envelope, usage and schema checks as a live
+// call. It sends nothing.
+func SavedText(raw []byte, s *Schema) (string, error) {
+	if s == nil {
+		return "", ErrInvalid
+	}
+	schema, err := compile(s)
+	if err != nil {
+		return "", err
+	}
+	var out Result
+	p := prepared{schema: schema, budget: Budget{OutputLimit: ContextTokens}}
+	if err := p.finish(&out, raw, "response.completed", "", 0); err != nil {
+		return "", err
+	}
+	return out.Text, nil
+}
+
 type frame struct {
 	Type     string         `json:"type"`
 	Sequence jsontext.Value `json:"sequence_number"`

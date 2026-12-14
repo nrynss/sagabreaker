@@ -90,7 +90,11 @@ func TestFixtures(t *testing.T) {
 	resolve(t, d, 4, evidence.Candidate{Quote: "Mina counted eight passengers."}, evidence.Rejected)
 	resolve(t, d, 3, evidence.Candidate{Quote: "My name is Lúcia Vale."}, evidence.Rejected)
 	resolve(t, d, 1, evidence.Candidate{Quote: warning, Chapter: 3}, evidence.Rejected)
-	resolve(t, d, 1, evidence.Candidate{Quote: warning, After: "The girl reached"}, evidence.Rejected)
+	// Visible once within this limit, so the anchor of the hidden repeat is
+	// ignored and only the visible passage is returned.
+	if p := resolve(t, d, 1, evidence.Candidate{Quote: warning, After: "The girl reached"}, evidence.Exact); p.Chapter != 1 {
+		t.Fatal(p)
+	}
 	p := resolve(t, d, 1, evidence.Candidate{Quote: warning}, evidence.Exact)
 	if p.Chapter != 1 {
 		t.Fatal(p)
@@ -156,6 +160,32 @@ func TestChapterHintFallback(t *testing.T) {
 	resolve(t, d, 1, evidence.Candidate{Quote: warning, Chapter: 3}, evidence.Rejected)
 }
 
+// Anchors choose between repeats. They cannot lose a quote that has only one
+// possible place, and they cannot reveal or select a hidden one.
+func TestUniqueQuoteIgnoresWrongAnchors(t *testing.T) {
+	d, err := ingest.Paste("Chapter I\nMina rang the bell. Teo slept. Teo slept.\nChapter II\nMina rang the bell. Vale lied.")
+	check(t, err)
+	wrong := func(quote string, chapter int) evidence.Candidate {
+		return evidence.Candidate{Quote: quote, Chapter: chapter, Before: "the opening scene", After: "she is introduced"}
+	}
+	for _, chapter := range []int{0, 1, 2} {
+		p := resolve(t, d, 2, wrong("Vale lied.", chapter), evidence.Exact)
+		if p.Chapter != 2 || p.Highlight != "Vale lied." {
+			t.Fatal(p)
+		}
+	}
+	// Repeated in the permitted range, across or within chapters.
+	resolve(t, d, 2, wrong("Mina rang the bell.", 1), evidence.Rejected)
+	resolve(t, d, 1, wrong("Teo slept.", 1), evidence.Rejected)
+	// Absent, or only beyond the reader's limit.
+	resolve(t, d, 2, wrong("Vale confessed.", 0), evidence.Rejected)
+	resolve(t, d, 1, wrong("Vale lied.", 0), evidence.Rejected)
+	// A repeat beyond the limit must not change the visible result.
+	if p := resolve(t, d, 1, wrong("Mina rang the bell.", 0), evidence.Exact); p.Chapter != 1 {
+		t.Fatal(p)
+	}
+}
+
 func TestBoundaries(t *testing.T) {
 	const original = "“Cafe\u0301”\r\n\twait…"
 	d, err := ingest.Paste("Chapter I\r\n" + strings.Repeat("あ", 130) + original + strings.Repeat("📚", 130) + "\nlast\nChapter II\nSENTINEL")
@@ -169,10 +199,12 @@ func TestBoundaries(t *testing.T) {
 		t.Fatal(p)
 	}
 	for _, c := range []evidence.Candidate{
-		{Quote: "\xff"}, {Quote: " "}, {Quote: "wait."}, {Quote: "last Chapter II"}, {Quote: "last", After: "Chapter II"}, {Quote: "SENTINEL"}, {Quote: "last", Chapter: -1}, {Quote: "last", Before: "\n"},
+		{Quote: "\xff"}, {Quote: " "}, {Quote: "wait."}, {Quote: "last Chapter II"}, {Quote: "SENTINEL"}, {Quote: "last", Chapter: -1}, {Quote: "last", Before: "\n"},
 	} {
 		resolve(t, d, 1, c, evidence.Rejected)
 	}
+	// An anchor across the chapter boundary never matches; the quote has one place.
+	resolve(t, d, 1, evidence.Candidate{Quote: "last", After: "Chapter II"}, evidence.Exact)
 	for _, limit := range []int{-1, 0, 3} {
 		if _, err := evidence.Resolve(d, limit, evidence.Candidate{Quote: "last"}); !errors.Is(err, ingest.ErrRange) {
 			t.Fatal(err)
@@ -191,7 +223,8 @@ func TestOverlappingAndAnchors(t *testing.T) {
 	resolve(t, d, 1, evidence.Candidate{Quote: "fox", Before: "red"}, evidence.Ambiguous)
 	resolve(t, d, 1, evidence.Candidate{Quote: "fox", Before: "green", After: "runs."}, evidence.Rejected)
 	resolve(t, d, 1, evidence.Candidate{Quote: "fox", Before: "at noon."}, evidence.Rejected)
-	resolve(t, d, 1, evidence.Candidate{Quote: "go", Before: "."}, evidence.Rejected)
+	// "." is only part of the ellipsis, so it is no anchor; "go" occurs once.
+	resolve(t, d, 1, evidence.Candidate{Quote: "go", Before: "."}, evidence.Exact)
 	resolve(t, d, 1, evidence.Candidate{Quote: "fox", Before: "red", After: "runs."}, evidence.Exact)
 }
 
