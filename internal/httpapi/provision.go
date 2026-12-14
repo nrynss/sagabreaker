@@ -366,7 +366,11 @@ func (a *AtlasAPI) stageNeedsWholeRun(ctx context.Context, owner, analysisID, st
 		if row.Revision > 0 || row.Status == store.StageUncertain || row.Status == store.StageFailed {
 			return false, nil
 		}
-		if pending, perr := a.db.HasPendingAttempt(ctx, owner, row.ID); perr == nil && pending {
+		pending, perr := a.db.HasPendingAttempt(ctx, owner, row.ID)
+		if perr != nil {
+			return false, perr
+		}
+		if pending {
 			return false, nil
 		}
 	}

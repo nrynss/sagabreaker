@@ -1564,4 +1564,14 @@ func TestProvisionSkipsExtraStagesForVeryLongText(t *testing.T) {
 	if by["beats"].Status != store.StagePending || by["continuity"].Status != store.StagePending {
 		t.Fatalf(">2M text ran extra stages: %+v", out.Stages)
 	}
+
+	// Already-saved >2M overview re-provisioned later must also skip extra stages.
+	reprov := f.provision(t, f.cookie, book.ID, book.Session, `{"start":true}`, 200)
+	if reprov.AnalysisID != prov.AnalysisID {
+		t.Fatalf("reprovision = %+v", reprov)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if delta := f.ft.count() - baseline; delta != 1 {
+		t.Fatalf(">2M already-saved overview dispatched extra calls: total=%d, want 1", delta)
+	}
 }

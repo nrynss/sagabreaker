@@ -61,6 +61,9 @@ it('renders the hero, sections and calls to action', async () => {
   // continuity framed as hypotheses.
   expect(screen.getByText(/instead of inventing detail/)).toBeTruthy()
   expect(screen.getByText(/hypotheses to check, not verdicts/)).toBeTruthy()
+  expect(screen.queryByText(/scenes/i)).toBeNull()
+  expect(screen.queryByText(/Relationships over time/i)).toBeNull()
+  expect(screen.queryByText(/constellation/i)).toBeNull()
   // The demo film is present with poster + source, no autoplay.
   const video = document.querySelector('video')!
   expect(video.getAttribute('src')).toBe('/demo-mahabharata.mp4')

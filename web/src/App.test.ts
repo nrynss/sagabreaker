@@ -1920,8 +1920,9 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     expect(screen.queryByLabelText('Unlock passcode')).toBeNull()
     expect(screen.queryByText(/Scope changed\. Selection cleared\./)).toBeNull()
     expect(screen.getByText(/Continuity check hasn't run for this edition/)).toBeTruthy()
-    expect(screen.getByText(/Scene extraction hasn't run for this edition yet/)).toBeTruthy()
-    expect(screen.getByText("Relationship extraction hasn't run for this edition yet.")).toBeTruthy()
+    expect(screen.queryByText(/Scenes stage:/)).toBeNull()
+    expect(screen.queryByText(/Scene extraction hasn't run/)).toBeNull()
+    expect(screen.queryByText(/Relationship extraction hasn't run/)).toBeNull()
     expect(screen.queryByRole('slider', { name: 'Relationship time' })).toBeNull()
     expect(provisionStarts).toEqual([true])
     expect(provisionPasscodes).toEqual([null])
@@ -2288,6 +2289,7 @@ it('continues polling while beats or continuity run after overview commits and r
     public: true,
   }
   let atlasGets = 0
+  let atlasBusySent = false
   let continuityGets = 0
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString()
@@ -2331,6 +2333,13 @@ it('continues polling while beats or continuity run after overview commits and r
       return Response.json({ findings: [] })
     }
     if (url.includes('/atlas')) {
+      if (!atlasBusySent) {
+        atlasBusySent = true
+        return Response.json(
+          { error: { code: 'busy', message: 'Atlas changed while loading; retry.' } },
+          { status: 503 },
+        )
+      }
       atlasGets++
       const stagePhase = atlasGets === 1 ? 'beats-running' : atlasGets === 2 ? 'cont-running' : 'done'
       return Response.json({

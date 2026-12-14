@@ -1070,11 +1070,19 @@
     const source = createAtlasStorylineSource(work, analysisId)
     void (async () => {
       let delay = 1000
+      let busyRetries = 0
       for (;;) {
         let loaded: StorylineData
         try {
           loaded = await source.load(controller.signal)
-        } catch {
+          busyRetries = 0
+        } catch (error) {
+          if (error instanceof AtlasApiError && error.status === 503 && busyRetries < 5) {
+            busyRetries++
+            const slept = await abortableSleep(Math.min(delay, 1000), controller.signal)
+            if (!slept || !current()) return
+            continue
+          }
           if (current()) storylineError = 'Atlas unavailable for this book.'
           return
         }

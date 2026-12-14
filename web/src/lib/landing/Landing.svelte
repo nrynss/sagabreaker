@@ -115,20 +115,20 @@
       body: 'Choose how far Savant reads and what the atlas and recap draw from. A limit bounds the text it is sent; the model may still know a famous book.',
     },
     {
-      title: 'Storyline and story threads',
-      body: 'Follow a character across the work. Being mentioned is not drawn as being there: lanes track presence in scenes.',
+      title: 'Story atlas and chronology',
+      body: 'Track characters, story threads and detailed beats across the work, and compare the order things happened with the order they are told.',
     },
     {
-      title: 'Relationships over time',
-      body: 'Scrub the slider and watch who connects to whom change as the story moves, where scene extraction has run.',
+      title: 'Continuity hypotheses',
+      body: 'Check tentative continuity hypotheses across chapters, with verified passages side by side for you to judge.',
     },
     {
       title: 'Previously-on recap',
       body: 'A recap at your stopping point, with an evidence button on each statement that jumps to its passage.',
     },
     {
-      title: 'Chronology, continuity, export and the constellation',
-      body: 'Compare the order things happened with the order they are told, check tentative continuity hypotheses, export the relationship graph, or open the 3D constellation.',
+      title: 'Read and search while the atlas builds',
+      body: 'Open a chapter or search phrases right away. Overview, beats and continuity run in the background without blocking reading or questions.',
     },
   ]
 </script>

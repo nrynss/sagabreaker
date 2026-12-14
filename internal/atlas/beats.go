@@ -994,6 +994,7 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 			})
 		}
 	}
+	var keptLinks []candThreadLink
 	for i := range cand.ThreadLinks {
 		l := &cand.ThreadLinks[i]
 		thIdx, ok := reg.threadByRef[l.ThreadRef]
@@ -1010,18 +1011,17 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 				thread: th, beatSource: store.BeatSourceDetail, beatID: pb.id,
 				beatLocal: pb.cand.Key, chapter: pb.passage.Chapter, normStart: pb.passage.Normalized.Start,
 			})
-			continue
-		}
-		if obIdx, isExisting := reg.overviewByRef[l.BeatRef]; isExisting {
+		} else if obIdx, isExisting := reg.overviewByRef[l.BeatRef]; isExisting {
 			ob := reg.overview[obIdx]
 			addLink(parsedLink{
 				thread: th, beatSource: store.BeatSourceOverview, beatID: ob.ID,
 				beatRef: ob.Ref, beatTitle: ob.Title,
 				chapter: ob.Chapter, normStart: ob.Anchor.NormalizedStart,
 			})
-			continue
+		} else {
+			return empty, emptyCand, counts, fieldErr("thread link %d references unknown beat ref %q", i, l.BeatRef)
 		}
-		return empty, emptyCand, counts, fieldErr("thread link %d references unknown beat ref %q", i, l.BeatRef)
+		keptLinks = append(keptLinks, *l)
 	}
 	if len(links) > MaxThreadLinks {
 		return empty, emptyCand, counts, fieldErr("thread membership out of bounds")
@@ -1107,8 +1107,12 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 	if keptUpdates == nil {
 		keptUpdates = []candThreadUpdate{}
 	}
+	if keptLinks == nil {
+		keptLinks = []candThreadLink{}
+	}
 	cand.Beats = keptBeats
 	cand.Events = keptEvents
+	cand.ThreadLinks = keptLinks
 	cand.ThreadUpdates = keptUpdates
 
 	// Cycle check over the combined hierarchy: existing detail edges

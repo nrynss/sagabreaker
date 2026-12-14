@@ -162,7 +162,7 @@
         <p>
           You never wait for the atlas before you can ask. Extraction runs as a background job:
           Savant returns the cast, beats and threads of the permitted text, our code checks every
-          quote in them, and only then is anything saved. Beats, scenes and continuity follow as
+          quote in them, and only then is anything saved. Beats and continuity follow as
           later stages, and each one reports whether it has run. Reading a saved atlas calls nobody.
         </p>
         <p>

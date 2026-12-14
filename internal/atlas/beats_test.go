@@ -1425,9 +1425,12 @@ func TestDetailDropsUnverifiedBeatAndCascades(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := buildRegistry(ovRes.Overview, nil, nil, nil)
-	_, _, candCounts, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, []byte(raw))
+	_, candOut, candCounts, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, []byte(raw))
 	if err != nil || candCounts.Rejected != 1 {
 		t.Fatalf("parseDetailCandidate counts=%+v err=%v, want Rejected=1", candCounts, err)
+	}
+	if len(candOut.ThreadLinks) != 1 || candOut.ThreadLinks[0].BeatRef != "beat2" {
+		t.Fatalf("candOut.ThreadLinks = %+v, want dropped db2 link removed", candOut.ThreadLinks)
 	}
 }
 
@@ -1464,6 +1467,46 @@ func TestDetailDropsUnverifiedThreadUpdate(t *testing.T) {
 	_, _, candCounts, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, []byte(raw))
 	if err != nil || candCounts.Rejected != 1 {
 		t.Fatalf("parseDetailCandidate counts=%+v err=%v, want Rejected=1", candCounts, err)
+	}
+}
+
+func TestDetailDropsAmbiguousQuote(t *testing.T) {
+	src := []byte("Chapter 1. Start\n\nMina walked home.\n\nChapter 2. Again\n\nMina walked home.\n")
+	doc, err := ingest.Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ov := Overview{
+		Characters: []Character{{ID: "c-mina", Name: "Mina"}},
+		Beats:      []Beat{{ID: "b1", Title: "Start"}},
+		Threads:    []Thread{{ID: "t1", Title: "Walk"}},
+	}
+	reg := buildRegistry(ov, nil, nil, nil)
+	cand := candDetail{
+		Beats: []candDetailBeat{
+			{
+				Key: "b-ambig", Title: "Ambiguous walk", Kind: "discovery", Importance: "major",
+				CharacterRefs: []string{"char1"}, ThreadRefs: []string{"thread1"},
+				Quote: "Mina walked home.",
+			},
+			{
+				Key: "b-unique", Title: "First walk", Kind: "turning_point", Importance: "major",
+				Chapter: 1, RevealChapter: 1,
+				CharacterRefs: []string{"char1"}, ThreadRefs: []string{"thread1"},
+				Quote: "Mina walked home.",
+			},
+		},
+		Events:        []candDetailEvent{},
+		ThreadLinks:   []candThreadLink{{ThreadRef: "thread1", BeatRef: "b-ambig"}},
+		ThreadUpdates: []candThreadUpdate{},
+	}
+	raw := mustJSONDetail(t, cand)
+	parsed, candOut, counts, err := parseDetailCandidate("ana1", reg, doc, 2, 1, 2, []byte(raw))
+	if err != nil {
+		t.Fatalf("ambiguous item should drop rather than reject all: %v", err)
+	}
+	if len(parsed.beats) != 1 || parsed.beats[0].cand.Key != "b-unique" || len(candOut.ThreadLinks) != 0 || counts.Ambiguous != 1 {
+		t.Fatalf("beats=%+v links=%+v counts=%+v", parsed.beats, candOut.ThreadLinks, counts)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -95,11 +96,24 @@ func (c *Client) Do(ctx context.Context, req Request, emit func(string) error) (
 func (c *Client) attempt(ctx context.Context, p prepared, idleLimit time.Duration, emit func(string) error, out *Result) error {
 	attemptCtx, cancelAttempt := context.WithCancelCause(ctx)
 	defer cancelAttempt(nil)
+	var timerMu sync.Mutex
+	timerClosed := false
 	idleTimer := time.AfterFunc(idleLimit, func() { cancelAttempt(errIdleTimeout) })
-	defer idleTimer.Stop()
+	defer func() {
+		timerMu.Lock()
+		timerClosed = true
+		idleTimer.Stop()
+		timerMu.Unlock()
+	}()
 
 	probe := newProbe()
-	probe.onTouch = func() { idleTimer.Reset(idleLimit) }
+	probe.onTouch = func() {
+		timerMu.Lock()
+		if !timerClosed {
+			idleTimer.Reset(idleLimit)
+		}
+		timerMu.Unlock()
+	}
 	req, err := http.NewRequestWithContext(probe.trace(attemptCtx), "POST", endpoint+"responses", bytes.NewReader(p.body))
 	if err != nil {
 		return ErrInvalid
@@ -152,11 +166,12 @@ func (c *Client) attempt(ctx context.Context, p prepared, idleLimit time.Duratio
 		out.Text = ""
 		return ErrResponseSize
 	}
-	if err != nil && ctx.Err() == nil && errors.Is(context.Cause(attemptCtx), errIdleTimeout) {
+	broken, isReadErr := errors.AsType[*readError](err)
+	if (isReadErr || errors.Is(err, context.Canceled)) && ctx.Err() == nil && errors.Is(context.Cause(attemptCtx), errIdleTimeout) {
 		out.Text = ""
 		return probe.fail(out, errIdleTimeout)
 	}
-	if broken, ok := errors.AsType[*readError](err); ok {
+	if isReadErr {
 		if broken.err == errNoTerminal {
 			return probe.fail(out, broken.err, ErrIncomplete)
 		}

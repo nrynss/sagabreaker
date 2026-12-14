@@ -409,6 +409,22 @@ func TestRequestIdleTimeoutEndsStalledStream(t *testing.T) {
 	})
 }
 
+func TestRequestIdleTimeoutInHeadersPhase(t *testing.T) {
+	bothProtocols(t, func(t *testing.T, http2 bool) {
+		c, calls := serve(t, http2, func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		})
+		req := extraction()
+		req.IdleTimeout = 100 * time.Millisecond
+		req.Timeout = 5 * time.Second
+		_, err := c.Do(t.Context(), req, nil)
+		broken, ok := errors.AsType[*TransportError](err)
+		if !ok || !errors.Is(err, ErrTransport) || broken.Phase != PhaseHeaders || broken.Class != "idle_timeout" || calls.Load() != 1 {
+			t.Fatalf("err=%v broken=%+v calls=%d", err, broken, calls.Load())
+		}
+	})
+}
+
 func TestDiagnosisRedactsUntrustedText(t *testing.T) {
 	c := &Client{transport: transport(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}, "X-Request-Id": {"private book text"}},

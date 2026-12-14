@@ -83,12 +83,11 @@
     ),
   )
   const visibleCast = $derived(visibleCastCharacters(scopedData))
-  // T9.3 honest empty state: for a real (remote) book with no
-  // relationship transitions at this scope, relationship extraction
-  // has not run — hide the Relationships/Export/Constellation
-  // panels (and constellation invoker) entirely behind one line
-  // instead of dead controls. The fixture demo (no `data` prop)
-  // keeps its panels.
+  // Honest empty states: hide Storyline and Relationships (plus
+  // Export and Constellation) on real books when no scenes or
+  // transitions exist for this release. The fixture demo (no `data`
+  // prop) keeps its panels.
+  const hideStoryline = $derived(data !== undefined && scopedData.scenes.length === 0)
   const hideRelationships = $derived(data !== undefined && transitionsList.length === 0)
 
   const selectedCharacter = $derived(
@@ -138,18 +137,19 @@
   const STAGE_LABELS: Record<string, string> = {
     overview: 'Overview',
     beats: 'Beats',
-    scenes: 'Scenes',
     continuity: 'Continuity',
   }
   const stageRows = $derived(
-    (effectiveData.stages ?? []).map((s) => ({
-      stage: s.stage,
-      status: s.status,
-      label: STAGE_LABELS[s.stage] ?? s.stage,
-      missing: s.status !== 'committed',
-    })),
+    (effectiveData.stages ?? [])
+      .filter((s) => s.stage !== 'scenes')
+      .map((s) => ({
+        stage: s.stage,
+        status: s.status,
+        label: STAGE_LABELS[s.stage] ?? s.stage,
+        missing: s.status !== 'committed',
+      })),
   )
-  function stageStatusLabel(stage: string, status: string): string {
+  function stageStatusLabel(status: string): string {
     switch (status) {
       case 'committed':
         return 'committed'
@@ -161,7 +161,7 @@
       case 'uncertain':
         return 'uncertain'
       default:
-        return stage === 'scenes' ? 'not available for this book yet' : 'not run yet'
+        return 'not run yet'
     }
   }
   /** How a text too long for one call was read, and what is missing from it. */
@@ -398,7 +398,7 @@
       <ul>
         {#each stageRows as row (row.stage)}
           <li>
-            {row.label} stage: {stageStatusLabel(row.stage, row.status)}
+            {row.label} stage: {stageStatusLabel(row.status)}
           </li>
         {/each}
       </ul>
@@ -472,6 +472,7 @@
         </section>
       {/if}
 
+      {#if !hideStoryline}
       <Storyline
         data={scopedData}
         partial={false}
@@ -483,14 +484,9 @@
         scopeKey={scopeKey}
         onOpenSource={handleOpen}
       />
+      {/if}
 
-      {#if hideRelationships}
-        {#if relationsLoading}
-          <p class="muted" role="status">Loading relationships…</p>
-        {:else}
-          <p class="muted">Relationship extraction hasn't run for this edition yet.</p>
-        {/if}
-      {:else}
+      {#if !hideRelationships}
       <Relationships
         characters={visibleCast}
         transitions={transitionsList}

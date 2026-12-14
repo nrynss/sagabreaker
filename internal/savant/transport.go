@@ -127,7 +127,9 @@ func (w *watched) Read(b []byte) (int, error) {
 func (p *probe) fail(out *Result, err error, causes ...error) *TransportError {
 	e := &TransportError{Phase: p.phase.Load().(Phase), Class: classify(err), Elapsed: time.Since(p.start),
 		BodyBytes: p.bytes, HTTPStatus: out.HTTPStatus, causes: append([]error{ErrTransport}, causes...)}
-	e.Silent = e.Elapsed - time.Duration(p.last.Load())
+	if last := time.Duration(p.last.Load()); e.Elapsed > last {
+		e.Silent = e.Elapsed - last
+	}
 	if safeID.MatchString(out.RequestID) {
 		e.RequestID = out.RequestID
 	}

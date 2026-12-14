@@ -424,9 +424,9 @@ it('missing stages are shown clearly and detail is requested only on the explici
     scopeKey: 'pending',
     onRequestDetail,
   })
-  expect(await screen.findByText('Scenes stage: not available for this book yet')).toBeTruthy()
-  expect(screen.getByText('Beats stage: not run yet')).toBeTruthy()
+  expect(await screen.findByText('Beats stage: not run yet')).toBeTruthy()
   expect(screen.getByText('Overview stage: committed')).toBeTruthy()
+  expect(screen.queryByText(/Scenes stage:/)).toBeNull()
   await screen.findByRole('option', { name: /Mina/ })
   expect(onRequestDetail).not.toHaveBeenCalled()
 
@@ -502,7 +502,8 @@ it('loading, empty and error states render without storyline content', async () 
     status: 'empty',
   })
   expect(await screen.findByText('No atlas data in this scope yet.')).toBeTruthy()
-  expect(screen.getByText('Scenes stage: not available for this book yet')).toBeTruthy()
+  expect(screen.getByText('Overview stage: committed')).toBeTruthy()
+  expect(screen.queryByText(/Scenes stage:/)).toBeNull()
   empty.unmount()
 
   const onRetry = vi.fn()
@@ -547,7 +548,7 @@ it('explains a failed atlas instead of only naming the stage', async () => {
   expect(screen.getByRole('button', { name: 'Start atlas extraction' })).toBeTruthy()
 })
 
-it('shows truthful labels for running, failed, not run yet and parked scenes', async () => {
+it('shows truthful labels for running and failed stages and hides scenes', async () => {
   const data = fixtureExplorerData('pending')
   render(Explorer, {
     ...wholeProps(),
@@ -564,6 +565,32 @@ it('shows truthful labels for running, failed, not run yet and parked scenes', a
   })
   expect(await screen.findByText('Overview stage: committed')).toBeTruthy()
   expect(screen.getByText('Beats stage: running')).toBeTruthy()
-  expect(screen.getByText('Scenes stage: not available for this book yet')).toBeTruthy()
+  expect(screen.queryByText(/Scenes stage:/)).toBeNull()
   expect(screen.getByText('Continuity stage: failed')).toBeTruthy()
+})
+
+it('hides scenes, storyline and empty relationships for real books while showing chronology', async () => {
+  const base = fixtureExplorerData('pending')
+  render(Explorer, {
+    ...wholeProps(),
+    data: {
+      ...base,
+      scenes: [],
+      transitions: [],
+      stages: [
+        { stage: 'overview', status: 'committed', through_chapter: 2 },
+        { stage: 'beats', status: 'committed', through_chapter: 2 },
+        { stage: 'scenes', status: 'pending', through_chapter: 2 },
+        { stage: 'continuity', status: 'committed', through_chapter: 2 },
+      ],
+    },
+    scopeKey: 'no-scenes',
+  })
+  expect(await screen.findByText('Overview stage: committed')).toBeTruthy()
+  expect(screen.getByText('Beats stage: committed')).toBeTruthy()
+  expect(screen.getByText('Continuity stage: committed')).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Story chronology' })).toBeTruthy()
+  expect(screen.queryByText(/Scenes stage/)).toBeNull()
+  expect(screen.queryByText(/Scene extraction hasn't run/)).toBeNull()
+  expect(screen.queryByText(/Relationship extraction hasn't run/)).toBeNull()
 })

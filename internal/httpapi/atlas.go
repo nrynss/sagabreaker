@@ -269,7 +269,7 @@ func (a *AtlasAPI) overview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < 8; attempt++ {
 		scopeNow, err := a.db.Scope(ctx, who, r.PathValue("session"))
 		if err != nil {
 			fail(w, err)
