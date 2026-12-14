@@ -71,6 +71,9 @@ it.each(['loading', 'partial', 'empty', 'failed'])(
     // The book text is already the main surface — no separate
     // "open the chapter" step (T9.6).
     expect(readingPane().textContent).toContain('Mina opened the ferry office')
+    // Bundled-demo answers are canned local excerpts, never Savant
+    // reads: no scope line may claim otherwise (T9.9).
+    expect(screen.queryByText(/Savant read/)).toBeNull()
   },
 )
 

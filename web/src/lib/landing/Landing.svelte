@@ -177,6 +177,54 @@
       </figure>
     </section>
 
+    <section class="savant" id="savant" aria-labelledby="savant-title">
+      <div class="savant-panel">
+        <div class="savant-copy">
+          <h2 id="savant-title">Savant reads the whole permitted text, in one call</h2>
+          <p class="section-lede">
+            SubQ Savant (<code>subq-savant-1.4</code>) powers Ask through a stateless Responses
+            API call: no conversation and no previous-response ID is sent. The 4M-token window
+            includes output and reasoning, and Sagabreaker reserves space for both &mdash; it
+            never clips the permitted text to make it fit.
+          </p>
+          {#if status === 'ready' && showcase}
+            <p class="savant-proof">
+              On the shelf now:
+              <strong>{showcase.title} &asymp; {compactTokens(showcase.size_bytes)} tokens</strong>
+              <span>{formatTokenPercent(showcase.size_bytes)} of the 4M context</span>
+              &mdash; a whole book in a single call.
+            </p>
+          {/if}
+        </div>
+        <ul class="savant-points">
+          <li>
+            <h3>One call, whole prefix</h3>
+            <p>
+              Each question carries the entire permitted text, not fragments picked in advance.
+              That is what the 4M context is for: a long novel can be sent whole, up to that
+              window.
+            </p>
+          </li>
+          <li>
+            <h3>Checked quotes, or no link</h3>
+            <p>
+              Every quote Savant returns is matched exactly against the source inside your
+              limit. Only an exact match becomes a clickable citation; a pending quote shows
+              as checking, and ambiguous or rejected quotes stay labelled unverified.
+            </p>
+          </li>
+          <li>
+            <h3>Your limit is the boundary</h3>
+            <p>
+              For a question, only the permitted prefix is sent &mdash; through your chapter, or
+              the whole book if you choose. Nothing beyond that boundary can be quoted into the
+              answer.
+            </p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
     <section class="how" id="how-it-works" aria-labelledby="how-title">
       <h2 id="how-title">How it works</h2>
       <ol class="steps">
@@ -361,7 +409,7 @@
     left: 12px;
   }
   section {
-    scroll-margin-top: 20px;
+    scroll-margin-top: 76px;
     padding: clamp(28px, 4vw, 52px) 0;
   }
   section + section {
@@ -486,6 +534,55 @@
     color: var(--dim);
     max-width: 68ch;
     margin: 0 0 24px;
+  }
+  .savant-panel {
+    background: var(--accent-soft);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: clamp(22px, 3.5vw, 40px);
+    display: grid;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    gap: clamp(20px, 3vw, 44px);
+  }
+  .savant-copy .section-lede {
+    color: var(--text);
+    margin-bottom: 0;
+  }
+  .savant-proof {
+    font-size: 15px;
+    line-height: 1.6;
+    margin: 20px 0 0;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+  }
+  .savant-proof strong {
+    font-family: var(--serif);
+  }
+  .savant-proof span {
+    color: var(--text);
+  }
+  .savant-points {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .savant-points li + li {
+    border-top: 1px solid var(--line);
+    padding-top: 16px;
+  }
+  .savant-points h3 {
+    font:
+      550 20px/1.3 var(--serif);
+    letter-spacing: -0.015em;
+    margin-bottom: 6px;
+  }
+  .savant-points p {
+    font-size: 15px;
+    line-height: 1.65;
+    margin: 0;
   }
   .steps {
     list-style: none;
@@ -650,27 +747,33 @@
     .feature-grid {
       grid-template-columns: 1fr;
     }
-    /* Mobile reading order: hero, then the shelf people came for, then how, then the film. */
+    .savant-panel {
+      grid-template-columns: 1fr;
+    }
+    /* Mobile reading order: hero, then Savant, then the shelf people came for, then how, then the film. */
     .hero {
       order: 1;
     }
-    .library {
+    .savant {
       order: 2;
     }
-    .how {
+    .library {
       order: 3;
     }
-    .demo {
+    .how {
       order: 4;
     }
-    .own {
+    .demo {
       order: 5;
     }
-    .features {
+    .own {
       order: 6;
     }
-    .landing-footer {
+    .features {
       order: 7;
+    }
+    .landing-footer {
+      order: 8;
     }
   }
 </style>

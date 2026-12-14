@@ -6,6 +6,7 @@
     createQuestion,
     followQuestion,
     QuestionError,
+    savantScopeLine,
     stopQuestion,
     submission,
     type Answer,
@@ -75,6 +76,17 @@
     error?: string
     stopped?: boolean
     needPasscode?: boolean
+    /**
+     * Chapter limit frozen when this turn was submitted (0 = whole
+     * work) — the sole source of the answer's scope line. The server
+     * snapshot carries scope_revision only, no through, but through
+     * is immutable for a given scope_revision (every limit change
+     * bumps the revision) and the server rejects a submission whose
+     * scope_revision is no longer current, so the frozen value is
+     * exactly the scope sent for that answer. Undefined on
+     * Find-phrase (local search) turns.
+     */
+    through?: number
   }
 
   let turns = $state<Turn[]>([])
@@ -111,7 +123,8 @@
     if (!question || busy) return
     if (!literal && askDisabled) return
     draft = ''
-    turns.push({ question, request: literal ? undefined : submission(work, chapter, question) })
+    const request = literal ? undefined : submission(work, chapter, question)
+    turns.push({ question, request, through: request ? work.through : undefined })
     run(turns[turns.length - 1])
   }
 
@@ -251,6 +264,12 @@
         {:else}
           <p class="answer">{answer.answer}</p>
         {/if}
+        {#if turn.request}
+          {@const scopeLine = savantScopeLine(turn.through)}
+          {#if scopeLine}
+            <p class="scope-line">{scopeLine}</p>
+          {/if}
+        {/if}
       {/if}
       {#each answer.citations ?? [] as citation}
         {#if citation.status === 'exact' && citation.passage}
@@ -384,6 +403,12 @@
     font: 18px/1.5 var(--serif);
     white-space: pre-wrap;
     margin: 0 0 10px;
+  }
+  .scope-line {
+    color: var(--dim);
+    font-size: 13px;
+    line-height: 1.5;
+    margin: 0 0 12px;
   }
   .note {
     color: var(--dim);

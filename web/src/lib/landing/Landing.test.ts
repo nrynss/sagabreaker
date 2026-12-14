@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/svelte'
+import { cleanup, render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import Landing from './Landing.svelte'
 import App from '../../App.svelte'
@@ -76,11 +76,53 @@ it('computes the stat strip from shelf data instead of hardcoding it', async () 
   expect(await screen.findByText('4 public editions')).toBeTruthy()
   // Showcase is the largest edition within the oversize threshold —
   // the Bible (4.3M) must not headline as >100% of the 4M context.
-  expect(screen.getByText(/The Count of Monte Cristo ≈ 2.7M tokens/)).toBeTruthy()
-  expect(screen.getByText('68% of the 4M context')).toBeTruthy()
+  // The same computed showcase feeds the hero strip and the Savant
+  // section proof line, so each figure appears twice on the page.
+  expect(screen.getAllByText(/The Count of Monte Cristo ≈ 2.7M tokens/)).toHaveLength(2)
+  expect(screen.getAllByText('68% of the 4M context')).toHaveLength(2)
   expect(screen.queryByText(/The Holy Bible ≈ 4.3M tokens/)).toBeNull()
   expect(screen.getByText('Verified passages')).toBeTruthy()
   expect(screen.getByText('browse at zero inference')).toBeTruthy()
+})
+
+it('puts Savant front and centre with documented claims and a computed proof line', async () => {
+  mockShelf(shelfWorks)
+  renderLanding()
+  const heading = await screen.findByRole('heading', {
+    name: 'Savant reads the whole permitted text, in one call',
+  })
+  const section = document.querySelector<HTMLElement>('#savant')!
+  // Prominent for a first-time visitor: after the hero, before How it works.
+  expect(
+    section.compareDocumentPosition(document.querySelector('#how-it-works')!) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy()
+  const scoped = within(section)
+  // How: stateless Responses API, subq-savant-1.4, whole permitted
+  // prefix per call, 4M window including output and reasoning, and
+  // never clipping the text to fit (docs/provider.md).
+  expect(scoped.getByText('subq-savant-1.4')).toBeTruthy()
+  expect(scoped.getByText(/stateless Responses API/)).toBeTruthy()
+  expect(scoped.getByText(/no conversation and no previous-response ID is sent/)).toBeTruthy()
+  expect(scoped.getByText(/4M-token window includes output and reasoning/)).toBeTruthy()
+  expect(scoped.getByText(/never clips the permitted text to make it fit/)).toBeTruthy()
+  expect(scoped.getByText(/Each question carries the entire permitted text/)).toBeTruthy()
+  // Verified quotes gate linking; the limit is the sent boundary.
+  expect(heading).toBeTruthy()
+  expect(scoped.getByRole('heading', { name: 'Checked quotes, or no link' })).toBeTruthy()
+  expect(scoped.getByText(/Only an exact match becomes a clickable citation/)).toBeTruthy()
+  expect(scoped.getByText(/a pending quote shows as checking/)).toBeTruthy()
+  expect(scoped.getByText(/ambiguous or rejected quotes stay labelled unverified/)).toBeTruthy()
+  expect(scoped.getByRole('heading', { name: 'Your limit is the boundary' })).toBeTruthy()
+  expect(scoped.getByText(/only the permitted prefix is sent/)).toBeTruthy()
+  expect(scoped.getByText(/Nothing beyond that boundary can be quoted into the answer/)).toBeTruthy()
+  // Proof line is computed from the same showcase as the hero strip,
+  // not hardcoded: Monte Cristo ≈ 2.7M tokens, 68% of the 4M context.
+  await scoped.findByText('68% of the 4M context')
+  expect(scoped.getByText(/The Count of Monte Cristo ≈ 2\.7M tokens/)).toBeTruthy()
+  expect(scoped.getByText('68% of the 4M context')).toBeTruthy()
+  expect(scoped.getByText(/a whole book in a single call/)).toBeTruthy()
+  expect(scoped.queryByText(/The Holy Bible/)).toBeNull()
 })
 
 it('lists shelf cards with size, tokens and context share, and opens by id', async () => {
