@@ -522,6 +522,42 @@ kbd {
   flex: 1;
   min-height: 0;
 }
+/* Past-limit offer (T9.7): an explicit choice, never a silent move. */
+.limit-offer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 12px 20px 0;
+  padding: 10px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+.limit-offer p {
+  flex: 1 1 260px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+}
+.limit-offer button {
+  padding: 7px 11px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--ground);
+  font-size: 13px;
+  font-weight: 650;
+}
+.limit-offer button.quiet {
+  background: transparent;
+  color: var(--dim);
+  font-weight: 500;
+}
+.limit-offer button:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
 /* Reading pane: book text in Literata at a comfortable measure.
    Reflowed prose is ordinary flowing text; verse/letter blocks
    keep their breaks (pre-wrap) and wrap long lines so a 375px

@@ -107,8 +107,8 @@
       body: 'Ask against the whole permitted work straight away. Answers stream in, each citing the exact passage it rests on.',
     },
     {
-      title: 'Spoiler-safe limits',
-      body: 'Read through a chapter and nothing beyond it is sent, summarised or recapped — restricted views never name future reveals.',
+      title: 'Limits you choose',
+      body: 'Choose how far Savant reads and what the atlas and recap draw from. A limit bounds the text it is sent; the model may still know a famous book.',
     },
     {
       title: 'Storyline and story threads',
@@ -248,7 +248,8 @@
           <h3><span class="step-number" aria-hidden="true">3</span>Follow the thread</h3>
           <p>
             Follow characters and story threads down to the exact passage. The Previously-on
-            recap stops at your chapter, so nothing ahead is given away.
+            recap stops at your chapter. Savant may still know a famous book, so a limit is a
+            boundary on what it reads, not a promise.
           </p>
         </li>
       </ol>
@@ -258,7 +259,7 @@
       <h2 id="demo-title">See it on the live site</h2>
       <p class="section-lede">
         One continuous take of the production reader: a whole-work question and its verified
-        passage, a spoiler-safe recap through chapter 2, then the whole work reopened on purpose
+        passage, a recap limited through chapter 2, then the whole work reopened on purpose
         for the reveal.
       </p>
       <figure class="film">

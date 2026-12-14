@@ -1,5 +1,5 @@
 import * as chaaya from '@nrynss/chaaya/sse'
-import { cleanup, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { followQuestion, savantScopeLine, type Answer } from '../api/questions'
@@ -424,4 +424,65 @@ it.each(['complete', 'failed'])('clears a failed stop once the answer is %s', as
   await screen.findByText(state === 'failed' ? 'The answer could not be completed.' : 'Answer complete')
   expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull()
+})
+
+const limited = {
+  ...work,
+  chapters: [1, 2, 3].map((ordinal) => ({
+    title: 'Chapter ' + ordinal,
+    ordinal,
+    start: 0,
+    end: 100,
+    uncertain: ordinal === 3,
+  })),
+}
+
+it('turns the limit line into a control and refuses uncertain chapters', async () => {
+  const user = userEvent.setup()
+  const onLimitChange = vi.fn()
+  const error = 'That chapter has an uncertain boundary and cannot be a limit.'
+  const props = { work: limited, chapter: 0, read: vi.fn(), onLimitChange, limitError: error }
+  const view = render(Questions, props)
+  const select = screen.getByRole('combobox', { name: 'Savant reads through chapter' })
+  expect([...select.querySelectorAll('option')].map((o) => o.value)).toEqual(['0', '1', '2'])
+  fireEvent.change(select, { target: { value: '0' } })
+  expect(onLimitChange).toHaveBeenLastCalledWith(0)
+  // The host applies the change and passes back the updated work.
+  await view.rerender({ ...props, work: { ...limited, through: 0 } })
+  fireEvent.change(screen.getByRole('combobox', { name: 'Savant reads through chapter' }), {
+    target: { value: '2' },
+  })
+  expect(onLimitChange).toHaveBeenLastCalledWith(2)
+  expect((await screen.findByRole('alert')).textContent).toContain('uncertain boundary')
+})
+
+it('aborts an in-flight question and shows none of its answer after a limit remount', async () => {
+  const user = userEvent.setup()
+  let resolve!: (response: Response) => void
+  const pending = new Promise<Response>((complete) => {
+    resolve = complete
+  })
+  const fetch = vi.spyOn(window, 'fetch').mockReturnValueOnce(pending)
+  const view = render(Questions, {
+    work,
+    chapter: 0,
+    read: vi.fn(),
+    onLimitChange: vi.fn(),
+  })
+  await user.type(screen.getByRole('textbox'), 'Where is Teo?{Enter}')
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+  // The host bumps the scope revision on the limit POST; the keyed
+  // block destroys this component before the late POST can resolve.
+  view.unmount()
+  render(Questions, {
+    work: { ...work, revision: work.revision + 1, through: 1 },
+    chapter: 0,
+    read: vi.fn(),
+    onLimitChange: vi.fn(),
+  })
+  resolve(Response.json({ id: 'q' }))
+  await new Promise((done) => setTimeout(done, 0))
+  expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  expect(screen.queryByText('Where is Teo?')).toBeNull()
+  expect(fetch).toHaveBeenCalledTimes(1)
 })

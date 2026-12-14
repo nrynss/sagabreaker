@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import App from '../../App.svelte'
@@ -6,10 +6,21 @@ import {
   estimateTokens,
   fetchPublicWorks,
   formatTokenPercent,
+  changeLimit,
   openWork,
   tokenContextPercent,
 } from './client'
 
+const originalGetItem = window.localStorage.getItem.bind(window.localStorage)
+beforeEach(() => {
+  // This suite opens a remote work to exercise source highlight; a
+  // remembered whole-book choice keeps T9.7's gate out of the way.
+  vi.spyOn(window.localStorage, 'getItem').mockImplementation((key: string) => {
+    if (key.startsWith('sagabreaker:opening:'))
+      return JSON.stringify({ choice: 'whole', through: 0 })
+    return originalGetItem(key)
+  })
+})
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
@@ -45,6 +56,25 @@ it('estimates tokens as a byte upper bound against the 4M context', () => {
   expect(formatTokenPercent(5_200_000)).toBe('130%')
   expect(formatTokenPercent(1_000)).toBe('<0.1%')
   expect(formatTokenPercent(398_400)).toBe('10.0%')
+})
+
+it('POSTs the single reading limit and returns the new scope', async () => {
+  const limited = { ...work, through: 2, revision: 2 }
+  const spy = vi.spyOn(window, 'fetch').mockResolvedValue(Response.json(limited))
+  const next = await changeLimit(work, 2)
+  expect(spy.mock.calls[0][0]).toBe('/works/' + work.id + '/sessions/' + work.session + '/limit')
+  const options = spy.mock.calls[0][1] as RequestInit
+  expect(options.method).toBe('POST')
+  expect(JSON.parse(String(options.body))).toEqual({ revision: work.revision, through: 2 })
+  expect(next).toEqual(limited)
+})
+
+it.each([
+  [400, { error: { message: 'Check the request and chapter limit.' } }, /chapter limit/],
+  [409, {}, /changed elsewhere/],
+] as const)('surfaces a refused limit (%i)', async (status, body, message) => {
+  vi.spyOn(window, 'fetch').mockResolvedValue(Response.json(body, { status }))
+  await expect(changeLimit(work, 3)).rejects.toThrow(message)
 })
 
 it('fetches the public library shelf', async () => {

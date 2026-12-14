@@ -44,7 +44,16 @@
   import OpenBook from './lib/ingest/OpenBook.svelte'
   import PublishButton from './lib/ingest/PublishButton.svelte'
   import Questions from './lib/reader/Questions.svelte'
+  import OpeningQuestion from './lib/reader/OpeningQuestion.svelte'
   import ReadingPane from './lib/reader/ReadingPane.svelte'
+  import {
+    limitLabel,
+    openingChapter,
+    readOpening,
+    safeLimit,
+    saveOpening,
+    type OpeningAnswer,
+  } from './lib/reader/opening'
   import { findQuoteRange, highlightRange, reflow } from './lib/reader/reflow'
   import RecapPanel from './lib/recap/Recap.svelte'
   import {
@@ -65,6 +74,7 @@
   } from './lib/continuity/api'
   import { fixtureContinuityForThrough } from './lib/continuity/fixtures'
   import {
+    changeLimit,
     estimateTokens,
     formatCount,
     formatTokenPercent,
@@ -123,6 +133,17 @@
   // this session: its size_bytes are compressed archive bytes, so
   // the status line labels them instead of estimating tokens (T9.3 r2).
   let importedEpub = $state(false)
+  // First-open choice (T9.7): the work id whose opening question is
+  // waiting, and a gate that keeps every spoiler surface unmounted
+  // until a choice — remembered or fresh — has set the limit.
+  let openingFor = $state<string | null>(null)
+  let openingApplying = $state(false)
+  let openingBusy = $state(false)
+  let openingError = $state('')
+  let limitBusy = $state(false)
+  let limitError = $state('')
+  let limitOfferDismissed = $state(false)
+  let openingCtl: AbortController | undefined
   // Landing open flows (T9.4): shelf editions go through the
   // existing Book-ID flow (openWork by id); the bundled demo opens
   // the local fixture book. Both flip to the reader and only then
@@ -134,6 +155,7 @@
     view = 'reader'
     await tick()
     switchWork(books.length)
+    finishRemoteOpen(opened)
   }
   async function openBundled() {
     view = 'reader'
@@ -146,12 +168,117 @@
     view = 'reader'
     await tick()
     switchWork(books.length)
+    finishRemoteOpen(work)
+  }
+  // Every remote open — shelf, upload, paste or Book ID — lands here.
+  // A remembered answer is applied at once (still behind the gate); a
+  // first open asks before any atlas, recap, answer or source text is
+  // allowed to render. Nothing defaults to the whole book silently.
+  function finishRemoteOpen(work: Work) {
+    openingCtl?.abort()
+    openingCtl = undefined
+    openingApplying = false
+    openingBusy = false
+    limitError = ''
+    const remembered = readOpening(work.id)
+    if (remembered) void applyOpening(remembered, true)
+    else {
+      openingFor = work.id
+      openingError = ''
+    }
+  }
+  async function applyOpening(answer: OpeningAnswer, remembered: boolean) {
+    const work = remote
+    if (!work) return
+    const through = safeLimit(answer.through, work.chapters)
+    if (through !== answer.through) {
+      // A previously certain chapter became uncertain (or storage was
+      // tampered with). Re-ask instead of widening to the whole book.
+      openingFor = work.id
+      openingError = 'That chapter boundary is uncertain now. Choose a limit again.'
+      return
+    }
+    const controller = new AbortController()
+    openingCtl = controller
+    openingApplying = true
+    openingBusy = true
+    openingError = ''
+    try {
+      let next = work
+      if (through !== work.through) next = await changeLimit(work, through, controller.signal)
+      if (controller.signal.aborted || remote?.id !== work.id || remote?.session !== work.session) return
+      imported = next
+      openingFor = null
+      limitError = ''
+      limitOfferDismissed = false
+      // openingChapter is 1-based; selection is a 0-based index.
+      selection.chapter = Math.min(
+        openingChapter({ ...answer, through }, next.chapters.length) - 1,
+        next.chapters.length - 1,
+      )
+      paneQuote = ''
+      range = undefined
+      parts = undefined
+      sourceError = ''
+      centreView = answer.choice === 'whole' ? 'atlas' : 'read'
+      if (answer.choice === 'looking' || answer.choice === 'returning') {
+        tab = 3
+        void tick().then(() => {
+          if (!controller.signal.aborted && answer.choice === 'looking') questions?.focus()
+        })
+      } else if (mobile) tab = answer.choice === 'whole' ? 2 : 0
+      if (!remembered) saveOpening(work.id, { choice: answer.choice, through })
+    } catch (error) {
+      if (controller.signal.aborted) return
+      openingError = error instanceof Error ? error.message : 'Could not set the reading limit.'
+      // A refused limit must not leave a whole-book session in charge:
+      // the reader gets the question again, with the failure shown.
+      openingFor = work.id
+    } finally {
+      if (openingCtl === controller) {
+        openingApplying = false
+        openingBusy = false
+        openingCtl = undefined
+      }
+    }
+  }
+  function chooseOpening(answer: OpeningAnswer) {
+    if (remote) void applyOpening(answer, false)
+  }
+  // The single limit control: the Ask select and the past-limit offer
+  // both come here. The keyed Ask panel remounts on the new revision,
+  // aborting in-flight questions; no old answer can render.
+  async function handleLimitChange(through: number) {
+    const work = remote
+    if (!work || work.through === through || limitBusy) return
+    if (through > 0 && work.chapters[through - 1]?.uncertain) {
+      limitError = 'That chapter has an uncertain boundary and cannot be a limit.'
+      return
+    }
+    const controller = new AbortController()
+    limitBusy = true
+    limitError = ''
+    try {
+      const next = await changeLimit(work, through, controller.signal)
+      if (remote?.id !== work.id || remote?.session !== work.session) return
+      imported = next
+      const remembered = readOpening(next.id)
+      if (remembered) saveOpening(next.id, { ...remembered, through })
+      limitOfferDismissed = false
+    } catch (error) {
+      if (!controller.signal.aborted)
+        limitError = error instanceof Error ? error.message : 'Could not change the reading limit.'
+    } finally {
+      limitBusy = false
+    }
   }
   // Brand/Library return: back to the landing with no work open.
   // The reader unmounts (its effects abort via the remote-derived
   // guards); selection resets without touching reader DOM refs.
   function goLanding() {
     if (view === 'landing') return
+    openingCtl?.abort()
+    openingCtl = undefined
     view = 'landing'
     parts = undefined
     range = undefined
@@ -161,8 +288,16 @@
     centreView = 'read'
     tab = 0
     paneQuote = ''
+    openingFor = null
+    openingApplying = false
+    openingBusy = false
+    openingError = ''
+    limitBusy = false
+    limitError = ''
+    limitOfferDismissed = false
   }
   let remote = $derived(selection.work === books.length ? imported : undefined)
+  let spoilersGated = $derived(!!remote && (openingFor === remote.id || openingApplying))
   let book = $derived(remote ?? books[selection.work])
   let parts = $state<Segments>()
   let range = $state<Match['range']>()
@@ -170,10 +305,10 @@
   let questions = $state<Questions>()
   $effect(() => {
     const work = remote
-    if (!work) return
-    const controller = new AbortController()
     parts = undefined
     sourceError = ''
+    if (!work || spoilersGated) return
+    const controller = new AbortController()
     readChapter(work, selection.chapter, controller.signal, range)
       .then(async (data) => {
         if (controller.signal.aborted) return
@@ -204,6 +339,11 @@
   let remoteOpenAttempted = $state(false)
   let chapter = $derived(selection.chapter)
   let section = $derived(book.chapters[chapter])
+  // Past the limit: offer to move it, never move it silently. An
+  // uncertain boundary cannot become a limit, so that chapter gets the
+  // note but no update button.
+  let pastLimit = $derived(!!remote && remote.through > 0 && chapter + 1 > remote.through)
+  let offerAllowed = $derived(pastLimit && !remote?.chapters[chapter]?.uncertain)
   // Reading pane text (T9.6): remote chapters arrive as before/
   // highlight/after segments of the stored bytes; local fixture
   // chapters carry their text directly. Reflow is display-only —
@@ -541,7 +681,10 @@
   $effect(() => {
     const work = remote
     void provisionRetry
-    if (!work) {
+    // No atlas preparation before the reader has chosen a limit: a
+    // whole-book session must never compute a whole-book atlas behind
+    // an unanswered opening question.
+    if (!work || spoilersGated) {
       remoteOpenAttempted = false
       provisionExtraction = ''
       remoteAnalysisId = urlAnalysisId
@@ -762,6 +905,15 @@
   function recapRequestCurrent(token: { seq: number; scope: string }): boolean {
     return token.seq === recapRequestSeq && token.scope === explorerScopeKey
   }
+  // A limited recap may need its own preparation. Say so plainly rather
+  // than implying the whole-book fixture can stand in for it.
+  function recapUnavailable(work: Work | undefined): string {
+    return work && work.through > 0
+      ? 'Recap through chapter ' +
+          work.through +
+          ' is not ready yet. Generate it when the atlas is ready.'
+      : 'Recap unavailable.'
+  }
   $effect(() => {
     if (explorerScopeKey !== recapScopeSeen) {
       recapScopeSeen = explorerScopeKey
@@ -771,7 +923,7 @@
       continuityFindings = null
       continuityBusy = false
       continuityError = ''
-      if (!remote || !remoteAnalysisId) loadContinuityDemo()
+      if (!spoilersGated && (!remote || !remoteAnalysisId)) loadContinuityDemo()
     }
   })
   async function generateRecapDemo() {
@@ -811,7 +963,7 @@
           // No analysis for this real book: empty + error, never the
           // deterministic fixture recap.
           recapData = null
-          recapError = 'Recap unavailable.'
+          recapError = recapUnavailable(remote)
         } else {
           recapData = remote ? fixtureRecapForThrough(remote.through) : fixtureRecap('entire_work')
         }
@@ -819,7 +971,7 @@
     } catch (error) {
       if (recapRequestCurrent(token)) {
         recapData = null
-        recapError = 'Recap unavailable.'
+        recapError = recapUnavailable(remote)
         // A passcode-less generate on a gated deployment must not
         // dead-end here: surface the single unlock prompt; after
         // unlocking, generation replays this identical idempotency
@@ -879,12 +1031,17 @@
   // (a 404 simply keeps the empty Generate state). Fixture/demo
   // mode (no analysis_id) never fetches.
   $effect(() => {
-    if (!remote || !remoteAnalysisId) return
+    if (spoilersGated || !remote || !remoteAnalysisId) return
     const work = remote
+    // A stored read resolving after a limit change must not resurrect
+    // the previous scope's recap (same guard as generate/selector).
+    // untrack: the token bumps a counter; tracking that read inside an
+    // effect would make the effect re-run on its own write forever.
+    const token = untrack(() => recapRequestToken())
     const controller = new AbortController()
     fetchRecap(work, remoteAnalysisId, controller.signal)
       .then((stored) => {
-        recapData = stored
+        if (recapRequestCurrent(token)) recapData = stored
       })
       .catch(() => {
         // Not generated for this scope yet (or aborted by a scope
@@ -920,7 +1077,7 @@
     if (current()) continuityBusy = false
   }
   $effect(() => {
-    if (!remote || !remoteAnalysisId) return
+    if (spoilersGated || !remote || !remoteAnalysisId) return
     void loadContinuityRemote()
   })
   // Sidebar (legacy fixture cast) selection also drives the shared
@@ -1223,6 +1380,27 @@
         </button>
       </div>
     {/if}
+    {#if pastLimit && !spoilersGated && remote}
+      <div class="limit-offer" role="status">
+        <p>
+          You're on chapter {chapter + 1}, past the chapter {remote.through} limit. Ask, the atlas
+          and the recap still stop at chapter {remote.through} — nothing moved on its own.
+        </p>
+        {#if !limitOfferDismissed}
+          {#if offerAllowed}
+            <button disabled={limitBusy} onclick={() => void handleLimitChange(chapter + 1)}>
+              {limitBusy ? 'Updating…' : 'Read through chapter ' + (chapter + 1)}
+            </button>
+          {/if}
+          <button
+            class="quiet"
+            onclick={() => {
+              limitOfferDismissed = true
+            }}>Keep chapter {remote.through}</button
+          >
+        {/if}
+      </div>
+    {/if}
     <ReadingPane
       bind:scrollElement={readingEl}
       id="panel0"
@@ -1230,8 +1408,8 @@
       title={section.title}
       showTitle={!remote || remote.chapters[chapter].uncertain}
       chapterLabel={'Chapter ' + String(chapter + 1).padStart(2, '0')}
-      blocks={paneBlocks}
-      loading={!!remote && !parts}
+      blocks={spoilersGated ? [] : paneBlocks}
+      loading={spoilersGated || (!!remote && !parts)}
       error={remote ? sourceError : ''}
       hidden={mobile ? tab !== 0 : centreView !== 'read'}
       prevDisabled={chapter === 0}
@@ -1267,6 +1445,12 @@
               )} of 4M){/if}{/if}
           {#if provisionError}<br /><span role="alert">{provisionError}</span>{/if}
           {#if storylineError}<br /><span role="alert">{storylineError}</span>{/if}
+          {#if remote.through > 0 && !storylineData && !storylineError && !spoilersGated}
+            <br /><span role="status"
+              >The atlas through chapter {remote.through} isn't ready yet. The book text and Ask
+              still work.</span
+            >
+          {/if}
         </p>
         {#if passcodeNeeded}
           <form
@@ -1305,7 +1489,7 @@
           </form>
         {/if}
       {:else if states[analysis]}<p class="status" role="status">{states[analysis]}</p>{/if}
-      {#if mapped}
+      {#if mapped && !spoilersGated}
         <Atlas
           {chapter}
           {explorer}
@@ -1389,7 +1573,9 @@
     class="qa"
   >
     <h2><MessageCircle size={20} />Ask the book</h2>
-    {#if remote}
+    {#if remote && spoilersGated}
+      <p class="status" role="status">Choose how much of this book to reveal to begin.</p>
+    {:else if remote}
       <!-- Keyed by scope revision: a limit change remounts Questions, so no previous-scope answer or suggestions can render. -->
       {#key remote.session + ':' + remote.revision}
         <RecapPanel
@@ -1419,6 +1605,9 @@
           work={remote}
           askDisabled={!remoteAnalysisId}
           onPasscodeRequired={() => needUnlock()}
+          onLimitChange={handleLimitChange}
+          {limitBusy}
+          {limitError}
           {chapter}
           {read}
           {explorer}
@@ -1516,3 +1705,12 @@
       {shortcut.description}<kbd>{shortcut.key}</kbd>
     </p>{/each}
 </dialog>
+{#if remote && openingFor === remote.id}
+  <OpeningQuestion
+    title={remote.title}
+    chapters={remote.chapters}
+    busy={openingBusy}
+    error={openingError}
+    onchoose={chooseOpening}
+  />
+{/if}

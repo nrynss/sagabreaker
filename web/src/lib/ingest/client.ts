@@ -126,6 +126,32 @@ function session(work: Work) {
   return '/works/' + work.id + '/sessions/' + work.session
 }
 
+/**
+ * Change the single reading limit (0 = whole book, N = through chapter N)
+ * for this session. The response is the same session index as open: a new
+ * scope revision and through value, with the scoped chapter list. The
+ * server rejects an uncertain boundary or a stale revision; callers must
+ * keep the returned work so subsequent questions carry its revision.
+ */
+export async function changeLimit(work: Work, through: number, signal?: AbortSignal): Promise<Work> {
+  const response = await fetch(session(work) + '/limit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision: work.revision, through }),
+    signal,
+  })
+  const data = await response.json()
+  if (!response.ok) {
+    if (response.status === 409)
+      throw new Error('The reading limit changed elsewhere. Reopen the book to continue.')
+    throw new Error(data.error?.message ?? 'Check the chapter limit and try again.')
+  }
+  if (!data || !Number.isSafeInteger(data.revision) || !Number.isSafeInteger(data.through)) {
+    throw new Error('Limit update unavailable.')
+  }
+  return data as Work
+}
+
 export function readChapter(work: Work, index: number, signal: AbortSignal, range?: Match['range']) {
   const url = session(work) + '/source?revision=' + work.revision + '&chapter=' + (index + 1)
   return request<Segments>(url + (range ? '&start=' + range.Start + '&end=' + range.End : ''), {
