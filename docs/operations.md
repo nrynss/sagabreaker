@@ -773,7 +773,7 @@ Consequences to understand before T8.5/T8.6:
   without live-on are ignored; a key alone never enables dispatch.
 - With free rates the local price estimate for every reservation
   is 0, so the hardcoded USD 1/day public cap (below) never binds:
-  pacing (6/minute, 2 admission slots) is the only local brake.
+  pacing (6/minute, 4 admission slots) is the only local brake.
   Watch provider-side billing/usage during T8.6.
 - **Disable immediately** if the model stops being free or live
   behaviour is unwanted: as root, set `SAGABREAKER_LIVE_QUESTIONS=false`

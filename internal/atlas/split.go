@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/evidence"
@@ -32,6 +33,10 @@ const (
 	// quote stays in the part's result.
 	recordQuoteBytes = 400
 )
+
+// partTimeout ends a part that runs on. Finished live parts took about four
+// minutes, while one ran to the fifteen-minute limit without finishing.
+const partTimeout = 8 * time.Minute
 
 func combineSchema() *savant.Schema {
 	return &savant.Schema{Name: combineSchemaName, Definition: []byte(`{
@@ -93,6 +98,7 @@ func (s *Service) partsSpec(ctx context.Context, v *reader.View, single analysis
 		spec := single
 		spec.Stage, spec.Source = analysis.OverviewPartStage, p.Source
 		spec.RangeLo, spec.RangeHi = p.From, p.To
+		spec.Timeout = partTimeout
 		spec.RegistryHash = analysis.RegistryHashOf(plan)
 		spec.TaskText = fmt.Sprintf("The source is part %d of %d of a longer text: chapters %d to %d. Number chapters "+
 			"as in the whole text, so the first chapter in this source is chapter %d. When this source says that a person "+
@@ -149,7 +155,7 @@ func (s *Service) partsSpec(ctx context.Context, v *reader.View, single analysis
 	combined.Instructions, combined.Source = prompts.OverviewCombine, record
 	combined.Schema, combined.MaxOutputTokens = combineSchema(), combineOutputTokens
 	// A shortened range would mean nothing here.
-	combined.MaxAttempts = 1
+	combined.MaxAttempts, combined.Timeout = 1, partTimeout
 	combined.Hold = hold
 	combined.RegistryHash = analysis.RegistryHashOf([]byte(record))
 	combined.TaskText = fmt.Sprintf("Combine the %d parts of the record into one overview.", len(parts))

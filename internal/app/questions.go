@@ -69,12 +69,11 @@ func (s *Settings) questions(getenv func(string) string) error {
 }
 
 // admissionSlots is the provider concurrency for every admission
-// mode. It must stay at 2: analysis.NewAdmission reserves one of the
-// slots for interactive classes (questions, recaps, selected-chapter
-// detail) whenever Slots > 1, which is what guarantees a blocked
-// background extraction (e.g. a provisioned overview) can never
-// starve a question in production. Slots: 1 would reserve nothing.
-const admissionSlots = 2
+// mode. analysis.NewAdmission reserves one slot for interactive classes
+// (questions, recaps, selected-chapter detail) whenever Slots > 1, so
+// background extraction can never starve a question in production. The
+// other three let the parts of a long text be read at the same time.
+const admissionSlots = 4
 
 func (s Settings) admission(db *store.Store) (*analysis.Admission, error) {
 	if s.Fixture {
