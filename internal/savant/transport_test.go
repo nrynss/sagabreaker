@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -80,6 +81,12 @@ func (d redirect) RoundTrip(r *http.Request) (*http.Response, error) {
 // requests that reach it.
 func serve(t *testing.T, http2 bool, handler http.HandlerFunc) (*Client, *atomic.Int32) {
 	t.Helper()
+	return serveDial(t, http2, handler, nil)
+}
+
+// serveDial is serve with a hook on every TCP connection the client dials.
+func serveDial(t *testing.T, http2 bool, handler http.HandlerFunc, wrap func(net.Conn) net.Conn) (*Client, *atomic.Int32) {
+	t.Helper()
 	var calls atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -94,6 +101,16 @@ func serve(t *testing.T, http2 bool, handler http.HandlerFunc) (*Client, *atomic
 	t.Cleanup(srv.Close)
 	base := srv.Client().Transport.(*http.Transport).Clone()
 	t.Cleanup(base.CloseIdleConnections)
+	if wrap != nil {
+		dial := (&net.Dialer{}).DialContext
+		base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return wrap(conn), nil
+		}
+	}
 	c, err := New(Config{APIKey: "secret-key", Retries: 2, Transport: redirect{base, idleProxy(t, srv.Listener.Addr().String())}})
 	if err != nil {
 		t.Fatal(err)
@@ -248,26 +265,52 @@ func TestUnstreamedReplyIsRejected(t *testing.T) {
 	}
 }
 
-// net/http itself resends some requests when a reused connection dies before
-// any response. A dispatched POST must not be one of them.
+// staleConn models a pooled connection that the server closed while it sat
+// idle: the client has not seen the close yet, so its next write fails with
+// nothing written. Reads keep blocking until the real connection ends.
+type staleConn struct {
+	net.Conn
+	stale  *atomic.Bool
+	failed *atomic.Int32
+}
+
+func (c staleConn) Write(p []byte) (int, error) {
+	if c.stale.Load() {
+		c.failed.Add(1)
+		return 0, syscall.ECONNRESET
+	}
+	return c.Conn.Write(p)
+}
+
+// net/http resends a request whose write failed on a reused connection with
+// nothing written, but only when the request has GetBody. A dispatched POST
+// must not be resent, because the provider may charge for each copy.
 func TestReusedConnectionIsNotReplayed(t *testing.T) {
 	bothProtocols(t, func(t *testing.T, http2 bool) {
-		var seen atomic.Int32
-		c, calls := serve(t, http2, func(w http.ResponseWriter, _ *http.Request) {
-			if seen.Add(1) > 1 {
-				panic(http.ErrAbortHandler)
-			}
+		var stale atomic.Bool
+		var failed, dials atomic.Int32
+		c, calls := serveDial(t, http2, func(w http.ResponseWriter, _ *http.Request) {
 			openStream(w)
 			write(w, delta(1, `{"name":"Wren"}`)+completed(2, `{"name":"Wren"}`))
+		}, func(conn net.Conn) net.Conn {
+			dials.Add(1)
+			return staleConn{conn, &stale, &failed}
 		})
 		if _, err := c.Do(t.Context(), extraction(), nil); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := c.Do(t.Context(), extraction(), nil); !errors.Is(err, ErrTransport) || got.Attempts != 1 {
-			t.Fatal(err)
+		// Let the finished connection return to the pool, then kill it.
+		time.Sleep(50 * time.Millisecond)
+		stale.Store(true)
+		got, err := c.Do(t.Context(), extraction(), nil)
+		if failed.Load() == 0 {
+			t.Fatalf("pooled connection was not reused: %d dials", dials.Load())
 		}
-		if calls.Load() != 2 {
-			t.Fatalf("server saw %d requests for two calls", calls.Load())
+		if !errors.Is(err, ErrTransport) || got.Attempts != 1 || got.Text != "" {
+			t.Fatalf("got %v, %+v", err, got)
+		}
+		if calls.Load() != 1 || dials.Load() != 1 {
+			t.Fatalf("replayed: server saw %d requests, %d dials", calls.Load(), dials.Load())
 		}
 	})
 }
