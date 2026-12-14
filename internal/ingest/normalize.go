@@ -14,7 +14,8 @@ type Text struct {
 	Value string
 	// cuts[i] is the absolute original byte offset at normalized boundary i.
 	// Interior bytes of a single emitted segment have no exact source boundary.
-	cuts []int
+	// Editions are far below 2 GiB, and a Document keeps these for a whole book.
+	cuts []int32
 }
 
 // Original maps a nonempty normalized match to absolute original coordinates.
@@ -24,7 +25,7 @@ func (t Text) Original(match Range) (Range, error) {
 		t.cuts[match.Start] < 0 || t.cuts[match.End] < 0 {
 		return Range{}, ErrRange
 	}
-	return Range{t.cuts[match.Start], t.cuts[match.End]}, nil
+	return Range{int(t.cuts[match.Start]), int(t.cuts[match.End])}, nil
 }
 
 // Normalize applies the same rules to a candidate quotation as to a chapter.
@@ -35,12 +36,19 @@ func Normalize(text string) (Text, error) {
 	return normalize(text, 0), nil
 }
 
+// Normalize returns the normalized text of r. The result is shared and must
+// not be modified.
 func (d *Document) Normalize(r Range) (Text, error) {
+	if t, ok := d.normalized.Load(r); ok {
+		return t.(Text), nil
+	}
 	raw, err := d.Excerpt(r)
 	if err != nil {
 		return Text{}, err
 	}
-	return normalize(raw, r.Start), nil
+	t := normalize(raw, r.Start)
+	d.normalized.Store(r, t)
+	return t, nil
 }
 
 func normalize(raw string, base int) Text {
@@ -48,7 +56,7 @@ func normalize(raw string, base int) Text {
 	iter.InitString(norm.NFC, raw)
 	var out strings.Builder
 	out.Grow(len(raw))
-	cuts := make([]int, 1, len(raw)+1)
+	cuts := make([]int32, 1, len(raw)+1)
 	space := false
 	for !iter.Done() {
 		start := iter.Pos()
@@ -67,11 +75,11 @@ func normalize(raw string, base int) Text {
 		}
 		if space {
 			out.WriteByte(' ')
-			cuts = append(cuts, base+start)
+			cuts = append(cuts, int32(base+start))
 			space = false
 		}
 		if out.Len() == 0 {
-			cuts[0] = base + start
+			cuts[0] = int32(base + start)
 		}
 		// Stream-safe NFC inserts a joiner between runs of combining
 		// marks. The position before that joiner is not a source boundary:
@@ -93,7 +101,7 @@ func normalize(raw string, base int) Text {
 		for len(cuts) < out.Len() {
 			cuts = append(cuts, -1)
 		}
-		cuts = append(cuts, base+iter.Pos())
+		cuts = append(cuts, int32(base+iter.Pos()))
 	}
 	return Text{Value: out.String(), cuts: cuts}
 }

@@ -294,3 +294,25 @@ func TestStoredEvidence(t *testing.T) {
 		}
 	}
 }
+
+// Checking an atlas resolves around a hundred quotes. Each must not normalize
+// the whole book again.
+func TestResolveNormalizesABookOnce(t *testing.T) {
+	books, err := corpus.Load(os.DirFS("../.."))
+	check(t, err)
+	d, err := ingest.Parse(books["holy-bible"])
+	check(t, err)
+	missing := evidence.Candidate{Quote: "No such verse is here.", Chapter: 1, Before: "a", After: "b"}
+	resolve(t, d, len(d.Chapters), missing, evidence.Rejected) // fills the cache
+	r := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			if _, err := evidence.Resolve(d, len(d.Chapters), missing); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	if r.AllocedBytesPerOp() > 1<<20 {
+		t.Fatalf("%d bytes allocated for one quote in a book already read", r.AllocedBytesPerOp())
+	}
+}
