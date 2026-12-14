@@ -1,6 +1,8 @@
 <script lang="ts">
   import { ChevronLeft, ChevronRight } from '@lucide/svelte'
   import type { DisplayBlock } from './reflow'
+  import ReadingSettings from './ReadingSettings.svelte'
+  import type { ReadingSettings as Settings } from './reading-settings'
 
   let {
     title,
@@ -15,12 +17,16 @@
     onPrev,
     onNext,
     onScroll,
+    settings,
+    onSettingsChange,
     id,
     tabPanel = false,
     scrollElement = $bindable<HTMLElement>(),
   }: {
     id?: string
     tabPanel?: boolean
+    settings: Settings
+    onSettingsChange: (next: Settings) => void
     title: string
     showTitle?: boolean
     chapterLabel: string
@@ -42,24 +48,30 @@
   {id}
   role={tabPanel ? 'tabpanel' : 'region'}
   class="reading-pane"
+  data-text-size={settings.textSize}
+  data-line-spacing={settings.lineSpacing}
+  data-margins={settings.margins}
   aria-label="Chapter text"
   {hidden}
   onscroll={onScroll}
 >
   <div class="reading-head">
     <span class="label">{chapterLabel}</span>
-    <div class="arrows">
-      <button
-        class="icon"
-        aria-label="Previous chapter"
-        disabled={prevDisabled}
-        onclick={onPrev}
-      >
-        <ChevronLeft size={17} />
-      </button>
-      <button class="icon" aria-label="Next chapter" disabled={nextDisabled} onclick={onNext}>
-        <ChevronRight size={17} />
-      </button>
+    <div class="head-actions">
+      <ReadingSettings {settings} onChange={onSettingsChange} />
+      <div class="arrows">
+        <button
+          class="icon"
+          aria-label="Previous chapter"
+          disabled={prevDisabled}
+          onclick={onPrev}
+        >
+          <ChevronLeft size={17} />
+        </button>
+        <button class="icon" aria-label="Next chapter" disabled={nextDisabled} onclick={onNext}>
+          <ChevronRight size={17} />
+        </button>
+      </div>
     </div>
   </div>
   <div class="reading-text">
