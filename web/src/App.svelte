@@ -66,7 +66,7 @@
     estimateTokens,
     TOO_LONG_MESSAGE,
     formatCount,
-    formatTokenPercent,
+    formatTokensPercent,
     openWork,
     readChapter,
     type Match,
@@ -1155,8 +1155,10 @@
           <br />Book ID <code>{remote.id}</code>{#if remote.size_bytes}{#if importedEpub}
               · {formatCount(remote.size_bytes)} bytes (archive bytes){:else} · {formatCount(
                 remote.size_bytes,
-              )} bytes ≈ {formatCount(estimateTokens(remote.size_bytes))} tokens, estimated ({formatTokenPercent(
-                remote.size_bytes,
+              )} bytes ≈ {formatCount(
+                remote.estimated_tokens ?? estimateTokens(remote.size_bytes),
+              )} tokens, estimated ({formatTokensPercent(
+                remote.estimated_tokens ?? estimateTokens(remote.size_bytes),
               )} of 4M){/if}{/if}
           {#if provisionError}<br /><span role="alert">{provisionError}</span>{/if}
           {#if storylineError}<br /><span role="alert">{storylineError}</span>{/if}

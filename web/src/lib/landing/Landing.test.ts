@@ -216,3 +216,18 @@ it('brand click returns from an open work to the landing (App wiring)', async ()
   ).toBeTruthy()
   expect(screen.queryByRole('heading', { name: 'Story atlas' })).toBeNull()
 })
+
+it('features the Bible with a labelled estimate, not a byte count', async () => {
+  // The Bible is the largest edition whose estimate fits one call, so it is
+  // the featured book: 4,336,576 bytes is about 1.4M estimated tokens (36%).
+  mockShelf([
+    { id: 'a'.repeat(32), title: 'The Count of Monte Cristo', size_bytes: 2_700_000, chapter_count: 117 },
+    { id: 'e'.repeat(32), title: 'The Holy Bible', size_bytes: 4_336_576, chapter_count: 66 },
+  ])
+  renderLanding()
+  expect(await screen.findAllByText(/The Holy Bible ≈ 1\.4M tokens \(est\.\)/)).toHaveLength(2)
+  expect(screen.getAllByText('36% of the 4M context (estimate)')).toHaveLength(2)
+  expect(screen.queryByText(/4\.3M tokens/)).toBeNull()
+  expect(screen.getByText(/66 chapters/)).toBeTruthy()
+  expect(screen.getByText(/est\. ~1,445,526 tokens \(36% of 4M, estimate\)/)).toBeTruthy()
+})

@@ -9,6 +9,11 @@ export interface Work {
   public?: boolean
   /** Stored source size in bytes (server-echoed on index/open). */
   size_bytes?: number
+  /**
+   * The server's token estimate for the whole book, script aware (index/open).
+   * An estimate, not a count. Absent from older servers; fall back to bytes.
+   */
+  estimated_tokens?: number
   chapters: { ordinal: number; title: string; start: number; end: number; uncertain: boolean }[]
 }
 
@@ -91,7 +96,12 @@ export function tokenContextPercent(bytes: number, otherBytes = 0): number {
  * at/above 10% an integer (`65%`, `130%`).
  */
 export function formatTokenPercent(bytes: number, otherBytes = 0): string {
-  const pct = tokenContextPercent(bytes, otherBytes)
+  return formatTokensPercent(estimateTokens(bytes, otherBytes))
+}
+
+/** The same percent-of-4M copy, from a token estimate (e.g. the server's `estimated_tokens`). */
+export function formatTokensPercent(tokens: number): string {
+  const pct = (tokens / SAVANT_CONTEXT_TOKENS) * 100
   if (pct < 0.1) return '<0.1%'
   if (pct < 10) return `${pct.toFixed(1)}%`
   return `${Math.round(pct)}%`

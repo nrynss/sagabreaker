@@ -80,7 +80,10 @@
   // Hero showcase: the largest edition whose estimated tokens still fit
   // one 4M call with headroom (at/below the oversize threshold). An
   // edition beyond it stays an honest shelf card rather than headlining
-  // a figure over 100% of the 4M context. The figures are estimates.
+  // a figure over 100% of the 4M context. The figures are estimates. The
+  // shelf only knows byte sizes, so every figure here assumes Latin-script
+  // text with no digit-heavy sections; it does not parse any book. The open
+  // response carries the script-aware estimate once a book is opened.
   const showcase = $derived(
     works
       .filter((w) => estimateTokens(w.size_bytes) <= OVERSIZE_TOKEN_ESTIMATE)

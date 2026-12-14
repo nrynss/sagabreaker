@@ -1635,6 +1635,8 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     ready: true,
     public: true,
     size_bytes: 58400,
+    // The server's script-aware estimate wins over the byte-based fallback.
+    estimated_tokens: 52000,
     chapters: [
       { ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false },
       { ordinal: 2, title: 'Chapter 2', start: 20, end: 40, uncertain: false },
@@ -1741,7 +1743,7 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     expect(screen.queryByRole('combobox', { name: 'Select work' })).toBeNull()
     const shelfButton = await screen.findByRole('button', { name: 'Open Shelf Tale' })
     await user.click(shelfButton)
-    expect(await screen.findByText(/58,400 bytes ≈ 19,467 tokens, estimated \(0\.5% of 4M\)/)).toBeTruthy()
+    expect(await screen.findByText(/58,400 bytes ≈ 52,000 tokens, estimated \(1\.3% of 4M\)/)).toBeTruthy()
     // Fixture bleed is gone for the remote book: no demo chip, no
     // legacy Bell chart legend.
     await vi.waitFor(() => expect(screen.queryByText(/Bundled demo text/)).toBeNull())

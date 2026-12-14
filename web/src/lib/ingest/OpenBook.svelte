@@ -46,8 +46,8 @@
     }, 300)
     return () => clearTimeout(timer)
   })
-  // Non-Latin bytes of a chosen .txt file, so its estimate is more cautious
-  // for other scripts. EPUBs are compressed, so they are estimated as Latin.
+  // Non-Latin and digit bytes of a chosen .txt file, so its estimate is more
+  // cautious for other scripts and figures. EPUBs are compressed, so they are estimated as Latin.
   let fileOther = $state({ file: undefined as File | undefined, other: 0 })
   $effect(() => {
     const file = files?.[0]
