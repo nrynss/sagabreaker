@@ -577,6 +577,119 @@ kbd {
 .limit-offer button:hover:not(:disabled) {
   filter: brightness(1.06);
 }
+/* Whole-book atlas peek (T9.8): the invitation names only the limit
+   the reader already knows; the warning and active peek stay inside
+   the same paper/accent tokens as the other reader controls. */
+.peek-invite {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 18px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.peek-invite button {
+  padding: 6px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+.peek-invite button:hover {
+  background: var(--accent-soft);
+}
+.peek-banner,
+.ask-peek-note {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  margin: 0 0 18px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+.ask-peek-note {
+  margin: 0 0 14px;
+}
+.peek-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--accent);
+  font-weight: 650;
+}
+.peek-banner > span:nth-child(2),
+.ask-peek-note p {
+  flex: 1 1 240px;
+  margin: 0;
+  line-height: 1.5;
+  color: var(--text);
+}
+.peek-banner button,
+.ask-peek-note button {
+  padding: 6px 11px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--ground);
+  font-size: 13px;
+  font-weight: 650;
+}
+.peek-banner button.quiet,
+.ask-peek-note button.quiet {
+  background: transparent;
+  color: var(--dim);
+  font-weight: 500;
+}
+.peek-banner button:hover:not(:disabled),
+.ask-peek-note button:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+dialog.peek-warning .row {
+  align-items: center;
+}
+dialog.peek-warning h2 {
+  margin: 0;
+}
+dialog.peek-warning p {
+  font-size: 14px;
+  line-height: 1.55;
+  margin: 16px 0 0;
+}
+dialog.peek-warning p.muted {
+  color: var(--dim);
+  font-size: 13px;
+}
+dialog.peek-warning .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 22px;
+}
+dialog.peek-warning .actions button {
+  padding: 9px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+}
+dialog.peek-warning .actions button.quiet {
+  background: transparent;
+  color: var(--dim);
+}
+dialog.peek-warning .actions button.confirm {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--ground);
+}
+dialog.peek-warning .actions button:hover {
+  filter: brightness(1.06);
+}
 /* Reading pane: book text in Literata at a comfortable measure.
    Reflowed prose is ordinary flowing text; verse/letter blocks
    keep their breaks (pre-wrap) and wrap long lines so a 375px
