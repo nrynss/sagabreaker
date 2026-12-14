@@ -187,7 +187,7 @@
       </p>
     {/if}
     {#if method !== 'Book ID'}<small>
-        Up to 5 MiB. Stored privately on the library server. Keep your browser cookie to access it.
+        Up to 50 MB. Stored privately on the library server. Keep your browser cookie to access it.
       </small>{/if}
     <label>
       Read through chapter<input

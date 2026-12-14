@@ -89,7 +89,7 @@ All configuration is environment variables
 | `SAGABREAKER_PASSCODE` | *(unset)* | Passcode callers send as `X-Passcode` on question creation. Required with live questions. Secret. |
 | `SAGABREAKER_RATES_NANOS` | *(unset = unpriced)* | `input,cached,output` nanodollars per token, or literal `free` only if the model is confirmed free for all three. Required for live questions; missing/invalid/all-zero blocks unpriced calls and fails startup when live questions are on. |
 | `SAGABREAKER_PART_TOKENS` | `2000000` | Estimated size aimed at for one part of a text too long for a single call. Parts are cut at volume or chapter breaks, four at most. |
-| `SAGABREAKER_CALL_TOKENS` | *(unset = Savant's 4M window and the 8 MiB request limit)* | Estimated request size above which a text is read in parts. Lower it only to test splitting with a small book. |
+| `SAGABREAKER_CALL_TOKENS` | *(unset = Savant's 4M window and the 24 MiB request limit)* | Estimated request size above which a text is read in parts. Lower it only to test splitting with a small book. |
 | `SAGABREAKER_RESEND_API_KEY` | *(unset = email sign-in disabled)* | Resend API key for sign-in codes. Secret; never commit or log. When `SAGABREAKER_RESEND_API_KEY_FILE` is set it wins (Keystone semantics). See “Email sign-in (T9.1)”. |
 | `SAGABREAKER_RESEND_API_KEY_FILE` | *(unset)* | Path to a file holding the Resend key (container secret). The file is trimmed; an unreadable or empty file fails startup. |
 | `SAGABREAKER_EMAIL_FROM` | `Sagabreaker <sign-in@send.nryn.dev>` | Sender for sign-in codes; an address or `Name <address>` on one line. Invalid values fail startup. The domain must be verified in Resend (shared with Keystone). |
@@ -98,6 +98,14 @@ All configuration is environment variables
 | `SAGABREAKER_LIVE_CHECK` | *(unset)* | One-off paid savant live check only (`docs/provider.md`); not a service setting. |
 | `SAGABREAKER_PROXY` | `http://127.0.0.1:8080` | Vite dev-server proxy target only. |
 | `SAGABREAKER_BIND` | `127.0.0.1:8080` | Compose only: host bind for the published port. |
+
+Books up to 50 MB are accepted, as text or EPUB (an EPUB may expand to 100 MB).
+Large ones take several times their size in memory, so up to three are received
+at once, further ones get `503 busy`, and they are unpacked and stored one at a
+time. Two 42 MB EPUBs and a 50 MB text sent together peaked at 701 MB. The
+container limit is therefore 1 GB with `GOMEMLIMIT=850MiB`; at 512 MB two large
+uploads stopped the service. Long books stay indexed in memory, 96 MB of text at
+most, and erasing a work drops it.
 
 Paid-feature gates default **OFF** (`deploy/.env.example`:
 `SAGABREAKER_LIVE_QUESTIONS=false`, no key, no rates). With no

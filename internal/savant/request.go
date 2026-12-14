@@ -19,9 +19,11 @@ import (
 )
 
 const (
-	Model            = "subq-savant-1.4"
-	ContextTokens    = 4_000_000
-	MaxRequestBytes  = 8 << 20
+	Model         = "subq-savant-1.4"
+	ContextTokens = 4_000_000
+	// MaxRequestBytes is a local limit. Savant accepted a 14.6 MB body on
+	// 2026-12-14; 24 MB leaves room for JSON escaping of a full window.
+	MaxRequestBytes  = 24 << 20
 	MaxResponseBytes = 16 << 20
 )
 
@@ -129,6 +131,13 @@ func prepare(req Request) (prepared, error) {
 	p.budget = Budget{
 		RequestBytes: len(p.body), InputUpperBound: len(p.body) + 1024, OutputLimit: req.MaxOutputTokens,
 		EstimatedInputTokens: EstimateTokens(latin, other) + FramingTokens,
+	}
+	if _, ok := measured[req.Edition]; ok {
+		rest := req.Instructions + req.Edition + req.Task + req.CacheKey
+		if req.Schema != nil {
+			rest += string(req.Schema.Definition)
+		}
+		p.budget.EstimatedInputTokens = EstimateText(req.Edition, req.Source) + EstimateTokens(ScriptBytes(rest)) + FramingTokens
 	}
 	if len(p.body) > MaxRequestBytes || p.budget.EstimatedInputTokens+req.MaxOutputTokens > ContextTokens {
 		return prepared{}, ErrOversize

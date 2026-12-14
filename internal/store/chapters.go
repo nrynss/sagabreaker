@@ -16,6 +16,15 @@ func (s *Store) Document(ctx context.Context, owner, workID string) (*ingest.Doc
 	if err != nil {
 		return nil, err
 	}
+	// Every request for a passage needs the document. Reading and indexing a
+	// long book each time would be slow and cost several times its size in
+	// memory. Work has just checked that this reader may see it.
+	keep := w.SizeBytes >= keepDocumentBytes
+	if keep {
+		if d := s.kept.get(w.ID, w.EditionHash); d != nil {
+			return d, nil
+		}
+	}
 	raw, err := s.Original(ctx, owner, workID)
 	if err != nil {
 		return nil, err
@@ -30,13 +39,22 @@ func (s *Store) Document(ctx context.Context, owner, workID string) (*ingest.Doc
 		}
 		d = res.Document
 	} else {
-		d, err = ingest.Parse(raw)
+		d, err = ingest.ParseShared(raw)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if d.EditionHash != w.EditionHash {
 		return nil, errors.New("original edition checksum mismatch")
+	}
+	if keep {
+		s.kept.put(w.ID, d)
+		// An erasure that began meanwhile has already dropped what was kept.
+		if _, err := s.Work(ctx, owner, workID); err != nil {
+			s.kept.drop(w.ID)
+			return nil, err
+		}
+		return d.Clone(), nil
 	}
 	return d, nil
 }

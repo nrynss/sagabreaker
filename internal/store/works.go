@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/nrynss/keel/id"
@@ -165,6 +164,7 @@ func (s *Store) PublicEditionByHash(ctx context.Context, editionHash string) (Wo
 type PublicWork struct {
 	ID           string
 	Title        string
+	EditionHash  string
 	SizeBytes    int
 	ChapterCount int
 }
@@ -178,7 +178,7 @@ type PublicWork struct {
 // Private works never appear. No owner is required: the shelf is
 // public catalogue data.
 func (s *Store) ListPublicWorks(ctx context.Context) ([]PublicWork, error) {
-	rows, err := s.db.Reader().QueryContext(ctx, `SELECT w.id,w.title,w.size_bytes,
+	rows, err := s.db.Reader().QueryContext(ctx, `SELECT w.id,w.title,w.edition_hash,w.size_bytes,
 	(SELECT COUNT(*) FROM chapters c WHERE c.work_id=w.id)
 	FROM works w WHERE w.public=1 AND w.erasing=0
 	ORDER BY w.title,w.id`)
@@ -189,7 +189,7 @@ func (s *Store) ListPublicWorks(ctx context.Context) ([]PublicWork, error) {
 	var out []PublicWork
 	for rows.Next() {
 		var w PublicWork
-		if err := rows.Scan(&w.ID, &w.Title, &w.SizeBytes, &w.ChapterCount); err != nil {
+		if err := rows.Scan(&w.ID, &w.Title, &w.EditionHash, &w.SizeBytes, &w.ChapterCount); err != nil {
 			return nil, err
 		}
 		out = append(out, w)
@@ -236,9 +236,10 @@ func (s *Store) Work(ctx context.Context, owner, key string) (Work, error) {
 
 func (s *Store) Original(ctx context.Context, owner, key string) ([]byte, error) {
 	var blob, author string
-	err := s.db.Reader().QueryRowContext(ctx, `SELECT original_id,owner FROM works
+	var size int
+	err := s.db.Reader().QueryRowContext(ctx, `SELECT original_id,owner,size_bytes FROM works
  WHERE id=? AND (owner=? OR public=1) AND erasing=0
- AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=? AND eo.work_id=works.id AND eo.state<>'done')`, key, owner, owner).Scan(&blob, &author)
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=? AND eo.work_id=works.id AND eo.state<>'done')`, key, owner, owner).Scan(&blob, &author, &size)
 	if err != nil {
 		return nil, err
 	}
@@ -250,5 +251,8 @@ func (s *Store) Original(ctx context.Context, owner, key string) ([]byte, error)
 	if meta.Owner != author || meta.Group != key {
 		return nil, ErrNotFound
 	}
-	return io.ReadAll(r)
+	var out bytes.Buffer
+	out.Grow(size + bytes.MinRead) // A long book is read without regrowing.
+	_, err = out.ReadFrom(r)
+	return out.Bytes(), err
 }

@@ -6,7 +6,7 @@
     estimateTokens,
     fetchPublicWorks,
     formatCount,
-    formatTokenPercent,
+    formatTokensPercent,
     type PublicWork,
   } from '../ingest/client'
 
@@ -77,24 +77,26 @@
     }
   }
 
+  /** Savant's own count when there is one, else an estimate from the byte size. */
+  const tokensOf = (w: PublicWork) => w.measured_tokens ?? estimateTokens(w.size_bytes)
+
   // Hero showcase: the largest edition whose estimated tokens still fit
   // one 4M call with headroom (at/below the oversize threshold). An
   // edition beyond it stays an honest shelf card rather than headlining
-  // a figure over 100% of the 4M context. The figures are estimates. The
+  // a figure over 100% of the 4M context. Unmeasured figures are estimates. The
   // shelf only knows byte sizes, so every figure here assumes Latin-script
   // text with no digit-heavy sections; it does not parse any book. The open
   // response carries the script-aware estimate once a book is opened.
   const showcase = $derived(
     works
-      .filter((w) => estimateTokens(w.size_bytes) <= OVERSIZE_TOKEN_ESTIMATE)
+      .filter((w) => tokensOf(w) <= OVERSIZE_TOKEN_ESTIMATE)
       .reduce<PublicWork | null>(
         (max, w) => (max === null || w.size_bytes > max.size_bytes ? w : max),
         null,
       ),
   )
   /** Compact estimated token count for the hero stat strip (~1.4M, ~58k, or the count). */
-  function compactTokens(bytes: number): string {
-    const tokens = estimateTokens(bytes)
+  function compactTokens(tokens: number): string {
     if (tokens >= 1_000_000) {
       const millions = tokens / 1_000_000
       return `${Number.isInteger(millions) ? millions.toFixed(0) : millions.toFixed(1)}M`
@@ -156,8 +158,12 @@
             </li>
             {#if showcase}
               <li>
-                <strong>{showcase.title} &asymp; {compactTokens(showcase.size_bytes)} tokens (est.)</strong>
-                <span>{formatTokenPercent(showcase.size_bytes)} of the 4M context (estimate)</span>
+                <strong>{showcase.title} &asymp; {compactTokens(tokensOf(showcase))} tokens ({showcase.measured_tokens
+                  ? 'measured'
+                  : 'est.'})</strong>
+                <span>{formatTokensPercent(tokensOf(showcase))} of the 4M context{showcase.measured_tokens
+                  ? ''
+                  : ' (estimate)'}</span>
               </li>
             {/if}
           {:else}
@@ -193,8 +199,12 @@
           {#if status === 'ready' && showcase}
             <p class="savant-proof">
               On the shelf now:
-              <strong>{showcase.title} &asymp; {compactTokens(showcase.size_bytes)} tokens (est.)</strong>
-              <span>{formatTokenPercent(showcase.size_bytes)} of the 4M context (estimate)</span>
+              <strong>{showcase.title} &asymp; {compactTokens(tokensOf(showcase))} tokens ({showcase.measured_tokens
+                  ? 'measured'
+                  : 'est.'})</strong>
+              <span>{formatTokensPercent(tokensOf(showcase))} of the 4M context{showcase.measured_tokens
+                  ? ''
+                  : ' (estimate)'}</span>
               &mdash; a whole book in a single call.
             </p>
           {/if}
@@ -321,11 +331,12 @@
                 {work.chapter_count}
                 {work.chapter_count === 1 ? 'chapter' : 'chapters'} &middot; {formatCount(
                   work.size_bytes,
-                )} bytes &middot; est. ~{formatCount(estimateTokens(work.size_bytes))} tokens ({formatTokenPercent(
-                  work.size_bytes,
-                )} of 4M, estimate){#if estimateTokens(work.size_bytes) > OVERSIZE_TOKEN_ESTIMATE}
-                  &middot; larger than a single 4M call — read &amp; search work, atlas building
-                  doesn&rsquo;t{/if}
+                )} bytes &middot; {work.measured_tokens ? '' : 'est. ~'}{formatCount(
+                  tokensOf(work),
+                )} tokens ({formatTokensPercent(tokensOf(work))} of 4M{work.measured_tokens
+                  ? ', measured'
+                  : ', estimate'}){#if tokensOf(work) > OVERSIZE_TOKEN_ESTIMATE}
+                  &middot; larger than a single 4M call, so it is read in parts{/if}
               </p>
               <button
                 class="open-btn"

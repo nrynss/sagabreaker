@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+	"unsafe"
 )
 
 var (
@@ -47,6 +48,13 @@ type Document struct {
 	whole      *Document // Set on a Section, which shares its text.
 }
 
+// Clone returns a document with its own chapter and volume lists that shares
+// the immutable text, so a kept document can be handed to many callers.
+func (d *Document) Clone() *Document {
+	return &Document{EditionHash: d.EditionHash, Body: d.Body, Volumes: slices.Clone(d.Volumes),
+		Chapters: slices.Clone(d.Chapters), source: d.source, whole: d.whole}
+}
+
 // Section returns chapters from to to, counted from 1, as a document of their
 // own. Its chapters are numbered from 1; byte ranges stay those of d. A quote
 // checked against a section is therefore never compared with text outside it.
@@ -76,6 +84,12 @@ func (d *Document) Excerpt(r Range) (string, error) {
 }
 
 func Parse(source []byte) (*Document, error) { return Paste(string(source)) }
+
+// ParseShared is Parse without copying a long text. The document keeps source
+// itself, so the caller must never change it afterwards.
+func ParseShared(source []byte) (*Document, error) {
+	return Paste(unsafe.String(unsafe.SliceData(source), len(source)))
+}
 
 func Paste(source string) (*Document, error) {
 	if !utf8.ValidString(source) {

@@ -468,3 +468,45 @@ func TestOpenReturnsTokenEstimate(t *testing.T) {
 		}
 	}
 }
+
+// A book over the old 5 MiB limit uploads and opens, and only a few large
+// uploads are held in memory at once.
+func TestLargeUpload(t *testing.T) {
+	db, err := store.Open(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	h, err := Register(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book := strings.Repeat("Chapter 1. One\n\n"+strings.Repeat("A long line of story text.\n", 40_000), 6)
+	if len(book) <= 6<<20 {
+		t.Fatal("book too small for this test")
+	}
+	post := func() *httptest.ResponseRecorder {
+		mime, data := upload(t, "book.txt", book)
+		r := httptest.NewRequest("POST", "/works", strings.NewReader(data))
+		r.Header.Set("Content-Type", mime)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := post(); w.Code != 201 && w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	for range cap(largeUploads) {
+		largeUploads <- struct{}{}
+	}
+	w := post()
+	for range cap(largeUploads) {
+		<-largeUploads
+	}
+	if w.Code != 503 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("busy: %d %s", w.Code, w.Body)
+	}
+	if w := post(); w.Code >= 300 {
+		t.Fatalf("after: %d %s", w.Code, w.Body)
+	}
+}

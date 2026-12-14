@@ -88,13 +88,17 @@ func (r *Reader) Open(ctx context.Context, owner, sessionID string) (*View, erro
 	// The same calibrated estimate the admission check uses, over the body the
 	// full prefix is cut from; it reads text this call already holds.
 	estimated := 0
-	if whole, err := d.Excerpt(d.Body); err == nil {
-		latin, other := savant.ScriptBytes(whole)
-		estimated = savant.EstimateTokens(latin, other)
+	if n, ok := savant.MeasuredTokens(d.EditionHash); ok {
+		estimated = n
+	} else if whole, err := d.Excerpt(d.Body); err == nil {
+		estimated = savant.EstimateTokens(savant.ScriptBytes(whole))
+	}
+	if scope.Through != 0 {
+		prefix = strings.Clone(prefix) // Nothing past the limit stays reachable.
 	}
 	child, cancel := context.WithCancelCause(ctx)
 	v := &View{estimated: estimated, reader: r, scope: scope, ctx: child, cancel: cancel, start: d.Body.Start,
-		source: strings.Clone(prefix), chapters: slices.Clone(d.Chapters[:limit])}
+		source: prefix, chapters: slices.Clone(d.Chapters[:limit])}
 	for i := range v.chapters {
 		v.chapters[i].Title = strings.Clone(v.chapters[i].Title)
 	}
