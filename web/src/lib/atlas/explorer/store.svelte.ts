@@ -48,6 +48,19 @@ export function scopeKeyFor(parts: readonly (string | number | null | undefined)
   return parts.map((part) => (part === null || part === undefined ? '' : String(part))).join(':')
 }
 
+/**
+ * The work identity a scope key belongs to, for announcement
+ * purposes (T9.5): `remote:<id>:…` → `remote:<id>`,
+ * `fixture:<work>:…` → `fixture:<work>`. Bare keys (the
+ * `whole`/`restricted` test scopes) carry no work segment and
+ * all share the empty identity, i.e. one implicit work.
+ */
+export function scopeWorkKey(scopeKey: string): string {
+  const parts = scopeKey.split(':')
+  if (parts[0] === 'remote' || parts[0] === 'fixture') return parts[0] + ':' + (parts[1] ?? '')
+  return ''
+}
+
 export class ExplorerStore {
   scopeKey = $state<string>('')
   scopeGeneration = $state(0)
@@ -118,9 +131,25 @@ export class ExplorerStore {
   /** Switch scope. Returns true when the scope actually changed (and stale state was cleared). */
   setScope(scopeKey: string): boolean {
     if (scopeKey === this.scopeKey) return false
-    // First priming from the empty initial scope is not a change the
-    // reader made, so it stays silent (T9.3); later changes announce.
+    // The announcement is honest only for a genuine mid-session
+    // change (T9.5): something was actually selected before the
+    // change AND the work stays the same (a through/revision
+    // change within one book). First priming from the empty
+    // initial scope (T9.3), an open-time switch with nothing
+    // selected (landing→open mounts a transient fixture scope
+    // before the remote work lands; demo→remote likewise), and
+    // any switch to a different work all clear silently — there
+    // is no stale selection of this book for the reader to lose.
     const priming = this.scopeKey === ''
+    const hadSelection =
+      this.selectedCharacterId !== null ||
+      this.selectedBeatId !== null ||
+      this.selectedThreadId !== null ||
+      this.highlightedPassage !== null ||
+      this.selectionLabel !== null ||
+      this.threadTitle !== null
+    const sameWork = scopeWorkKey(this.scopeKey) === scopeWorkKey(scopeKey)
+    const announce = !priming && hadSelection && sameWork
     this.scopeKey = scopeKey
     this.scopeGeneration += 1
     this.selectedCharacterId = null
@@ -136,7 +165,7 @@ export class ExplorerStore {
     // never be accepted by highlightPassage after a scope switch.
     this.#beatInfo = new Map()
     this.#registryVersion = untrack(() => this.#registryVersion) + 1
-    this.announcement = priming ? '' : 'Scope changed. Selection cleared.'
+    this.announcement = announce ? 'Scope changed. Selection cleared.' : ''
     return true
   }
 

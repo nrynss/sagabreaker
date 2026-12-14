@@ -255,11 +255,18 @@
   // remote work provisions (get-or-creates) the analysis bound to
   // its reading session over HTTP — server-side binding, so a reload
   // in the same session returns the same analysis with no client
-  // storage. The provision call on open is start:false (T9.4):
-  // row-only, zero inference, never unlock-gated, so the stored
-  // atlas renders immediately. Extraction starts only from the
-  // explicit Start atlas extraction action (gated, below), and
-  // reads remain partial until that stage commits. `remoteAnalysisId` is reactive
+  // storage. The provision call on open is start:false for a
+  // PRIVATE work (T9.4): row-only, zero inference, never
+  // unlock-gated, so the stored atlas renders immediately and
+  // extraction starts only from the explicit Start atlas
+  // extraction action (gated, below). For a PUBLIC work it is
+  // start:true (T9.5): public extraction is ungated by rate limit
+  // alone, a fresh per-analysis stage row has no committed stages
+  // until extraction dispatches, and start:true is what replays
+  // the shared public stage cache (Δ0 for precomputed editions)
+  // or dispatches real library extraction that then polls to
+  // committed below — with start:false those editions sat on
+  // honest pending stages forever. `remoteAnalysisId` is reactive
   // state: recap/continuity/storyline effects below refetch with the
   // provisioned id as soon as it lands.
   const urlAnalysisId = recapAnalysisIdFromSearch(location.search)
@@ -324,7 +331,8 @@
   // The single unlock prompt (T9.4): shown only when a LIVE action
   // (question, recap generate, chapter detail, extraction start) was
   // refused for want of passcode/sign-in. Browsing and provisioning
-  // (start:false) never trigger it. `unlockRetry` replays the refused
+  // (start:false, and the ungated public start:true) never trigger
+  // it. `unlockRetry` replays the refused
   // action once with the entered passcode; questions retry from their
   // own Retry button against the same shared passcode state.
   let unlockRetry: (() => void) | null = null
@@ -513,7 +521,10 @@
     }
     const controller = new AbortController()
     provisionError = ''
-    provisionAnalysis(work, { start: false, signal: controller.signal })
+    // Public works auto-start (T9.5, see the block above); private
+    // works stay browsing-only until the explicit action.
+    const autoStart = work.public === true
+    provisionAnalysis(work, { start: autoStart, signal: controller.signal })
       .then((provisioned) => {
         if (controller.signal.aborted) return
         provisionExtraction = provisioned.extraction ?? ''
@@ -524,8 +535,9 @@
       })
       .catch(() => {
         if (controller.signal.aborted) return
-        // Browsing provision (start:false) is never unlock-gated, so
-        // a refusal here is genuine unavailability, never a prompt.
+        // Browsing provision (start:false) and public auto-start
+        // are never unlock-gated, so a refusal here is genuine
+        // unavailability, never a prompt.
         provisionError = 'Atlas preparation unavailable.'
       })
     return () => controller.abort()

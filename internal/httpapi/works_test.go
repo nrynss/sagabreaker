@@ -150,7 +150,7 @@ func TestUploadAndLimits(t *testing.T) {
 	_, mux := setup(t)
 	mime, data := upload(t, "Short.txt", "A paragraph without headings.")
 	book := read[index](t, send(t, mux, nil, "POST", "/works", mime, data, 201))
-	if !book.Chapters[0].Uncertain || book.Title != "Short" {
+	if !book.Chapters[0].Uncertain || book.Title != "Short" || book.Public {
 		t.Fatal(book)
 	}
 	send(t, mux, nil, "POST", "/works?through=1", mime, data, 400)
@@ -199,6 +199,12 @@ func TestPublicEdition(t *testing.T) {
 	// token estimate line (T9.3).
 	if want := len("Chapter I\nHello.\nChapter II. SENTINEL\nWorld."); a.SizeBytes != want {
 		t.Fatalf("size_bytes = %d, want %d", a.SizeBytes, want)
+	}
+	// The index/open response also echoes public visibility (T9.5):
+	// the reader auto-starts extraction on open for public works
+	// only, so the wire field must be present and true here.
+	if !a.Public || !strings.Contains(one.Body.String(), `"public":true`) {
+		t.Fatalf("public = %v, body = %s, want true", a.Public, one.Body.String())
 	}
 }
 

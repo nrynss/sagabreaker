@@ -5,6 +5,8 @@ export interface Work {
   revision: number
   through: number
   ready: boolean
+  /** True for a public edition (server-echoed on index/open, T9.5). */
+  public?: boolean
   /** Stored source size in bytes (server-echoed on index/open). */
   size_bytes?: number
   chapters: { ordinal: number; title: string; start: number; end: number; uncertain: boolean }[]

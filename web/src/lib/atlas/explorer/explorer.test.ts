@@ -64,8 +64,47 @@ it('store: first scope priming from empty is silent, later changes announce', ()
   const store = createExplorerStore()
   expect(store.setScope('whole')).toBe(true)
   expect(store.announcement).toBe('')
+  // A later change with nothing selected is still silent (T9.5):
+  // there was no selection for the reader to lose.
   expect(store.setScope('restricted')).toBe(true)
+  expect(store.announcement).toBe('')
+  // A genuine mid-session change with a selection announces.
+  store.selectCharacter('mina', 'Mina')
+  expect(store.setScope('whole')).toBe(true)
   expect(store.announcement).toContain('Scope changed')
+  expect(store.selectedCharacterId).toBeNull()
+})
+
+it('store: open-time scope switches are silent (fresh, over demo, work change)', () => {
+  // Open fresh: empty → remote primes silently.
+  const fresh = createExplorerStore()
+  expect(fresh.setScope('remote:w-scarlet:s1:1:0')).toBe(true)
+  expect(fresh.announcement).toBe('')
+
+  // Open over the bundled demo: the landing→open path mounts a
+  // transient fixture scope first, then switches to the remote
+  // work — silent with nothing selected, and silent even with a
+  // demo selection because the work changed (T9.5).
+  const overDemo = createExplorerStore()
+  overDemo.setScope('fixture:0:ready')
+  expect(overDemo.setScope('remote:w-scarlet:s1:1:0')).toBe(true)
+  expect(overDemo.announcement).toBe('')
+  overDemo.setScope('fixture:0:ready')
+  overDemo.selectCharacter('mina', 'Mina')
+  expect(overDemo.setScope('remote:w-scarlet:s1:1:0')).toBe(true)
+  expect(overDemo.announcement).toBe('')
+  expect(overDemo.selectedCharacterId).toBeNull()
+
+  // Same work, revision/through change, with a selection:
+  // announces and clears (the genuine mid-session case).
+  const sameWork = createExplorerStore('remote:w-scarlet:s1:1:0')
+  sameWork.selectCharacter('holmes', 'Holmes')
+  expect(sameWork.setScope('remote:w-scarlet:s1:2:2')).toBe(true)
+  expect(sameWork.announcement).toContain('Scope changed')
+  expect(sameWork.selectedCharacterId).toBeNull()
+  // Same work again but nothing selected: silent.
+  expect(sameWork.setScope('remote:w-scarlet:s1:3:0')).toBe(true)
+  expect(sameWork.announcement).toBe('')
 })
 
 it('store: selectCharacter and highlightPassage reconcile beat/thread in one place', () => {

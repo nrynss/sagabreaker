@@ -422,6 +422,7 @@ it('provisions a session-bound analysis for a remote work and uses it for atlas 
     revision: 1,
     through: 0,
     ready: true,
+    public: false,
     chapters: [
       { ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false },
       { ordinal: 2, title: 'Chapter 2', start: 20, end: 40, uncertain: false },
@@ -490,9 +491,13 @@ it('provisions a session-bound analysis for a remote work and uses it for atlas 
     // the storyline overview load and the stored recap read.
     expect(await screen.findByText('Provisioned recap statement.')).toBeTruthy()
     await vi.waitFor(() => expect(provisionBodies.length).toBeGreaterThan(0))
-    // Opening provisions start:false only (T9.4): never a surprise
-    // extraction dispatch from merely opening a book.
+    // Opening a PRIVATE work provisions start:false only (T9.4):
+    // never a surprise extraction dispatch from merely opening a
+    // book (public works auto-start instead, T9.5 — see the shelf
+    // test). Opening over the bundled demo also stays silent: no
+    // scope-change announcement for an open-time switch.
     expect(provisionBodies.every((b) => JSON.stringify(b) === '{"start":false}')).toBe(true)
+    expect(screen.queryByText(/Scope changed\. Selection cleared\./)).toBeNull()
     expect(urls.some((u) => u.includes('/analyses'))).toBe(true)
     expect(urls.some((u) => u.includes('/atlas?analysis_id=ana-prov'))).toBe(true)
     expect(urls.some((u) => u.includes('/recap?analysis_id=ana-prov'))).toBe(true)
@@ -1614,7 +1619,7 @@ it('keeps the account chip and shows an error when sign-out cannot reach the ser
   }
 })
 
-it('opens a shelf edition from the landing with no unlock prompt, and wires chapter detail (T9.3/T9.4)', async () => {
+it('opens a shelf edition from the landing with no unlock prompt, and wires chapter detail (T9.3/T9.4/T9.5)', async () => {
   window.history.replaceState({}, '', '/')
   const user = userEvent.setup()
   const shelfId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
@@ -1625,6 +1630,7 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     revision: 1,
     through: 0,
     ready: true,
+    public: true,
     size_bytes: 58400,
     chapters: [
       { ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false },
@@ -1650,13 +1656,9 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
       const parsed = JSON.parse(String(init?.body ?? '{}'))
       provisionPasscodes.push(header)
       provisionStarts.push(parsed.start === true)
-      // Browsing provision (start:false) is never gated; start:true is.
-      if (parsed.start === true && header !== 's3cret') {
-        return Response.json(
-          { error: { code: 'passcode_required', message: 'a shared passcode is required' } },
-          { status: 403 },
-        )
-      }
+      // This is a PUBLIC work: provision start:true is ungated
+      // (rate limit alone, T9.4 policy), so no passcode is needed
+      // or sent on the open-time auto-start (T9.5).
       return Response.json({
         analysis_id: 'ana-shelf',
         work_id: shelfId,
@@ -1741,15 +1743,18 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     // legacy Bell chart legend.
     await vi.waitFor(() => expect(screen.queryByText(/Bundled demo text/)).toBeNull())
     expect(screen.queryByRole('button', { name: 'The brass token' })).toBeNull()
-    // Browsing provision (start:false) needs no unlock (T9.4): no
-    // prompt, the atlas renders, recap generation and Ask are live.
+    // Public auto-start provision (start:true, T9.5) needs no
+    // unlock: no prompt, the atlas renders, recap generation and
+    // Ask are live, and the landing→open scope switch stays
+    // silent (no "Scope changed" announcement on open).
     expect(await screen.findByText(/Continuity stage: pending/)).toBeTruthy()
     expect(screen.queryByLabelText('Unlock passcode')).toBeNull()
+    expect(screen.queryByText(/Scope changed\. Selection cleared\./)).toBeNull()
     expect(screen.getByText(/Continuity check hasn't run for this edition/)).toBeTruthy()
     expect(screen.getByText(/Scene extraction hasn't run for this edition yet/)).toBeTruthy()
     expect(screen.getByText("Relationship extraction hasn't run for this edition yet.")).toBeTruthy()
     expect(screen.queryByRole('slider', { name: 'Relationship time' })).toBeNull()
-    expect(provisionStarts).toEqual([false])
+    expect(provisionStarts).toEqual([true])
     expect(provisionPasscodes).toEqual([null])
     const generate = screen.getByRole('button', { name: 'Generate recap' }) as HTMLButtonElement
     expect(generate.disabled).toBe(false)
