@@ -109,7 +109,9 @@ Runtime credit goes to [Keel v0.10.0](https://github.com/nrynss/keel/tree/v0.10.
 - **A Study in Scarlet** by Arthur Conan Doyle — Project Gutenberg #244 edition listed in the manifest as “Public domain in the USA” with provenance “Roger Squires and David Widger”; check local laws elsewhere ([corpus](docs/corpus.md), [manifest](corpus/manifest.json)).
 - **Public library editions (T9.3)** — *Alice's Adventures in Wonderland* (PG #11), *The Adventures of Sherlock Holmes* (PG #1661), *Frankenstein* (PG #84), *Dracula* (PG #345) and *The Count of Monte Cristo* (PG #1184, the large-context showcase, an estimated 0.9M tokens with the app's safety margin and about 0.7M at the measured rate; the app shows estimates, not exact counts), each listed in the manifest as public domain in the USA with its source credit and checksums; check local laws elsewhere ([corpus](docs/corpus.md), [manifest](corpus/manifest.json)).
 
-> **Licence notice:** this repository currently has **no `LICENSE` file**. Choosing and adding one is an owner decision, tracked as an unchecked item in [submission](docs/submission.md); do not infer project terms from the dependency table there.
+## Licence
+
+Sagabreaker is licensed under the [Apache License 2.0](LICENSE). Dependencies keep their own licences, and the Project Gutenberg texts in the library are not covered by this one; both are listed in [submission](docs/submission.md).
 
 ## Status and limitations (honest)
 

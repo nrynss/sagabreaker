@@ -41,7 +41,7 @@ The actual form's field names were not available to this package; the drafts bel
 | Short description | “Open a novel or series, ask a question immediately (before any atlas extraction finishes), and follow a character or thread from the whole work down to the verified passage. Reading scope is a hard boundary: through-chapter mode sends Savant only the permitted prefix, recaps and citations stay inside it, and the whole-work reveal happens only when the reader deliberately opens the whole work.” | Trim to form limit |
 | How Savant is used | “Sagabreaker calls SubQ Savant (`subq-savant-1.4`) through the Responses API, statelessly: each call carries the whole permitted prefix for the selected scope (never a conversation/previous-response ID), with byte-identical instructions/edition/source prefix repeated and the task appended after it. Interactive questions stream separately from durable background atlas stages; admission reserves a priced upper bound before dispatch and settles input/cached/output from actual usage. Keel application-cache keys and provider prefix caching are separate mechanisms.” | Confirm runs/wording; do not add live numbers (§3) |
 | Measured results | “Recorded **fixture** benchmark (deterministic offline provider, `go run ./scripts/benchmark`): 11 provider calls, 17160 nanos at fixture rates 10/2/30 (computed-fixture cost, not live charges), evidence exact=80 / ambiguous=2 / rejected=5 as a cross-scenario sum, and 9 planted dense-cast misses from the 20-character overview cap. Separately, **live** production runs (T8.6/T8.7, model `subq-savant-1.4` at the `free` rate card, 0 nanos actual): 13 settled charges through T8.7 verification (6 in T8.6 incl. a committed Bell overview with a 1152-token prefix-cache hit; +3 and +4 in T8.7 incl. a committed restricted overview/recap), plus 12 across five T8.9 demo recording attempts (25 total at writing). Live highlights: whole-work reveal cited exactly (ch.4), restricted answers/recaps marker-free. See `docs/evaluation.md` and `docs/operations.md` (T8.6/T8.7).” | Keep fixture and live numbers labelled separately, exactly as drafted |
-| Dependencies credited | “Keel v0.10.0, Chaaya 0.7.0, three.js 0.187.0 and Playwright 1.66.0 (pinned), SubQ Savant; full Go/npm licence tables and corpus rights in `docs/submission.md`.” | Confirm licence decision (§5) |
+| Dependencies credited | “Keel v0.10.0, Chaaya 0.7.0, three.js 0.187.0 and Playwright 1.66.0 (pinned), SubQ Savant; full Go/npm licence tables and corpus rights in `docs/submission.md`.” | Licence added (§5) |
 | Corpus editions | “The Bell Book (original Sagabreaker fixture, tests/demonstrations) and A Study in Scarlet, Project Gutenberg #244, listed public domain in the USA — see §6.” | Confirm local-rights wording |
 | Contact / account fields | *(not drafted — personal data must never be prepared by an agent)* | **Owner-fill only** |
 
@@ -77,7 +77,7 @@ Publication/submission require explicit owner approval. Nothing below was execut
 
 **Repository**
 
-- [ ] **Decide and add a repository `LICENSE` (§5) — currently none exists.** This is a legal choice; the agent did not choose one.
+- [x] Add a repository `LICENSE`: Apache License 2.0, chosen by the owner on 2026-12-14.
 - [ ] Make the repository public if the competition requires it. *(Re-checked read-only on 2026-12-13 via `gh repo view`: `nrynss/sagabreaker` still reports `visibility: PRIVATE`.)* Owner performs any visibility change.
 - [ ] Re-run the §7 checks on the exact commit to be judged; confirm no `.env`, key, passcode, local data directory or private upload is tracked (`.gitignore` covers build output and `deploy/.env`; verify anyway).
 - [ ] Confirm `.github/workflows/ci.yml` is green on that commit (GitHub-side execution; local equivalents are in §7).
@@ -103,7 +103,7 @@ Publication/submission require explicit owner approval. Nothing below was execut
 
 Method: for each dependency below, the licence was read from the `LICENSE` file in the published Go module archive (Go module cache) or from the npm package's `package.json`/`LICENSE` in `web/node_modules` (which `npm ci` reproduces from `web/package-lock.json`), checked 2026-12-13. This table is an inventory, **not legal advice**. Versions are the lockfile/go.mod resolutions, not merely the semver ranges in `web/package.json`.
 
-> **Repository licence: MISSING — owner decision required.** No `LICENSE`, `COPYING` or `NOTICE` file exists at the repository root (checked before drafting; the only licence-like tracked files are dependency/corpus records). Adding one is a legal choice for the owner (checklist §4); until then, reuse terms for Sagabreaker itself — including The Bell Book fixture beyond “tests and demonstrations” — are unclear and must not be assumed from the tables below.
+> **Repository licence:** Apache License 2.0 ([LICENSE](../LICENSE)), chosen by the owner on 2026-12-14. It covers Sagabreaker's own code and documents. Dependencies and the Project Gutenberg texts keep the terms listed below.
 
 ### Go dependencies — direct ([go.mod](../go.mod))
 
