@@ -12,6 +12,12 @@ Honest access note: a fresh visitor on desktop or phone can browse the public li
 
 [Task Board](https://github.com/users/nrynss/projects/3/views/1) · [Issues Table](https://github.com/users/nrynss/projects/3/views/2) · [Implementation plan](docs/implementation.md) · [Task index](docs/tasks.md)
 
+## Architecture
+
+How the reader, the Go service and SubQ Savant fit together, in six drawn diagrams: **[sagabreaker.nryn.dev/architecture](https://sagabreaker.nryn.dev/architecture)**.
+
+![The whole system: your browser, the Go service, SQLite and stored originals, with SubQ Savant at the centre](docs/assets/architecture-system.svg)
+
 ## The reader today (T9.12)
 
 - **Landing:** hero, Savant explanation and an 18-edition public library shelf with realistic token estimates (the King James Bible shows its 66 books).

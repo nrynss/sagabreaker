@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/evidence"
@@ -17,15 +19,16 @@ import (
 	"github.com/nrynss/sagabreaker/internal/store"
 )
 
-func newSplitHarness(t *testing.T, ft *fakeTransport, policy analysis.SplitPolicy) *harness {
+func newSplitHarness(t *testing.T, ft http.RoundTripper, policy analysis.SplitPolicy) *harness {
 	t.Helper()
-	h := newHarness(t, ft)
+	policy.Overviews = true
+	h := newHarness(t, nil)
 	rates, err := store.NewRates(savant.Model, 10, 2, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
 	admission, err := analysis.NewAdmission(h.db, analysis.AdmissionConfig{
-		Provider: savant.Config{APIKey: "fixture", Transport: ft}, Rates: rates, Slots: 2, PerMinute: 60000, Split: policy,
+		Provider: savant.Config{APIKey: "fixture", Transport: ft}, Rates: rates, Slots: 4, PerMinute: 60000, Split: policy,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -399,5 +402,53 @@ func TestDetailSendsOnePartOfLongText(t *testing.T) {
 	// Chapters of different parts cannot be sent together.
 	if _, err := h.svc.RunDetail(t.Context(), "reader", id, session, DetailRequest{RangeLo: 2, RangeHi: 3}); !errors.Is(err, savant.ErrOversize) || ft.count() != before+1 {
 		t.Fatalf("range across parts: %v", err)
+	}
+}
+
+// meeting answers each part only once all of them have arrived.
+type meeting struct {
+	next    http.RoundTripper
+	parts   int32
+	arrived atomic.Int32
+	all     chan struct{}
+}
+
+func (m *meeting) RoundTrip(r *http.Request) (*http.Response, error) {
+	n := m.arrived.Add(1)
+	if n == m.parts {
+		close(m.all)
+	}
+	if n <= m.parts {
+		select {
+		case <-m.all:
+		case <-time.After(5 * time.Second):
+			return nil, errors.New("parts were sent one at a time")
+		}
+	}
+	return m.next.RoundTrip(r)
+}
+
+func TestPartsAreReadTogether(t *testing.T) {
+	m := &meeting{next: &fakeTransport{handler: splitHandler(t)}, parts: 3, all: make(chan struct{})}
+	h := newSplitHarness(t, m, analysis.SplitPolicy{CallTokens: 1, PartTokens: 314})
+	_, id, session := h.book(t, "reader", bellSource(t))
+	if _, err := h.svc.Run(t.Context(), "reader", id, session); err != nil {
+		t.Fatal(err)
+	}
+	if n := m.arrived.Load(); n != 4 {
+		t.Fatalf("%d calls", n)
+	}
+}
+
+// Overviews in parts are off in the app. A text that is really too long is
+// refused before any call, with the reason recorded.
+func TestOversizeOverviewIsRefusedWithoutCalls(t *testing.T) {
+	ft := &fakeTransport{handler: func(int, []byte) string { t.Error("a call was sent"); return "" }}
+	h := newHarness(t, ft)
+	long := "Chapter 1. One\n\n" + strings.Repeat("words go on. ", savant.ContextTokens*savant.LatinBytesPerToken/26) +
+		"\n\nChapter 2. Two\n\n" + strings.Repeat("words go on. ", savant.ContextTokens*savant.LatinBytesPerToken/26)
+	_, id, session := h.book(t, "reader", []byte(long))
+	if _, err := h.svc.Run(t.Context(), "reader", id, session); !errors.Is(err, savant.ErrOversize) || ft.count() != 0 {
+		t.Fatalf("%v after %d calls", err, ft.count())
 	}
 }

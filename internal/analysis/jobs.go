@@ -95,7 +95,8 @@ type Spec struct {
 	Source          string
 	TaskText        string
 	MaxOutputTokens int
-	MaxAttempts     int // Total provider attempts, including shrink retries.
+	Timeout         time.Duration // Of each call; zero means savant.CallTimeout.
+	MaxAttempts     int           // Total provider attempts, including shrink retries.
 	Admin           bool
 	Hold            string // Optional hold to swap for the first attempt's charge.
 	Validate        func(json.RawMessage) error
@@ -541,6 +542,7 @@ func (s *Stages) make(ctx context.Context, p prepared) (keelcache.Result, error)
 			CacheKey:        p.key,
 			MaxOutputTokens: spec.MaxOutputTokens,
 			Schema:          spec.Schema,
+			Timeout:         spec.Timeout,
 		}
 		billing := store.Billing{Ref: callID, Reader: owner, Work: spec.Scope.WorkID, Admin: spec.Admin, Hold: spec.Hold}
 		result, callErr := s.do(ctx, billing, spec.Task, req, nil)

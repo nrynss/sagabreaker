@@ -136,6 +136,12 @@
 <main class="landing" aria-label="Sagabreaker">
   <a class="skip" href="#library">Skip to the library</a>
   <div class="landing-inner">
+    <nav class="landing-nav" aria-label="Sections">
+      <a href="#savant">Savant</a>
+      <a href="#how-it-works">How it works</a>
+      <a href="#library">Library</a>
+      <a href="/architecture">Architecture</a>
+    </nav>
     <section class="hero" aria-labelledby="landing-title">
       <div class="hero-copy">
         <p class="eyebrow">A reader&rsquo;s atlas for long stories</p>
@@ -193,8 +199,8 @@
             SubQ Savant (<code>subq-savant-1.4</code>) powers Ask through a stateless Responses
             API call: no conversation and no previous-response ID is sent. The 4M-token window
             includes output and reasoning, and Sagabreaker reserves space for both &mdash; it
-            never clips the permitted text to make it fit. A longer text is read in up to four
-            parts, split at chapter breaks, and the answer says so.
+            never clips the permitted text to make it fit. Questions about a longer text are
+            answered from up to four parts, split at chapter breaks, and the answer says so.
           </p>
           {#if status === 'ready' && showcase}
             <p class="savant-proof">
@@ -383,7 +389,8 @@
     <footer class="landing-footer">
       <p>
         Built with SubQ Savant (<code>subq-savant-1.4</code>), on Keel for caching and Chaaya for
-        the interface. <a href="https://github.com/nrynss/sagabreaker">Source on GitHub</a>
+        the interface. <a href="https://github.com/nrynss/sagabreaker">Source on GitHub</a> &middot;
+        <a href="/architecture">Architecture</a>
       </p>
       <p>
         Stored atlases browse free, and public books are free to ask. Sign-in syncs your library
@@ -425,6 +432,21 @@
   section {
     scroll-margin-top: 76px;
     padding: clamp(28px, 4vw, 52px) 0;
+  }
+  .landing-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 22px;
+    font-size: 14px;
+  }
+  .landing-nav a {
+    color: var(--accent);
+    font-weight: 600;
+    text-decoration: none;
+    padding: 8px 0;
+  }
+  .landing-nav a:hover {
+    text-decoration: underline;
   }
   section + section {
     border-top: 1px solid var(--line);

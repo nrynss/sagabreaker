@@ -522,6 +522,37 @@ stone do to the image?"
   changed a word ("it smote"), and one crossed a line break, which #111 fixed. The same
   question then returned three parts in 51 s, each with a quote found in Daniel.
 
+## Reading in parts, live (T9.15)
+
+*A Study in Scarlet* fits easily in one call, so on 2026-12-14 it was read both
+ways: at once, and forced into three parts plus a final call. One run each.
+
+| Question | One call | Three parts and a final call |
+|---|---|---|
+| What word was written in blood, and what does it mean? | 27 s | 36 s, same two passages |
+| Why did Hope hunt the two men, and how did he die? | 95 s | 103 s, with a fuller motive |
+| Who drove the cab to the empty house? | 50 s | 49 s, same answer |
+
+All three answers were complete both ways, and every quote opened at the right
+place. Each part took 18,784 to 22,200 input tokens and the final call 577 to
+702, against about 61,370 for one call.
+
+**The atlas did not work in parts.** One call finished in 372 s with 13
+characters, 25 beats and 7 threads, and every quote opened correctly. In parts
+it failed twice:
+
+| Run | Finished | Stopped at the time limit |
+|---|---|---|
+| One part at a time, 15-minute limit | 2 of 3 | 1 (chapters 1 to 5) |
+| All parts together, 8-minute limit | 1 of 3 (chapters 1 to 5) | 2 |
+
+The stopped calls were still streaming. The cause is not known, and the calls
+stopped at 8 minutes might have finished later. The finished part in the second
+run used 18,456 output tokens, 15,787 of them reasoning. The call that joins the
+parts was never reached, so it has only offline tests. Atlases in parts are
+therefore switched off: a text too long for one call gets no atlas, and no book
+in the library is that long.
+
 ## The full Mahabharata, live (T9.16)
 
 Asked on 2026-12-14 with all 14.1 MB in one call: "How did Bhishma receive the

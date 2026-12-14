@@ -175,8 +175,8 @@
         <p class="oversize" role="alert">
           Oversize warning: an estimated ~{formatCount(estimateTokens(estimate.bytes, estimate.other))}
           tokens is at or above 3,900,000 tokens, close to Savant's 4M context limit once
-          instructions and output are added. A book too long for one call is read in up to four parts, split at chapter
-          breaks, and the results are combined.
+          instructions and output are added. For a book too long for one call, questions are
+          answered from up to four parts, split at chapter breaks. It gets no atlas.
         </p>
       {/if}
     {/if}

@@ -37,6 +37,10 @@ type SplitPolicy struct {
 	// PartTokens is the estimated source size aimed at for one part. Zero
 	// means DefaultPartTokens.
 	PartTokens int
+	// Overviews also reads an overview in parts. It is off in the app: two
+	// live runs left three of six part calls unfinished at their time limit,
+	// and the call that joins the parts has never run live (T9.15).
+	Overviews bool
 }
 
 func (p SplitPolicy) partTokens() int {

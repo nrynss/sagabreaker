@@ -225,7 +225,7 @@ func (s *Service) Run(ctx context.Context, owner, analysisID, sessionID string) 
 	if err != nil {
 		return Result{}, err
 	}
-	if !fits {
+	if !fits && s.stages.Split().Overviews {
 		combined, release, err := s.partsSpec(v.Context(), v, spec, doc)
 		defer release()
 		switch {
@@ -234,9 +234,9 @@ func (s *Service) Run(ctx context.Context, owner, analysisID, sessionID string) 
 		case !errors.Is(err, savant.ErrOversize):
 			return Result{}, err
 		}
-		// A text that cannot be cut small enough goes on as it is: the stage
-		// then refuses it and records why.
 	}
+	// A text still too long goes on as it is: the stage then refuses it before
+	// any call and records why.
 
 	measureJobID, callsBefore, measureOK := s.measure(ctx, owner, scope, spec)
 	out, err := s.stages.Run(v.Context(), spec)

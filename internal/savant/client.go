@@ -62,7 +62,11 @@ func (c *Client) Do(ctx context.Context, req Request, emit func(string) error) (
 	if err != nil {
 		return Result{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	limit := req.Timeout
+	if limit <= 0 {
+		limit = CallTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for attempt := 1; ; attempt++ {
 		out := Result{Attempts: attempt}

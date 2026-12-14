@@ -39,6 +39,11 @@ func TestStaticServing(t *testing.T) {
 	if w := get("/some/deep/route"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<title>") {
 		t.Fatalf("GET /some/deep/route = %d", w.Code)
 	}
+	// The architecture page is one of them: opened directly by its
+	// address, it must get the shell rather than a 404.
+	if w := get("/architecture"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<title>") {
+		t.Fatalf("GET /architecture = %d", w.Code)
+	}
 	// Missing file-like paths 404.
 	if w := get("/assets/does-not-exist.js"); w.Code != http.StatusNotFound {
 		t.Fatalf("GET missing asset = %d, want 404", w.Code)
