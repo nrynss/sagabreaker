@@ -231,6 +231,13 @@ option {
   background: var(--accent-soft);
   font-weight: 650;
 }
+.past-limit {
+  margin: 14px 12px 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--dim);
+}
 .item[aria-current] span {
   color: inherit;
 }

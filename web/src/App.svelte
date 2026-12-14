@@ -1644,6 +1644,9 @@
   >
     <h2 class="label">Chapters</h2>
     {#each book.chapters as item, i}
+      {#if remote && remote.through > 0 && i === remote.through}
+        <p class="past-limit">Past your limit. Savant has not read these for you.</p>
+      {/if}
       <button
         class="item"
         aria-current={chapter === i ? 'step' : undefined}
@@ -1742,7 +1745,7 @@
             {:else if peekError}
               {peekError}
             {:else}
-              Ask, recap and source text still stop at chapter {remote.through}.
+              Ask and the recap still stop at chapter {remote.through}.
             {/if}
           </span>
           <button onclick={() => { endPeek(); showRead() }}>Back to chapter {remote.through}</button>
@@ -2082,7 +2085,7 @@
     </div>
     <p>You're reading through chapter {remote.through}. The full atlas covers the whole book and gives away the ending.</p>
     <p class="muted">
-      Only the atlas will change. Ask, the recap and the source text still stop at chapter {remote.through} until you change the limit yourself.
+      Only the atlas will change. Ask and the recap still stop at chapter {remote.through} until you change the limit yourself.
     </p>
     <div class="actions">
       <button

@@ -235,11 +235,30 @@ func (v *View) ReadingChapters() ([]ingest.Chapter, error) {
 	if err := v.Check(); err != nil {
 		return nil, err
 	}
-	chapters := slices.Clone(v.chapters)
-	start := v.start
+	return readingRanges(v.chapters, v.start), nil
+}
+
+func readingRanges(chapters []ingest.Chapter, start int) []ingest.Chapter {
+	chapters = slices.Clone(chapters)
 	for i := range chapters {
 		chapters[i].Start = start
 		start = chapters[i].End
 	}
-	return chapters, nil
+	return chapters
+}
+
+// Book returns the whole work with its reading chapters, for the contents list
+// and the reading pane. The reading limit governs what Savant, the atlas, the
+// recap and search may use, not which pages the reader may turn to. Never pass
+// this document to any of those.
+func (v *View) Book() (*ingest.Document, error) {
+	if err := v.Check(); err != nil {
+		return nil, err
+	}
+	doc, err := v.reader.db.Document(v.ctx, v.scope.Owner, v.scope.WorkID)
+	if err != nil {
+		return nil, err
+	}
+	doc.Chapters = readingRanges(doc.Chapters, doc.Body.Start)
+	return doc, nil
 }
