@@ -44,6 +44,8 @@
   import OpenBook from './lib/ingest/OpenBook.svelte'
   import PublishButton from './lib/ingest/PublishButton.svelte'
   import Questions from './lib/reader/Questions.svelte'
+  import ReadingPane from './lib/reader/ReadingPane.svelte'
+  import { findQuoteRange, highlightRange, reflow } from './lib/reader/reflow'
   import RecapPanel from './lib/recap/Recap.svelte'
   import {
     fetchRecap,
@@ -87,17 +89,26 @@
     threads,
   } from './lib/fixtures'
 
-  const tabs = ['Contents', 'Atlas', 'Ask']
+  const tabs = ['Read', 'Contents', 'Atlas', 'Ask']
   const media = window.matchMedia('(max-width: 900px)')
   let mobile = $state(media.matches)
-  let tab = $state(1)
+  let tab = $state(0)
+  // Centre column (T9.6): the book text is the main surface; the atlas
+  // is one click away (desktop segmented Read/Atlas switch, phone tab).
+  let centreView = $state<'read' | 'atlas'>('read')
   let palette = $state(theme.resolved)
   let help: HTMLDialogElement
-  let passage: HTMLDialogElement
   let input = $state<HTMLInputElement>()
   let history = $state<HTMLDivElement>()
   let tablist = $state<HTMLDivElement>()
   let center: HTMLElement
+  let readingEl = $state<HTMLElement>()
+  // The quote a citation asked to land on (local books locate it by
+  // text; remote books highlight via the server-returned segments).
+  let paneQuote = $state('')
+  // Reading place (scrollTop) remembered per work+chapter so opening
+  // Ask on a phone — or flipping Read/Atlas — never loses the place.
+  const readingPlaces: Record<string, number> = {}
   const mode = fixtureState(new URLSearchParams(location.search).get('state'))
   let selection = $state({ work: 0, chapter: 0, character: -1, thread: -1 })
   // Landing vs reader (T9.4): a fresh visit starts on the landing
@@ -147,6 +158,9 @@
     selection = { work: 0, chapter: 0, character: -1, thread: -1 }
     messages = []
     draft = ''
+    centreView = 'read'
+    tab = 0
+    paneQuote = ''
   }
   let remote = $derived(selection.work === books.length ? imported : undefined)
   let book = $derived(remote ?? books[selection.work])
@@ -165,8 +179,7 @@
         if (controller.signal.aborted) return
         parts = data
         await tick()
-        if (!controller.signal.aborted && passage.open)
-          passage.querySelector('.highlight')?.scrollIntoView({ block: 'center' })
+        if (!controller.signal.aborted) scrollReadingHighlight()
       })
       .catch((e) => {
         if (!controller.signal.aborted) sourceError = e.message
@@ -191,6 +204,51 @@
   let remoteOpenAttempted = $state(false)
   let chapter = $derived(selection.chapter)
   let section = $derived(book.chapters[chapter])
+  // Reading pane text (T9.6): remote chapters arrive as before/
+  // highlight/after segments of the stored bytes; local fixture
+  // chapters carry their text directly. Reflow is display-only —
+  // the original string here is never mutated or sent back.
+  let paneOriginal = $derived.by((): string | undefined => {
+    if (remote) return parts ? parts.before + parts.highlight + parts.after : undefined
+    return 'text' in section ? section.text : undefined
+  })
+  let paneBlocks = $derived.by(() => {
+    const original = paneOriginal
+    if (original === undefined) return []
+    let blocks = reflow(original, { title: section.title })
+    // Highlight range in JS string indices of `original`: for remote
+    // books the server segments give it exactly (their byte offsets
+    // are not JS indices once non-ASCII text precedes the quote).
+    let found: [number, number] | undefined
+    if (remote && parts?.highlight)
+      found = [parts.before.length, parts.before.length + parts.highlight.length]
+    else if (paneQuote) found = findQuoteRange(original, paneQuote)
+    if (found) blocks = highlightRange(blocks, found[0], found[1])
+    return blocks
+  })
+  function readingPlaceKey() {
+    return (remote?.id ?? 'work' + selection.work) + ':' + selection.chapter
+  }
+  function saveReadingPlace() {
+    if (!readingEl) return
+    const key = readingPlaceKey()
+    // A hidden pane can report 0 after a display:none round-trip in
+    // some browsers; never overwrite a known place with that.
+    if (readingEl.scrollTop > 0 || !(key in readingPlaces))
+      readingPlaces[key] = readingEl.scrollTop
+  }
+  function restoreReadingPlace() {
+    if (!readingEl) return
+    // An active citation is not a reason to skip place restoration:
+    // read()/the remote fetch re-centre a NEW highlight explicitly,
+    // but a later Ask↔Read flip must return to the reader's own
+    // scroll position, not jump back to the highlight (T9.6 r2).
+    const saved = readingPlaces[readingPlaceKey()]
+    if (saved !== undefined) readingEl.scrollTop = saved
+  }
+  function scrollReadingHighlight() {
+    readingEl?.querySelector('mark.highlight')?.scrollIntoView?.({ block: 'center' })
+  }
   let analysis = $derived(selection.work === 0 ? mode : 'empty')
   let mapped = $derived(analysis === 'ready' || analysis === 'partial' || (remote && storylineData))
   let available = $derived(mapped && (analysis === 'ready' || chapter < 2))
@@ -878,23 +936,44 @@
     if (found) explorer.selectCharacter(found.id, found.name)
   }
 
-  let highlight = $state(-1)
-
   function activateTab(index: number) {
+    saveReadingPlace()
     tab = index
-    tablist?.querySelectorAll('button')[index].focus()
+    if (index === 0) centreView = 'read'
+    if (index === 2) centreView = 'atlas'
+    tablist?.querySelectorAll('button')[index]?.focus()
+    if (index === 0) void tick().then(() => restoreReadingPlace())
   }
   function showAtlas() {
-    if (tab !== 1) activateTab(1)
+    saveReadingPlace()
+    centreView = 'atlas'
+    if (mobile && tab !== 2) {
+      tab = 2
+      tablist?.querySelectorAll('button')[2]?.focus()
+    }
   }
-  function choose(index: number) {
+  function showRead() {
+    saveReadingPlace()
+    centreView = 'read'
+    if (mobile) {
+      tab = 0
+      tablist?.querySelectorAll('button')[0]?.focus()
+    }
+    void tick().then(() => restoreReadingPlace())
+  }
+  function choose(index: number, view: 'read' | 'atlas' = 'read') {
     if (index < 0 || index >= book.chapters.length) return
+    saveReadingPlace()
     selection.chapter = index
-    highlight = -1
+    paneQuote = ''
     range = undefined
-    if (!passage.open) showAtlas()
-    passage.scrollTop = 0
-    center.scrollTop = 0
+    centreView = view
+    if (mobile) {
+      tab = view === 'read' ? 0 : 2
+      tablist?.querySelectorAll('button')[tab]?.focus()
+    }
+    if (readingEl) readingEl.scrollTop = 0
+    if (center) center.scrollTop = 0
   }
   function switchWork(index: number) {
     parts = undefined
@@ -905,7 +984,7 @@
   }
   function tabKey(event: KeyboardEvent) {
     const next = (
-      { ArrowLeft: (tab + 2) % 3, ArrowRight: (tab + 1) % 3, Home: 0, End: 2 } as Record<
+      { ArrowLeft: (tab + 3) % 4, ArrowRight: (tab + 1) % 4, Home: 0, End: 3 } as Record<
         string,
         number
       >
@@ -927,24 +1006,20 @@
     input?.focus()
   }
   async function read(index: number, match?: Match) {
-    // Never open a different chapter than the one asked for.
+    // Never open a different chapter than the one asked for. The
+    // reading pane is the main surface now (no popup): switch the
+    // centre to it, remember the quote to highlight after reflow,
+    // and centre it once rendered. Remote chapters re-fetch with
+    // the range and centre again when their segments land.
     if (index < 0 || index >= book.chapters.length) return
-    choose(index)
+    choose(index, 'read')
     if (match) {
-      if ('text' in section) {
-        // Local books highlight inside the drawer by paragraph; a
-        // passage range alone cannot locate a paragraph there, so
-        // match the paragraph text (exact, then containing).
-        const paragraphs = section.text.split('\n\n')
-        highlight = paragraphs.indexOf(match.paragraph)
-        if (highlight < 0 && match.paragraph)
-          highlight = paragraphs.findIndex((p) => p.includes(match.paragraph))
-        if (match.range) range = match.range
-      } else if (match.range) range = match.range
+      paneQuote = match.paragraph ?? ''
+      // Stored-byte range (remote fetch) — never used as a JS index.
+      if (match.range) range = match.range
     }
     await tick()
-    passage.showModal()
-    passage.querySelector('.highlight')?.scrollIntoView({ block: 'center' })
+    scrollReadingHighlight()
   }
 
   const shortcuts = new ShortcutRegistry()
@@ -964,7 +1039,8 @@
   bind(']', 'Next chapter', () => choose(chapter + 1))
   bind('r', 'Read chapter', () => read(chapter))
   bind('/', 'Ask a question', async () => {
-    tab = 2
+    // Tabs are Read(0)/Contents(1)/Atlas(2)/Ask(3) on a phone.
+    tab = 3
     await tick()
     if (remote) questions?.focus()
     else input?.focus()
@@ -1054,7 +1130,13 @@
   </div>
 </header>
 {#if mobile && view === 'reader'}
-  <div bind:this={tablist} role="tablist" aria-label="Reader" class="tabs">
+  <div
+    bind:this={tablist}
+    role="tablist"
+    aria-label="Reader"
+    class="tabs"
+    class:recessed={tab === 0}
+  >
     {#each tabs as name, i}
       <button
         id={'tab' + i}
@@ -1065,21 +1147,21 @@
         onclick={() => activateTab(i)}
         onkeydown={tabKey}
       >
-        {#if i === 0}<List size={17} />{:else if i === 1}<Map size={16} />{:else}<MessageCircle
+        {#if i === 0}<BookOpen size={16} />{:else if i === 1}<List size={17} />{:else if i === 2}<Map
             size={16}
-          />{/if}
+          />{:else}<MessageCircle size={16} />{/if}
         {name}
       </button>
     {/each}
   </div>
 {/if}
-{#snippet arrows()}
+{#snippet arrows(mode: 'read' | 'atlas' = 'read')}
   <div class="arrows">
     <button
       class="icon"
       aria-label="Previous chapter"
       disabled={chapter === 0}
-      onclick={() => choose(chapter - 1)}
+      onclick={() => choose(chapter - 1, mode)}
     >
       <ChevronLeft size={17} />
     </button>
@@ -1087,7 +1169,7 @@
       class="icon"
       aria-label="Next chapter"
       disabled={chapter === book.chapters.length - 1}
-      onclick={() => choose(chapter + 1)}
+      onclick={() => choose(chapter + 1, mode)}
     >
       <ChevronRight size={17} />
     </button>
@@ -1096,10 +1178,10 @@
 {#if view === 'reader'}
 <div class="layout">
   <div
-    id="panel0"
+    id="panel1"
     role={mobile ? 'tabpanel' : 'navigation'}
     aria-label="Contents"
-    hidden={mobile && tab !== 0}
+    hidden={mobile && tab !== 1}
     class="sidebar"
   >
     <h2 class="label">Chapters</h2>
@@ -1130,13 +1212,41 @@
       {/each}
     {/if}
   </div>
-  <main
-    bind:this={center}
-    id="panel1"
-    role={mobile ? 'tabpanel' : undefined}
-    aria-label="Atlas"
-    hidden={mobile && tab !== 1}
-  >
+  <div class="centre" hidden={mobile && tab !== 0 && tab !== 2}>
+    {#if !mobile}
+      <div class="centre-switch" role="group" aria-label="Centre panel">
+        <button aria-pressed={centreView === 'read'} onclick={showRead}>
+          <BookOpen size={15} />Read
+        </button>
+        <button aria-pressed={centreView === 'atlas'} onclick={showAtlas}>
+          <Map size={15} />Atlas
+        </button>
+      </div>
+    {/if}
+    <ReadingPane
+      bind:scrollElement={readingEl}
+      id="panel0"
+      tabPanel={mobile}
+      title={section.title}
+      showTitle={!remote || remote.chapters[chapter].uncertain}
+      chapterLabel={'Chapter ' + String(chapter + 1).padStart(2, '0')}
+      blocks={paneBlocks}
+      loading={!!remote && !parts}
+      error={remote ? sourceError : ''}
+      hidden={mobile ? tab !== 0 : centreView !== 'read'}
+      prevDisabled={chapter === 0}
+      nextDisabled={chapter === book.chapters.length - 1}
+      onPrev={() => choose(chapter - 1, 'read')}
+      onNext={() => choose(chapter + 1, 'read')}
+      onScroll={() => saveReadingPlace()}
+    />
+    <main
+      bind:this={center}
+      id="panel2"
+      role={mobile ? 'tabpanel' : undefined}
+      aria-label="Atlas"
+      hidden={mobile ? tab !== 2 : centreView !== 'atlas'}
+    >
     <div class="spread">
       <div class="row">
         <h1>Story atlas</h1>
@@ -1202,7 +1312,7 @@
           data={remoteExplorerData}
           scopeKey={explorerScopeKey}
           partial={remote ? false : analysis === 'partial'}
-          select={choose}
+          select={(index) => choose(index, 'atlas')}
           onRequestDetail={remote ? handleRequestDetail : undefined}
           onStartExtraction={remote ? startExtraction : undefined}
           {relationsLoading}
@@ -1216,7 +1326,7 @@
         <div class="row">
           <span class="label">
             Chapter {String(chapter + 1).padStart(2, '0')}
-          </span>{@render arrows()}
+          </span>{@render arrows('atlas')}
         </div>
         <div class="page">
           <div class="description">
@@ -1269,12 +1379,13 @@
         {/if}
       </article>
     </div>
-  </main>
+    </main>
+  </div>
   <div
-    id="panel2"
+    id="panel3"
     role={mobile ? 'tabpanel' : 'complementary'}
     aria-label="Ask"
-    hidden={mobile && tab !== 2}
+    hidden={mobile && tab !== 3}
     class="qa"
   >
     <h2><MessageCircle size={20} />Ask the book</h2>
@@ -1404,24 +1515,4 @@
   {#each shortcuts.list() as shortcut}<p class="row">
       {shortcut.description}<kbd>{shortcut.key}</kbd>
     </p>{/each}
-</dialog>
-<dialog class="drawer" bind:this={passage} aria-label="Chapter text">
-  <div class="row">
-    <span class="label">Chapter {chapter + 1}</span>{@render arrows()}
-    <button class="icon" aria-label="Close chapter" onclick={() => passage.close()}>
-      <X size={20} />
-    </button>
-  </div>
-  {#if !remote || remote.chapters[chapter].uncertain}<h2>{section.title}</h2>{/if}
-  {#if remote}
-    {#if sourceError}<p role="alert">{sourceError}</p>
-    {:else if parts}
-      <!-- prettier-ignore -->
-      <p class="source" class:headed={!remote.chapters[chapter].uncertain}>{parts.before}{#if parts.highlight}<mark class="highlight">{parts.highlight}</mark>{/if}{parts.after}</p>
-    {:else}<p role="status">Opening chapter…</p>{/if}
-  {:else if 'text' in section}
-    {#each section.text.split('\n\n') as paragraph, i}
-      <p class:highlight={highlight === i}>{paragraph}</p>
-    {/each}
-  {/if}
 </dialog>
