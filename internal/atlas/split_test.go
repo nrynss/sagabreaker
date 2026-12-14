@@ -21,6 +21,7 @@ import (
 
 func newSplitHarness(t *testing.T, ft http.RoundTripper, policy analysis.SplitPolicy) *harness {
 	t.Helper()
+	policy.Overviews = true
 	h := newHarness(t, nil)
 	rates, err := store.NewRates(savant.Model, 10, 2, 30)
 	if err != nil {
@@ -436,5 +437,18 @@ func TestPartsAreReadTogether(t *testing.T) {
 	}
 	if n := m.arrived.Load(); n != 4 {
 		t.Fatalf("%d calls", n)
+	}
+}
+
+// Overviews in parts are off in the app. A text that is really too long is
+// refused before any call, with the reason recorded.
+func TestOversizeOverviewIsRefusedWithoutCalls(t *testing.T) {
+	ft := &fakeTransport{handler: func(int, []byte) string { t.Error("a call was sent"); return "" }}
+	h := newHarness(t, ft)
+	long := "Chapter 1. One\n\n" + strings.Repeat("words go on. ", savant.ContextTokens*savant.LatinBytesPerToken/26) +
+		"\n\nChapter 2. Two\n\n" + strings.Repeat("words go on. ", savant.ContextTokens*savant.LatinBytesPerToken/26)
+	_, id, session := h.book(t, "reader", []byte(long))
+	if _, err := h.svc.Run(t.Context(), "reader", id, session); !errors.Is(err, savant.ErrOversize) || ft.count() != 0 {
+		t.Fatalf("%v after %d calls", err, ft.count())
 	}
 }

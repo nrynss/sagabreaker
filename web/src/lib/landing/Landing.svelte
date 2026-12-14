@@ -193,8 +193,8 @@
             SubQ Savant (<code>subq-savant-1.4</code>) powers Ask through a stateless Responses
             API call: no conversation and no previous-response ID is sent. The 4M-token window
             includes output and reasoning, and Sagabreaker reserves space for both &mdash; it
-            never clips the permitted text to make it fit. A longer text is read in up to four
-            parts, split at chapter breaks, and the answer says so.
+            never clips the permitted text to make it fit. Questions about a longer text are
+            answered from up to four parts, split at chapter breaks, and the answer says so.
           </p>
           {#if status === 'ready' && showcase}
             <p class="savant-proof">

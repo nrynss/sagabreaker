@@ -55,8 +55,8 @@
       <p class="lede">
         Sagabreaker is a reader with an atlas beside it. It sends SubQ Savant the entire text you
         are allowed to read &mdash; up to four million tokens &mdash; in a single call, then matches
-        every quote Savant returns against the book before that quote can link to a passage. A book
-        too long for one call is read in parts, and each part is checked the same way. Six drawings
+        every quote Savant returns against the book before that quote can link to a passage. For a
+        book too long for one call, questions are answered in parts, each checked the same way. Six drawings
         show how it is built.
       </p>
       <div class="actions">
@@ -171,12 +171,12 @@
       <div class="prose">
         <h2 id="parts-title">When a book is too long for one call</h2>
         <p>
-          A text that does not fit one call is cut at volume or chapter breaks into two to four
-          parts. Each part is read in its own call, and its quotes are checked against that part
+          When a text does not fit one call, a question is asked of two to four parts, cut at
+          volume or chapter breaks. Each part is read in its own call, and its quotes are checked against that part
           alone. The cost of every part and of the last call is reserved before the first goes out.
           One last call then works on the checked results &mdash; never on the book &mdash; and our
-          code applies its choices, so every name, title and quote in the answer comes from
-          something already checked. Finished parts are kept, so a retry re-reads only what failed.
+          code applies its choices, so every quote in the answer is one already checked. Finished
+          parts are kept, so a retry re-reads only what failed. A book this long gets no atlas yet.
         </p>
       </div>
       <PartsDiagram />
