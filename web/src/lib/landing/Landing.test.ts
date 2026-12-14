@@ -15,8 +15,9 @@ const shelfWorks = [
   { id: 'a'.repeat(32), title: 'The Count of Monte Cristo', size_bytes: 2_700_000, chapter_count: 117 },
   { id: 'b'.repeat(32), title: 'A Study in Scarlet', size_bytes: 243_514, chapter_count: 9 },
   { id: 'c'.repeat(32), title: 'Small Tale', size_bytes: 58_400, chapter_count: 2 },
-  // Larger than one 4M call: an honest shelf card, never the hero showcase.
-  { id: 'd'.repeat(32), title: 'The Holy Bible', size_bytes: 4_336_576, chapter_count: 1000 },
+  // Larger than one 4M call even as an estimate (12.6M bytes is about 4.2M
+  // tokens): an honest shelf card, never the hero showcase.
+  { id: 'd'.repeat(32), title: 'Imaginary Encyclopaedia', size_bytes: 12_600_000, chapter_count: 1000 },
 ]
 
 function mockShelf(works: unknown[]) {
@@ -74,13 +75,13 @@ it('computes the stat strip from shelf data instead of hardcoding it', async () 
   mockShelf(shelfWorks)
   renderLanding()
   expect(await screen.findByText('4 public editions')).toBeTruthy()
-  // Showcase is the largest edition within the oversize threshold —
-  // the Bible (4.3M) must not headline as >100% of the 4M context.
+  // Showcase is the largest edition whose estimate is within the oversize
+  // threshold; a larger one must not headline as >100% of the 4M context.
   // The same computed showcase feeds the hero strip and the Savant
   // section proof line, so each figure appears twice on the page.
-  expect(screen.getAllByText(/The Count of Monte Cristo ≈ 2.7M tokens/)).toHaveLength(2)
-  expect(screen.getAllByText('68% of the 4M context')).toHaveLength(2)
-  expect(screen.queryByText(/The Holy Bible ≈ 4.3M tokens/)).toBeNull()
+  expect(screen.getAllByText(/The Count of Monte Cristo ≈ 900k tokens \(est\.\)/)).toHaveLength(2)
+  expect(screen.getAllByText('23% of the 4M context (estimate)')).toHaveLength(2)
+  expect(screen.queryByText(/Imaginary Encyclopaedia ≈/)).toBeNull()
   expect(screen.getByText('Verified passages')).toBeTruthy()
   expect(screen.getByText('browse at zero inference')).toBeTruthy()
 })
@@ -117,12 +118,12 @@ it('puts Savant front and centre with documented claims and a computed proof lin
   expect(scoped.getByText(/only the permitted prefix is sent/)).toBeTruthy()
   expect(scoped.getByText(/Nothing beyond that boundary can be quoted into the answer/)).toBeTruthy()
   // Proof line is computed from the same showcase as the hero strip,
-  // not hardcoded: Monte Cristo ≈ 2.7M tokens, 68% of the 4M context.
-  await scoped.findByText('68% of the 4M context')
-  expect(scoped.getByText(/The Count of Monte Cristo ≈ 2\.7M tokens/)).toBeTruthy()
-  expect(scoped.getByText('68% of the 4M context')).toBeTruthy()
+  // not hardcoded: Monte Cristo ≈ 900k tokens (estimate), 23% of the 4M context.
+  await scoped.findByText('23% of the 4M context (estimate)')
+  expect(scoped.getByText(/The Count of Monte Cristo ≈ 900k tokens \(est\.\)/)).toBeTruthy()
+  expect(scoped.getByText('23% of the 4M context (estimate)')).toBeTruthy()
   expect(scoped.getByText(/a whole book in a single call/)).toBeTruthy()
-  expect(scoped.queryByText(/The Holy Bible/)).toBeNull()
+  expect(scoped.queryByText(/Imaginary Encyclopaedia/)).toBeNull()
 })
 
 it('lists shelf cards with size, tokens and context share, and opens by id', async () => {
@@ -132,7 +133,7 @@ it('lists shelf cards with size, tokens and context share, and opens by id', asy
   renderLanding(onOpenWork)
   const scarlet = await screen.findByRole('button', { name: 'Open A Study in Scarlet' })
   expect(screen.getByText(/243,514 bytes/)).toBeTruthy()
-  expect(screen.getByText(/~243,514 tokens \(6\.1% of 4M\)/)).toBeTruthy()
+  expect(screen.getByText(/est\. ~81,172 tokens \(2\.0% of 4M, estimate\)/)).toBeTruthy()
   expect(screen.getByText(/9 chapters/)).toBeTruthy()
   // The oversize edition's card says so honestly on its token line.
   expect(screen.getByText(/larger than a single 4M call — read & search work, atlas building/)).toBeTruthy()

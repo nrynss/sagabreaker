@@ -3094,3 +3094,40 @@ unchanged. Ledger **57 before and after the deploy itself**.
   store cases for fresh/open-over-demo/wrong-work silence
   and same-work through-change announcing + clearing, and
   the Go index response echoing `public:true`/`false`.
+
+## Realistic token estimate for fit checks (T9.13, #97)
+
+Code and docs only: no deploy, no live provider call, ledger unchanged.
+Earlier entries above record the one-token-per-byte behaviour that was
+current at the time and are left as written.
+
+- **Two numbers.** `savant.Budget.InputUpperBound` stays the hard cost
+  bound (encoded request bytes + 1,024) used by `store.ReserveCharge`,
+  `analysis.Admission` and the corpus dry run. A new
+  `Budget.EstimatedInputTokens` decides fit: Latin-script bytes at 3.0
+  bytes per token, other-script bytes at 1 byte per token, plus 1,024
+  framing, refused as `ErrOversize` when estimate + output cap exceeds
+  4,000,000. The 8 MiB request-body cap is unchanged. Source is never
+  clipped.
+- **Calibration.** The 3.0 ratio is more cautious than every recorded
+  live count for English prose (Alice 3.66, Dracula 3.82, Frankenstein
+  4.14 bytes per token, T9.3). No figure here for the Bible is a
+  measurement: its 1.0M to 1.2M tokens is an extrapolation, and its
+  estimate is about 1.45M tokens of source text (36% of the window; the
+  corpus dry run's full overview request, with instructions and JSON
+  escaping, estimates 1.51M). Monte Cristo is estimated at about 0.9M
+  (0.94M for its overview request). Verse numbers may tokenize denser than prose, which the
+  margin is meant to absorb. The owner-authorised live Bible question that
+  would record its actual input tokens in `docs/evaluation.md` has **not**
+  been run.
+- **Cost reservation side effect.** The Bible's cost hold is still its
+  byte bound, about 4.34M input tokens at the dearer of the input and
+  cached rates, roughly 3 to 4 times its likely real cost. It is settled
+  from actual usage afterwards, but a tight budget could refuse it.
+- **Provider "too long".** SubQ documents no error code for it. HTTP 413 maps
+  to `savant.ErrTooLong`; everything else stays `ErrFailed`. Questions that
+  fail this way carry `reason: "too_long"`, and atlas jobs report
+  `failure_code: "too_long"`.
+- **Bible chapters.** 66 books via a narrow ingest rule (see
+  `docs/corpus.md`); every other edition's segmentation is pinned by
+  `TestOtherEditionsSegmentationUnchanged`.

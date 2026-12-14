@@ -308,7 +308,7 @@ job snapshot body:
   "chapter": 2, "range_lo": 2, "range_hi": 2,
   "status": "queued",           // queued|running|committed|failed|uncertain
   "stage": "beats", "stage_job_id": "…", "stage_revision": 4,
-  "failure_code": "…",          // only on failure: uncertain|stale_scope|not_found|incomplete|output|canceled|failed
+  "failure_code": "…",          // only on failure: uncertain|stale_scope|not_found|incomplete|output|too_long|canceled|failed
   "revision": 1 }               // job snapshot revision (stream ordering)
 ```
 

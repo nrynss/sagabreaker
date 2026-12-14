@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte'
   import { ArrowUp, ArrowUpRight, BookOpen, MessageCircle, Search, Square } from '@lucide/svelte'
-  import { find, type Match, type Work } from '../ingest/client'
+  import { find, TOO_LONG_MESSAGE, type Match, type Work } from '../ingest/client'
   import {
     createQuestion,
     followQuestion,
@@ -289,7 +289,13 @@
         {/if}
       {/each}
       {#if answer.state === 'failed'}
-        <p role="status">{turn.stopped ? 'Stopped.' : 'The answer could not be completed.'}</p>
+        <p role="status">
+          {turn.stopped
+            ? 'Stopped.'
+            : answer.reason === 'too_long'
+              ? TOO_LONG_MESSAGE
+              : 'The answer could not be completed.'}
+        </p>
         {#if !busy}
           <button
             class="cite"

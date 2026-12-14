@@ -12,6 +12,8 @@ export interface Answer {
   answer: string
   citations?: Citation[]
   suggestions?: string[]
+  /** On a failed answer: "too_long" when the book does not fit Savant's window. */
+  reason?: string
 }
 
 interface Snapshot extends Answer {
@@ -37,6 +39,7 @@ interface Delta {
   text?: string
   citations?: Citation[]
   suggestions?: string[]
+  reason?: string
 }
 
 export function submission(work: Work, chapter: number, question: string) {
@@ -106,7 +109,7 @@ function apply(current: Answer, delta: Delta): Answer {
     case 'complete':
       return { ...next, state: 'complete', suggestions: delta.suggestions }
     case 'failed':
-      return { revision: delta.revision, state: 'failed', answer: '' }
+      return { revision: delta.revision, state: 'failed', answer: '', reason: delta.reason }
   }
 }
 

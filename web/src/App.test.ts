@@ -1741,7 +1741,7 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     expect(screen.queryByRole('combobox', { name: 'Select work' })).toBeNull()
     const shelfButton = await screen.findByRole('button', { name: 'Open Shelf Tale' })
     await user.click(shelfButton)
-    expect(await screen.findByText(/58,400 bytes ≈ 58,400 tokens \(1\.5% of 4M\)/)).toBeTruthy()
+    expect(await screen.findByText(/58,400 bytes ≈ 19,467 tokens, estimated \(0\.5% of 4M\)/)).toBeTruthy()
     // Fixture bleed is gone for the remote book: no demo chip, no
     // legacy Bell chart legend.
     await vi.waitFor(() => expect(screen.queryByText(/Bundled demo text/)).toBeNull())
