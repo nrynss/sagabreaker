@@ -568,6 +568,33 @@ life?"
   13,324,324 and 13,329,279). They are 12.7 MB apart.
 - One run each, on a development machine.
 
+On the live site the same question took 142 s and 3,628,008 input tokens, and
+returned two exact quotes (chapters 1,019 and 1,476).
+
+### The Mahabharata's atlas, live
+
+There is none yet. Two attempts failed on 2026-12-14:
+
+1. Savant refused the first with HTTP 429, uncharged. A question holding the same
+   3.6M tokens was running, and the account allows 5M in flight. #122 makes such
+   calls wait for each other.
+2. The second finished in about 6 minutes (3,628,465 input and 25,717 output
+   tokens, 16,378 of them reasoning), but our checks refused it.
+
+The refused reply, with its quotes searched for in the book's text:
+
+| Part | Quotes | In the book |
+|---|---|---|
+| Characters | 20 | 0 |
+| Other names | 36 | 16, of which 14 occur more than once |
+| Beats | 30 | 14 |
+| Threads | 10 | 3 |
+
+An atlas needs at least one character with a real quote. This cast was also weak:
+Krishna and Varuna were listed twice, and Bhishma, Karna and Duryodhana were
+missing. Answering one question over the whole epic works; listing its cast
+with exact quotes in the same size of call did not, in one finished try.
+
 ## Limitations
 
 - **Fixture candidates are programmed.** "Detected" means a
