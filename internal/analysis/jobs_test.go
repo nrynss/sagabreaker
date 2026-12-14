@@ -85,11 +85,7 @@ func providerResponse(status, text string) *http.Response {
 		env["incomplete_details"] = map[string]any{"reason": "max_output_tokens"}
 	}
 	raw, _ := json.Marshal(env)
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"req_local"}},
-		Body:       io.NopCloser(strings.NewReader(string(raw))),
-	}
+	return savant.StreamFixture("req_local", raw)
 }
 
 func completedResponse(text string) *http.Response { return providerResponse("completed", text) }
@@ -741,11 +737,7 @@ func incompleteNoUsageResponse() *http.Response {
 		}},
 	}
 	raw, _ := json.Marshal(env)
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"req_local"}},
-		Body:       io.NopCloser(strings.NewReader(string(raw))),
-	}
+	return savant.StreamFixture("req_local", raw)
 }
 
 // B1 regression: a pending charge with a saved raw reply is still

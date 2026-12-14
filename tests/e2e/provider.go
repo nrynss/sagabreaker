@@ -86,17 +86,16 @@ func (p *FixtureProvider) Kinds() []string {
 }
 
 type parsedRequest struct {
-	Stream bool
-	Source string
-	Task   string
-	Schema string
+	Extraction bool
+	Source     string
+	Task       string
+	Schema     string
 }
 
 func parseProviderRequest(body []byte) (parsedRequest, error) {
 	var outer struct {
-		Input  string `json:"input"`
-		Stream bool   `json:"stream"`
-		Text   struct {
+		Input string `json:"input"`
+		Text  struct {
 			Format struct {
 				Name string `json:"name"`
 			} `json:"format"`
@@ -112,7 +111,7 @@ func parseProviderRequest(body []byte) (parsedRequest, error) {
 	if err := json.Unmarshal([]byte(outer.Input), &inner); err != nil {
 		return parsedRequest{}, err
 	}
-	return parsedRequest{Stream: outer.Stream, Source: inner.Source, Task: inner.Task, Schema: outer.Text.Format.Name}, nil
+	return parsedRequest{Extraction: savant.IsExtraction(body), Source: inner.Source, Task: inner.Task, Schema: outer.Text.Format.Name}, nil
 }
 
 func (p *FixtureProvider) storyFor(source string) *StorySpec {
@@ -139,7 +138,7 @@ func (p *FixtureProvider) RoundTrip(r *http.Request) (*http.Response, error) {
 	if perr != nil {
 		return nil, savant.ErrInvalid
 	}
-	if req.Stream {
+	if !req.Extraction {
 		p.streamCalls.Add(1)
 		p.mu.Lock()
 		p.kinds = append(p.kinds, "question")
@@ -197,11 +196,7 @@ func extractionResponse(text string) *http.Response {
 		}},
 	}
 	raw, _ := json.Marshal(env)
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"req_fixture"}},
-		Body:       io.NopCloser(bytes.NewReader(raw)),
-	}
+	return savant.StreamFixture("req_fixture", raw)
 }
 
 // questionResponse answers a streaming question extractively. It

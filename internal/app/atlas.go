@@ -152,16 +152,15 @@ func (fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	var probe struct {
-		Stream bool   `json:"stream"`
-		Input  string `json:"input"`
-		Text   *struct {
+		Input string `json:"input"`
+		Text  *struct {
 			Format struct {
 				Name string `json:"name"`
 			} `json:"format"`
 		} `json:"text"`
 	}
 	_ = json.Unmarshal(body, &probe)
-	if probe.Stream {
+	if !savant.IsExtraction(body) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
 		return savant.QuestionFixture{}.RoundTrip(r)
@@ -189,9 +188,5 @@ func (fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	envelope := fmt.Sprintf(`{"id":"resp_fixture","model":%q,"status":"completed","usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":0},"output_tokens":24,"output_tokens_details":{"reasoning_tokens":8},"total_tokens":124},"output":[{"type":"message","status":"completed","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":%s}]}]}`,
 		savant.Model, encoded)
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"req_fixture"}},
-		Body:       io.NopCloser(strings.NewReader(envelope)),
-	}, nil
+	return savant.StreamFixture("req_fixture", []byte(envelope)), nil
 }

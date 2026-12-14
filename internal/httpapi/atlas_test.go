@@ -110,7 +110,7 @@ func (f *atlasFakeTransport) RoundTrip(req *http.Request) (*http.Response, error
 	blockOverview := f.blockOverview
 	streamAnswer, streamQuote := f.streamAnswer, f.streamQuote
 	f.mu.Unlock()
-	if streamAnswer != "" && bytes.Contains(body, []byte(`"stream":true`)) {
+	if streamAnswer != "" && !savant.IsExtraction(body) {
 		claims, _ := json.Marshal(map[string]any{"claims": []any{map[string]any{
 			"answer": streamAnswer, "source": map[string]string{"quote": streamQuote},
 		}}})
@@ -149,11 +149,7 @@ func (f *atlasFakeTransport) RoundTrip(req *http.Request) (*http.Response, error
 		}},
 	}
 	raw, _ := json.Marshal(env)
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"req_local"}},
-		Body:       io.NopCloser(strings.NewReader(string(raw))),
-	}, nil
+	return savant.StreamFixture("req_local", raw), nil
 }
 
 func (f *atlasFakeTransport) count() int {

@@ -35,7 +35,7 @@ type recapTransport struct {
 
 func (f *recapTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	body, _ := io.ReadAll(req.Body)
-	streaming := req.Header.Get("Accept") != "application/json"
+	streaming := !savant.IsExtraction(body)
 	f.mu.Lock()
 	f.calls++
 	f.bodies = append(f.bodies, string(body))
@@ -70,11 +70,7 @@ func recapCompleted(text string) *http.Response {
 		}},
 	}
 	raw, _ := json.Marshal(env)
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"req_local"}},
-		Body:       io.NopCloser(strings.NewReader(string(raw))),
-	}
+	return savant.StreamFixture("req_local", raw)
 }
 
 func (f *recapTransport) count() int {
