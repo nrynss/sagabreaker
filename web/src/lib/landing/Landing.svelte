@@ -134,6 +134,12 @@
 <main class="landing" aria-label="Sagabreaker">
   <a class="skip" href="#library">Skip to the library</a>
   <div class="landing-inner">
+    <nav class="landing-nav" aria-label="Sections">
+      <a href="#savant">Savant</a>
+      <a href="#how-it-works">How it works</a>
+      <a href="#library">Library</a>
+      <a href="/architecture">Architecture</a>
+    </nav>
     <section class="hero" aria-labelledby="landing-title">
       <div class="hero-copy">
         <p class="eyebrow">A reader&rsquo;s atlas for long stories</p>
@@ -371,7 +377,8 @@
     <footer class="landing-footer">
       <p>
         Built with SubQ Savant (<code>subq-savant-1.4</code>), on Keel for caching and Chaaya for
-        the interface. <a href="https://github.com/nrynss/sagabreaker">Source on GitHub</a>
+        the interface. <a href="https://github.com/nrynss/sagabreaker">Source on GitHub</a> &middot;
+        <a href="/architecture">Architecture</a>
       </p>
       <p>
         Stored atlases browse free, and public books are free to ask. Sign-in syncs your library
@@ -413,6 +420,21 @@
   section {
     scroll-margin-top: 76px;
     padding: clamp(28px, 4vw, 52px) 0;
+  }
+  .landing-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 22px;
+    font-size: 14px;
+  }
+  .landing-nav a {
+    color: var(--accent);
+    font-weight: 600;
+    text-decoration: none;
+    padding: 8px 0;
+  }
+  .landing-nav a:hover {
+    text-decoration: underline;
   }
   section + section {
     border-top: 1px solid var(--line);
