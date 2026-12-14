@@ -32,6 +32,25 @@
   --teal: #68bdb5;
   --gold: #e9bc63;
 }
+/* Sepia paper (T9.10): warmer than the default off-white, with the
+   same foreground/background contrast and a readable accent. */
+:root[data-theme='sepia'] {
+  color-scheme: light;
+  --ground: #f6ead2;
+  --surface: #f0e1c4;
+  --sunken: #e7d4b0;
+  --line: #d3bb92;
+  --text: #3a3023;
+  --dim: #6b5a43;
+  /* Contrast checked: --accent is 4.92:1 on --accent-soft (#ebd6ac)
+     and 4.65:1 on the 19%-rust avatar mix (#e6cfb3); --text and
+     --dim stay above 4.5:1 on every paper surface. */
+  --accent: #91421c;
+  --accent-soft: #ebd6ac;
+  --rust: #a45a2f;
+  --teal: #3c6f61;
+  --gold: #95701f;
+}
 * {
   box-sizing: border-box;
 }
@@ -544,11 +563,49 @@ kbd {
   background: var(--ground);
   border-bottom: 1px solid var(--line);
 }
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.settings-trigger.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+/* Typography is a set of discrete choices (T9.10), carried as data
+   attributes on the pane so both the phone and desktop defaults stay
+   in one place. The reading text is Literata in every theme. */
+.reading-pane {
+  --reader-size: 18.5px;
+  --reader-leading: 1.75;
+  --reader-measure: 68ch;
+  --reader-gutter: clamp(20px, 4vw, 44px);
+}
+.reading-pane[data-text-size='small'] {
+  --reader-size: 16px;
+}
+.reading-pane[data-text-size='large'] {
+  --reader-size: 22px;
+}
+.reading-pane[data-line-spacing='compact'] {
+  --reader-leading: 1.5;
+}
+.reading-pane[data-line-spacing='roomy'] {
+  --reader-leading: 2;
+}
+.reading-pane[data-margins='narrow'] {
+  --reader-measure: 80ch;
+  --reader-gutter: clamp(14px, 2.5vw, 28px);
+}
+.reading-pane[data-margins='wide'] {
+  --reader-measure: 56ch;
+  --reader-gutter: clamp(28px, 6vw, 64px);
+}
 .reading-text {
-  max-width: 68ch;
+  max-width: var(--reader-measure);
   margin: 0 auto;
-  padding: 30px clamp(20px, 4vw, 44px) 64px;
-  font: 400 18.5px/1.75 var(--book);
+  padding: 30px var(--reader-gutter) 64px;
+  font: 400 var(--reader-size)/var(--reader-leading) var(--book);
   overflow-wrap: anywhere;
 }
 .reading-text h2 {
@@ -581,6 +638,94 @@ kbd {
   border-radius: 3px;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+}
+/* The settings panel is fixed to the viewport, so the scrolling
+   reading pane cannot clip it (Operate: overlays escape container). */
+.settings-panel {
+  position: fixed;
+  z-index: 20;
+  width: 286px;
+  max-width: calc(100vw - 16px);
+  padding: 14px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow:
+    0 10px 28px #1c140a2b,
+    0 2px 6px #1c140a1f;
+}
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.panel-head h2 {
+  font: 650 14px/1.4 'DM Sans Variable', sans-serif;
+  letter-spacing: 0;
+}
+.panel-head .icon {
+  width: 28px;
+  height: 28px;
+}
+.group + .group {
+  margin-top: 13px;
+}
+.group-label {
+  display: block;
+  font: 650 10px/1.5 'DM Sans Variable', sans-serif;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--dim);
+  margin-bottom: 6px;
+}
+.segmented {
+  display: flex;
+  gap: 4px;
+}
+.segmented button {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 4px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--ground);
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--dim);
+}
+.segmented button:hover {
+  background: var(--sunken);
+}
+.segmented button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 650;
+}
+.segmented.themes button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 3px;
+}
+.swatch {
+  display: block;
+  width: 100%;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid #0000001c;
+}
+.swatch.light {
+  background: #fffdf8;
+}
+.swatch.sepia {
+  background: #f6ead2;
+}
+.swatch.dark {
+  background: #202523;
 }
 .tabs {
   border-bottom: 1px solid var(--line);
@@ -674,10 +819,24 @@ kbd {
   }
   /* Phone reading (T9.6): text fills the width at a crisp size,
      chrome shrinks to the sticky head and recessed tabs. */
+  .reading-pane[data-text-size='medium'] {
+    --reader-size: 17.5px;
+  }
+  .reading-pane[data-line-spacing='cozy'] {
+    --reader-leading: 1.72;
+  }
+  .reading-pane[data-margins='narrow'] {
+    --reader-gutter: 12px;
+  }
+  .reading-pane[data-margins='medium'] {
+    --reader-gutter: 18px;
+  }
+  .reading-pane[data-margins='wide'] {
+    --reader-gutter: 26px;
+  }
   .reading-text {
-    padding: 22px 18px 56px;
-    font-size: 17.5px;
-    line-height: 1.72;
+    padding-top: 22px;
+    padding-bottom: 56px;
   }
   .reading-head {
     padding: 8px 14px;

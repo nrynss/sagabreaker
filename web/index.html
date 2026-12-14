@@ -3,6 +3,16 @@
   <head>
     <meta charset="UTF-8"/>
     <meta name="viewport" content="width=device-width,initial-scale=1"/>
+    <!-- T9.10: paint a saved sepia page before first paint. Chaaya's
+         theme script above handles light/dark; sepia is a reader mode. -->
+    <script>
+      (function () {
+        try {
+          var s = JSON.parse(localStorage.getItem('sagabreaker:reading-settings') || '{}')
+          if (s && s.theme === 'sepia') document.documentElement.dataset.theme = 'sepia'
+        } catch (e) {}
+      })()
+    </script>
     <title>Sagabreaker · Story atlas</title>
   </head>
   <body>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { ShortcutDispatcher, ShortcutRegistry } from '@nrynss/chaaya/shortcuts'
-  import { theme, themeToggleLabel } from '@nrynss/chaaya/theme'
+  import { theme } from '@nrynss/chaaya/theme'
   import {
     ArrowUp,
     ArrowUpRight,
@@ -46,6 +46,15 @@
   import Questions from './lib/reader/Questions.svelte'
   import ReadingPane from './lib/reader/ReadingPane.svelte'
   import { findQuoteRange, highlightRange, reflow } from './lib/reader/reflow'
+  import {
+    DEFAULT_SETTINGS,
+    loadPlaces,
+    loadSettings,
+    placeKey,
+    savePlaces,
+    saveSettings,
+    type ReadingSettings,
+  } from './lib/reader/reading-settings'
   import RecapPanel from './lib/recap/Recap.svelte'
   import {
     fetchRecap,
@@ -96,7 +105,22 @@
   // Centre column (T9.6): the book text is the main surface; the atlas
   // is one click away (desktop segmented Read/Atlas switch, phone tab).
   let centreView = $state<'read' | 'atlas'>('read')
-  let palette = $state(theme.resolved)
+  // Reading preferences (T9.10): one browser-wide set for every book,
+  // restored before first render so the page opens at the saved size
+  // and theme. With no saved preferences, follow the existing app
+  // theme (chaaya) so a stored dark mode keeps working.
+  const storedSettings = loadSettings()
+  const paintedTheme = document.documentElement.dataset.theme
+  let settings = $state<ReadingSettings>(
+    storedSettings ?? {
+      ...DEFAULT_SETTINGS,
+      // Use the theme actually on the page: chaaya leaves the
+      // attribute unset in system mode, where the stylesheet paints
+      // light even when the OS prefers dark.
+      theme:
+        paintedTheme === 'dark' || paintedTheme === 'sepia' ? paintedTheme : 'light',
+    },
+  )
   let help: HTMLDialogElement
   let input = $state<HTMLInputElement>()
   let history = $state<HTMLDivElement>()
@@ -106,9 +130,14 @@
   // The quote a citation asked to land on (local books locate it by
   // text; remote books highlight via the server-returned segments).
   let paneQuote = $state('')
-  // Reading place (scrollTop) remembered per work+chapter so opening
-  // Ask on a phone — or flipping Read/Atlas — never loses the place.
-  const readingPlaces: Record<string, number> = {}
+  // Reading place (scrollTop) remembered per work+chapter, persisted
+  // in this browser so a reload returns to the last passage read.
+  // Opening a verified quote centres its highlight but never writes
+  // that scroll into the saved place (the programmatic-scroll guard
+  // below keeps the reader's own spot intact).
+  const readingPlaces: Record<string, number> = loadPlaces()
+  let inProgrammaticScroll = 0
+  let lastProgrammaticScroll: number | null = null
   const mode = fixtureState(new URLSearchParams(location.search).get('state'))
   let selection = $state({ work: 0, chapter: 0, character: -1, thread: -1 })
   // Landing vs reader (T9.4): a fresh visit starts on the landing
@@ -227,15 +256,36 @@
     return blocks
   })
   function readingPlaceKey() {
-    return (remote?.id ?? 'work' + selection.work) + ':' + selection.chapter
+    return placeKey(remote?.id ?? 'work' + selection.work, selection.chapter)
   }
-  function saveReadingPlace() {
-    if (!readingEl) return
+  /** Run a scroll we caused ourselves; its scroll event is not a reader move. */
+  function programmaticScroll<T>(run: () => T): T {
+    inProgrammaticScroll++
+    try {
+      return run()
+    } finally {
+      inProgrammaticScroll--
+      lastProgrammaticScroll = readingEl?.scrollTop ?? null
+    }
+  }
+  function saveReadingPlace(fromScroll = false) {
+    if (!readingEl || inProgrammaticScroll > 0 || readingEl.hidden) return
+    const scroll = readingEl.scrollTop
+    // A scroll back to exactly where we last put the pane was not a
+    // reader action — e.g. the scroll event from a citation centring
+    // or a place restore. Never let it overwrite the saved place.
+    const moved = lastProgrammaticScroll === null || scroll !== lastProgrammaticScroll
+    lastProgrammaticScroll = null
+    if (!moved) return
     const key = readingPlaceKey()
-    // A hidden pane can report 0 after a display:none round-trip in
-    // some browsers; never overwrite a known place with that.
-    if (readingEl.scrollTop > 0 || !(key in readingPlaces))
-      readingPlaces[key] = readingEl.scrollTop
+    // A hidden pane can report 0 after a display:none round-trip, so
+    // navigation-time saves must not clear a known place with that.
+    // A real scroll event to the top IS a place and is saved as 0.
+    if (!fromScroll && scroll === 0 && key in readingPlaces) return
+    if (readingPlaces[key] !== scroll) {
+      readingPlaces[key] = scroll
+      savePlaces(readingPlaces)
+    }
   }
   function restoreReadingPlace() {
     if (!readingEl) return
@@ -244,10 +294,73 @@
     // but a later Ask↔Read flip must return to the reader's own
     // scroll position, not jump back to the highlight (T9.6 r2).
     const saved = readingPlaces[readingPlaceKey()]
-    if (saved !== undefined) readingEl.scrollTop = saved
+    programmaticScroll(() => {
+      if (saved !== undefined) readingEl!.scrollTop = saved
+    })
   }
   function scrollReadingHighlight() {
-    readingEl?.querySelector('mark.highlight')?.scrollIntoView?.({ block: 'center' })
+    if (!readingEl) return
+    programmaticScroll(() => {
+      readingEl!.querySelector('mark.highlight')?.scrollIntoView?.({ block: 'center' })
+    })
+  }
+  // Keep the same passage in view when a preference reflows the text:
+  // anchor on the first visible block and its viewport offset, then
+  // realign that block once the new typography has rendered.
+  const placeAnchors = '.reading-text > p, .reading-text > h2, .reading-text > h3'
+  type PlaceAnchor = { index: number; offset: number } | null
+  function capturePlaceAnchor(): PlaceAnchor {
+    if (!readingEl) return null
+    const items = Array.from(readingEl.querySelectorAll<HTMLElement>(placeAnchors))
+    const paneTop = readingEl.getBoundingClientRect().top
+    for (let i = 0; i < items.length; i++) {
+      const rect = items[i].getBoundingClientRect()
+      if (rect.bottom > paneTop + 1) return { index: i, offset: rect.top - paneTop }
+    }
+    return null
+  }
+  function restorePlaceAnchor(anchor: PlaceAnchor) {
+    // Always enter the suppression, even with no anchor/item: a reflow
+    // can emit scroll events, and those are not a reader move.
+    programmaticScroll(() => {
+      if (!anchor || !readingEl) return
+      const item = readingEl.querySelectorAll<HTMLElement>(placeAnchors)[anchor.index]
+      if (!item) return
+      const pane = readingEl
+      pane.scrollTop +=
+        item.getBoundingClientRect().top - pane.getBoundingClientRect().top - anchor.offset
+    })
+  }
+  function applyPageTheme(value: ReadingSettings['theme']) {
+    // Light/dark stay in chaaya's store (and its pre-paint storage);
+    // sepia is a reading-page mode the store does not know, so it is
+    // painted on the same :root[data-theme] attribute directly.
+    if (value === 'sepia') document.documentElement.dataset.theme = 'sepia'
+    else theme.set(value)
+  }
+  function updateSettings(patch: Partial<ReadingSettings>) {
+    const anchor = capturePlaceAnchor()
+    settings = { ...settings, ...patch }
+    saveSettings(settings)
+    if (patch.theme !== undefined) applyPageTheme(patch.theme)
+    void tick().then(() => {
+      // Realignment is our own scroll (same suppression as quote
+      // centring). Never persist it: after a quote it would replace
+      // the reader's saved place with the highlight's position.
+      restorePlaceAnchor(anchor)
+    })
+  }
+  // Another tab (or a host) changing chaaya's light/dark choice must
+  // not leave the panel stale. Explicit light/dark wins; a 'system'
+  // or junk value leaves a deliberately chosen sepia alone, and an
+  // unchanged value is ignored so tabs cannot ping-pong storage events.
+  const appThemeKey = 'chaaya-theme'
+  function onAppThemeStorage(event: StorageEvent) {
+    if (event.key !== appThemeKey) return
+    const value = event.newValue
+    if (value !== 'light' && value !== 'dark') return
+    if (settings.theme === value) return
+    updateSettings({ theme: value })
   }
   let analysis = $derived(selection.work === 0 ? mode : 'empty')
   let mapped = $derived(analysis === 'ready' || analysis === 'partial' || (remote && storylineData))
@@ -972,8 +1085,14 @@
       tab = view === 'read' ? 0 : 2
       tablist?.querySelectorAll('button')[tab]?.focus()
     }
-    if (readingEl) readingEl.scrollTop = 0
-    if (center) center.scrollTop = 0
+    // Returning to a chapter lands on the last passage read here too,
+    // not just when flipping Read/Atlas — including after a reload
+    // with a different text size (the place is persisted in pixels).
+    programmaticScroll(() => {
+      if (readingEl) readingEl.scrollTop = 0
+      if (center) center.scrollTop = 0
+    })
+    void tick().then(() => restoreReadingPlace())
   }
   function switchWork(index: number) {
     parts = undefined
@@ -1063,13 +1182,16 @@
       mobile = media.matches
     }
     media.addEventListener('change', resize)
-    const detach = theme.subscribe(() => (palette = theme.resolved))
+    window.addEventListener('storage', onAppThemeStorage)
+    // A saved reading theme wins over the app theme on reload; with
+    // no saved preference chaaya's paint above is left untouched.
+    if (storedSettings) applyPageTheme(settings.theme)
     const dispatcher = new ShortcutDispatcher(shortcuts)
     dispatcher.start(window)
     return () => {
       dispatcher.stop()
-      detach()
       media.removeEventListener('change', resize)
+      window.removeEventListener('storage', onAppThemeStorage)
     }
   })
 </script>
@@ -1121,11 +1243,11 @@
     </button>
     <button
       class="icon"
-      aria-label={themeToggleLabel(palette)}
-      title={themeToggleLabel(palette)}
-      onclick={() => theme.set(palette === 'light' ? 'dark' : 'light')}
+      aria-label={settings.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+      title={settings.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+      onclick={() => updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })}
     >
-      {#if palette === 'dark'}<Sun size={19} />{:else}<Moon size={18} />{/if}
+      {#if settings.theme === 'dark'}<Sun size={19} />{:else}<Moon size={18} />{/if}
     </button>
   </div>
 </header>
@@ -1238,7 +1360,9 @@
       nextDisabled={chapter === book.chapters.length - 1}
       onPrev={() => choose(chapter - 1, 'read')}
       onNext={() => choose(chapter + 1, 'read')}
-      onScroll={() => saveReadingPlace()}
+      onScroll={() => saveReadingPlace(true)}
+      {settings}
+      onSettingsChange={updateSettings}
     />
     <main
       bind:this={center}
