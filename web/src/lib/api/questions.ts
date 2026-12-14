@@ -12,7 +12,7 @@ export interface Answer {
   answer: string
   citations?: Citation[]
   suggestions?: string[]
-  /** On a failed answer: "too_long" when the book does not fit Savant's window. */
+  /** On a failed answer: "too_long" when the request was refused as too large (usually the book is too long). */
   reason?: string
 }
 

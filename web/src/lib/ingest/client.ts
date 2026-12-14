@@ -32,7 +32,7 @@ export const OVERSIZE_TOKEN_ESTIMATE = 3_900_000
 
 /** Reader-facing text when a book does not fit Savant's window (mirrors savant.ReaderMessage). */
 export const TOO_LONG_MESSAGE =
-  'This book is too long to read in one go. Savant reads up to about 4 million tokens at once, and the text, the question and the reply have to fit. Nothing was cut.'
+  'The request was refused as too large. This book may be too long to read in one go: Savant reads up to about 4 million tokens at once, and the text, the question and the reply have to fit. Nothing was cut.'
 
 const numberFormat = new Intl.NumberFormat('en-US')
 

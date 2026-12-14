@@ -348,3 +348,32 @@ func TestTruncatedStreamReconciliation(t *testing.T) {
 		t.Fatalf("replayed %d %v", calls, err)
 	}
 }
+
+// A 413 may be the provider rejecting a long request, or a proxy in front of
+// it; either way a request left the building, so the charge stays pending
+// rather than being released, and the reference is never replayed.
+func TestRequestTooLargeStaysPendingAndIsNotReplayed(t *testing.T) {
+	ctx := t.Context()
+	db := openStore(t, t.TempDir())
+	c := config(t)
+	calls := 0
+	c.Provider.Retries = 3
+	c.Provider.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusRequestEntityTooLarge, Header: http.Header{"X-Request-Id": {"req-413"}}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})
+	a := admission(t, db, c)
+	if _, err := a.Do(ctx, bill("long"), Question, request(), emit); !errors.Is(err, savant.ErrTooLong) {
+		t.Fatalf("got %v, want ErrTooLong", err)
+	}
+	if calls != 1 {
+		t.Fatalf("%d provider calls, want exactly one", calls)
+	}
+	charge, err := db.Charge(ctx, "long")
+	if err != nil || charge.Actual != nil || charge.Usage != nil || charge.Estimate == 0 {
+		t.Fatalf("charge should be pending with its reservation: %+v %v", charge, err)
+	}
+	if _, err := a.Do(ctx, bill("long"), Question, request(), emit); !errors.Is(err, store.ErrConflict) || calls != 1 {
+		t.Fatalf("replay: %v after %d calls", err, calls)
+	}
+}

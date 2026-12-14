@@ -85,8 +85,8 @@ func New(s Settings) (*Service, error) {
 	upCtx, upCancel := context.WithTimeout(context.Background(), time.Minute)
 	if n, kept, err := storage.UpgradeFallbackIndexes(upCtx); err != nil {
 		log.Printf("re-index public works: %v", err)
-	} else if n > 0 || kept > 0 {
-		log.Printf("re-indexed %d public works; %d kept as they were (they hold derived data)", n, kept)
+	} else if n > 0 || len(kept) > 0 {
+		log.Printf("re-indexed %d public works; kept as they were (they hold derived data): %v", n, kept)
 	}
 	upCancel()
 	provider := "disabled"

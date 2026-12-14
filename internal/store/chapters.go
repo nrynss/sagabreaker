@@ -250,24 +250,25 @@ func (s *Store) fallbackCandidate(ctx context.Context, workID string) bool {
 // UpgradeFallbackIndexes upgrades every public work still indexed as the lone
 // fallback chapter, so the anonymous shelf count is right without anyone
 // opening the book. The candidate query reads two small tables; only those
-// few works are parsed, once per process.
-func (s *Store) UpgradeFallbackIndexes(ctx context.Context) (upgraded, kept int, err error) {
+// few works are parsed, once per process. kept lists works left as they were
+// because they hold derived data (see UpgradeFallbackIndex).
+func (s *Store) UpgradeFallbackIndexes(ctx context.Context) (upgraded int, kept []string, err error) {
 	rows, err := s.db.Reader().QueryContext(ctx, `SELECT id FROM works WHERE public=1 AND erasing=0 AND `+fallbackStored+` ORDER BY id`)
 	if err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return 0, 0, err
+			return 0, nil, err
 		}
 		ids = append(ids, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	for _, id := range ids {
 		res, uerr := s.UpgradeFallbackIndex(ctx, id)
@@ -279,7 +280,7 @@ func (s *Store) UpgradeFallbackIndexes(ctx context.Context) (upgraded, kept int,
 		case IndexUpgraded:
 			upgraded++
 		case IndexKeptForHistory:
-			kept++
+			kept = append(kept, id)
 		}
 	}
 	return upgraded, kept, err

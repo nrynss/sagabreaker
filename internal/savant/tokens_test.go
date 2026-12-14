@@ -135,7 +135,7 @@ func TestProviderTooLongIsDistinct(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	for _, e := range []error{ErrTooLong, ErrOversize} {
-		if m := ReaderMessage(e); !strings.Contains(m, "too long") || !strings.Contains(m, "Nothing was cut") {
+		if m := ReaderMessage(e); !strings.Contains(m, "may be too long") || !strings.Contains(m, "Nothing was cut") || strings.Contains(m, "This book is too long") {
 			t.Fatalf("message %q", m)
 		}
 	}

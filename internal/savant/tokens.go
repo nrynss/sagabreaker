@@ -42,8 +42,12 @@ const (
 	FramingTokens = 1024
 )
 
-// ErrTooLong is returned when the provider itself rejects a request as too
-// long, after the local estimate allowed it. SubQ's published documentation
+// ErrTooLong is returned on an HTTP 413 after the local estimate allowed the
+// request. A 413 is also what a proxy or gateway in front of the provider
+// sends for an oversized body, so it does not prove the provider's window was
+// the cause; the reader message is worded to match. The request still
+// reached the network, so its charge stays pending and is never replayed
+// (analysis.Admission). SubQ's published documentation
 // (docs.subq.ai FAQ, rate limits and Responses API pages) names no error code
 // or status for this case, so only the generic HTTP 413 Payload Too Large is
 // recognised and every other rejection stays ErrFailed.
@@ -96,11 +100,13 @@ func EstimateTokens(latinBytes, otherBytes int) int {
 	return (latinBytes+LatinBytesPerToken-1)/LatinBytesPerToken + (otherBytes+OtherBytesPerToken-1)/OtherBytesPerToken
 }
 
-// ReaderMessage is the text a reader sees when a request cannot fit. It
-// returns "" for any other error.
+// ReaderMessage is the text a reader sees when a request is refused as too
+// large, by the local estimate or by a 413. It says "may be", because a 413
+// can come from a proxy as well as from Savant. It returns "" for any other
+// error.
 func ReaderMessage(err error) string {
 	if errors.Is(err, ErrOversize) || errors.Is(err, ErrTooLong) {
-		return "This book is too long to read in one go. Savant reads up to about 4 million tokens at once, and the text, the question and the reply have to fit. Nothing was cut."
+		return "The request was refused as too large. This book may be too long to read in one go: Savant reads up to about 4 million tokens at once, and the text, the question and the reply have to fit. Nothing was cut."
 	}
 	return ""
 }

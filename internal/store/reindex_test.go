@@ -77,8 +77,8 @@ func TestUpgradeFallbackIndexSweepAndOpen(t *testing.T) {
 	// The startup sweep fixes the public shelf with no reader involved.
 	up, kept, err := s.UpgradeFallbackIndexes(ctx)
 	check(t, err)
-	if up != 1 || kept != 0 {
-		t.Fatalf("upgraded %d kept %d", up, kept)
+	if up != 1 || len(kept) != 0 {
+		t.Fatalf("upgraded %d kept %v", up, kept)
 	}
 	if n := shelfCount(t, s, w.ID); n != 66 {
 		t.Fatalf("shelf count %d after upgrade", n)
@@ -116,8 +116,8 @@ func TestUpgradeFallbackIndexSweepAndOpen(t *testing.T) {
 	// Repeat run: nothing to do, rows unchanged.
 	up, kept, err = s.UpgradeFallbackIndexes(ctx)
 	check(t, err)
-	if up != 0 || kept != 0 || shelfCount(t, s, w.ID) != 66 {
-		t.Fatalf("repeat: %d %d", up, kept)
+	if up != 0 || len(kept) != 0 || shelfCount(t, s, w.ID) != 66 {
+		t.Fatalf("repeat: %d %v", up, kept)
 	}
 	s.upgraded.Range(func(k, _ any) bool { s.upgraded.Delete(k); return true })
 	if res, err := s.UpgradeFallbackIndex(ctx, w.ID); err != nil || res != IndexCurrent {
@@ -244,8 +244,8 @@ func TestUpgradeFallbackIndexKeepsWorkWithDerivedData(t *testing.T) {
 			seed(t, s, w, sid)
 			up, kept, err := s.UpgradeFallbackIndexes(ctx)
 			check(t, err)
-			if up != 0 || kept != 1 || shelfCount(t, s, w.ID) != 1 {
-				t.Fatalf("upgraded %d kept %d count %d", up, kept, shelfCount(t, s, w.ID))
+			if up != 0 || len(kept) != 1 || kept[0] != w.ID || shelfCount(t, s, w.ID) != 1 {
+				t.Fatalf("upgraded %d kept %v count %d", up, kept, shelfCount(t, s, w.ID))
 			}
 			// Still the old, self-consistent index; nothing was rewritten.
 			chs, err := s.Chapters(ctx, "reader", w.ID)

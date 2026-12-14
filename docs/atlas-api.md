@@ -140,7 +140,7 @@ cache / validated-row replay make that free when the work landed).
 Provisioned analyses read exactly like any other: reads derive
 `through` from the session, so an analysis created whole-work still
 reads only up to a narrowed limit (limit-keyed casts). The web flow
-is: open work (session; the index/open response echoes `public`)
+is: open work (session; the index/open response echoes `public` and an additive `estimated_tokens`, the server's script-aware estimate for the whole book: Latin text at 3 bytes per token, other scripts and ASCII digits at 1; an estimate, not a count, and absent from older servers)
 → provision (`start:true` for a public work — ungated, cache
 replay Δ0 when precomputed — `start:false` for a private work,
 browsing the stored atlas immediately) → use the returned
@@ -309,6 +309,8 @@ job snapshot body:
   "status": "queued",           // queued|running|committed|failed|uncertain
   "stage": "beats", "stage_job_id": "…", "stage_revision": 4,
   "failure_code": "…",          // only on failure: uncertain|stale_scope|not_found|incomplete|output|too_long|canceled|failed
+                                // too_long: refused as too large (local estimate or HTTP 413; a proxy can send 413 too).
+                                // The 413 case leaves its charge pending and is never replayed.
   "revision": 1 }               // job snapshot revision (stream ordering)
 ```
 

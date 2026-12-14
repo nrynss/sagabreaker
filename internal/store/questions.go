@@ -32,7 +32,9 @@ type Question struct {
 	Citations   []evidence.Result `json:"citations,omitempty"`
 	Suggestions []string          `json:"suggestions,omitempty"`
 	// Reason is set only on a failed question whose cause is safe to show.
-	// "too_long" means the book does not fit Savant's window.
+	// "too_long" means the request was refused as too large (the local
+	// estimate or an HTTP 413), which usually means the book does not fit
+	// Savant's window. It is additive: other failures leave it empty.
 	Reason string `json:"reason,omitempty"`
 }
 

@@ -3097,15 +3097,17 @@ unchanged. Ledger **57 before and after the deploy itself**.
 
 ## Realistic token estimate for fit checks (T9.13, #97)
 
-Code and docs only: no deploy, no live provider call, ledger unchanged.
-Earlier entries above record the one-token-per-byte behaviour that was
-current at the time and are left as written.
+No live provider call and no ledger change from the code. The next deploy
+does re-index already-imported Bibles once (see "What happens on deploy"
+below). Earlier entries above record the one-token-per-byte behaviour that
+was current at the time and are left as written.
 
 - **Two numbers.** `savant.Budget.InputUpperBound` stays the hard cost
   bound (encoded request bytes + 1,024) used by `store.ReserveCharge`,
   `analysis.Admission` and the corpus dry run. A new
   `Budget.EstimatedInputTokens` decides fit: Latin-script bytes at 3.0
-  bytes per token, other-script bytes at 1 byte per token, plus 1,024
+  bytes per token, other-script bytes and ASCII digits at 1 byte per
+  token (digit runs tokenize into very short pieces), plus 1,024
   framing, refused as `ErrOversize` when estimate + output cap exceeds
   4,000,000. The 8 MiB request-body cap is unchanged. Source is never
   clipped.
@@ -3116,8 +3118,12 @@ current at the time and are left as written.
   estimate is about 1.45M tokens of source text (36% of the window; the
   corpus dry run's full overview request, with instructions and JSON
   escaping, estimates 1.51M). Monte Cristo is estimated at about 0.9M
-  (0.94M for its overview request). Verse numbers may tokenize denser than prose, which the
-  margin is meant to absorb. The owner-authorised live Bible question that
+  (0.94M for its overview request). Digits are counted densely, so once
+  the Bible is opened the server's `estimated_tokens` is about 1.51M
+  (38%) against the shelf's byte-only 1.45M (36%); Monte Cristo is about
+  0.90M either way. Remaining limit: other dense ASCII, such as base64 or
+  hex, can also tokenize near one token per byte and is still counted at 3
+  bytes per token. It is not detected. The owner-authorised live Bible question that
   would record its actual input tokens in `docs/evaluation.md` has **not**
   been run.
 - **Cost reservation side effect.** The Bible's cost hold is still its
@@ -3125,9 +3131,67 @@ current at the time and are left as written.
   cached rates, roughly 3 to 4 times its likely real cost. It is settled
   from actual usage afterwards, but a tight budget could refuse it.
 - **Provider "too long".** SubQ documents no error code for it. HTTP 413 maps
-  to `savant.ErrTooLong`; everything else stays `ErrFailed`. Questions that
-  fail this way carry `reason: "too_long"`, and atlas jobs report
-  `failure_code: "too_long"`.
+  to `savant.ErrTooLong`; everything else stays `ErrFailed`. A 413 is not
+  retried, and the charge stays **pending** with its reservation (the
+  request reached the network and may have been billed); the billing
+  reference is never replayed. Resolve a pending charge by hand. A proxy can
+  return 413 too, so the reader message says the book "may be" too long.
+  Questions that fail this way carry the additive `reason: "too_long"`, and
+  atlas jobs report `failure_code: "too_long"`. `POST /works/{id}/open`
+  (and the create response) gained an additive `estimated_tokens`: the same
+  script-aware estimate for the whole book, which the web status line shows
+  in place of its byte-based figure. The shelf stays byte-based and assumes
+  Latin text.
 - **Bible chapters.** 66 books via a narrow ingest rule (see
   `docs/corpus.md`); every other edition's segmentation is pinned by
   `TestOtherEditionsSegmentationUnchanged`.
+
+### What happens on deploy: re-indexing Bibles imported before T9.13
+
+A work imported before the Bible rule was added still has its original
+one-chapter index in the `chapters` table (one uncertain "Full text" row),
+although `store.Document` now parses 66 books. Left alone the shelf would say
+1 chapter and "through chapter 2" would be refused.
+
+- **When.** On start-up `app.New` calls `Store.UpgradeFallbackIndexes`, before
+  the listener opens, so the public shelf count is right for the first request.
+  It selects only public works whose whole stored index is that single
+  uncertain "Full text" chapter (a query over two small tables), so
+  start-up parses only those few works, not the library. A private copy is
+  upgraded the first time its owner opens it (`POST /works/{id}/open`) or
+  changes its limit, by `Store.UpgradeFallbackIndex`. Each work is parsed at
+  most once per process (an in-memory memo keyed by work and edition hash), so
+  a book with genuinely no headings is not re-parsed on every open.
+- **Narrow.** It acts only if the stored index is exactly one uncertain
+  "Full text" chapter and the current parse of the immutable original gives
+  more than one chapter, at least one certain. An index with any real chapter
+  is never touched. It runs in one write transaction that re-checks that state
+  and the edition hash (and that the work is not being erased), so concurrent
+  opens upgrade once and a repeat is a no-op. It replaces the work's
+  `chapters` and `volumes` rows; no other table references them by key.
+- **Sessions and history.** Reading sessions, messages, scope revisions, charges
+  and questions are not touched, so every existing session stays valid at the
+  same revision and keeps its history. A session can then be limited to a
+  chapter, which used to be refused.
+- **Works left as they were.** Derived data that records chapter ordinals of
+  the old one-chapter index would otherwise be misread as "chapter 1" of the
+  new one. If the work has any evidence rows, committed or validated stage
+  projections, a stage job or session limited to a chapter, or a question
+  with citations, a chapter hint or a selection, the work is **kept as it is**
+  (still one chapter) and the start-up log says so. Nothing is deleted or
+  rewritten for it. Such a work needs an explicit decision (erase and
+  re-import, or a deliberate cleanup); it is not expected for the Bible,
+  which was refused for questions and atlas builds before T9.13.
+- **How to check.** The start-up log prints
+  `re-indexed N public works; kept as they were (they hold derived data): [ids]`
+  when it did or skipped anything, and is silent when there was nothing to do.
+  After deploy, `GET /works/public` should show `chapter_count: 66` for the
+  Bible. In SQLite:
+  `SELECT w.title, COUNT(*) FROM works w JOIN chapters c ON c.work_id=w.id WHERE w.public=1 GROUP BY w.id;`
+  A public work still at 1 whose row is `Full text` with `uncertain=1` is
+  either an edition with no headings (normal) or one listed as kept. Do not
+  roll back to a binary older than the Bible rule after this runs: it would
+  parse one chapter against 66 stored rows. Restore the database from the
+  pre-deploy backup if that is ever needed.
+- **Cost.** One parse of the Bible (about 0.1 s) on the first start after the
+  deploy; later starts only run the candidate query.
