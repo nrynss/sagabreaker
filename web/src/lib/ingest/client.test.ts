@@ -4,11 +4,15 @@ import userEvent from '@testing-library/user-event'
 import App from '../../App.svelte'
 import {
   estimateTokens,
+  LATIN_BYTES_PER_TOKEN,
+  OTHER_BYTES_PER_TOKEN,
+  scriptBytes,
   fetchPublicWorks,
   formatTokenPercent,
   openWork,
   tokenContextPercent,
 } from './client'
+import shared from '../../../../testdata/tokens/estimate_cases.json'
 
 afterEach(() => {
   cleanup()
@@ -37,14 +41,37 @@ it('loads public IDs and rejects unsupported or oversized files before sending',
   expect(spy).toHaveBeenCalledTimes(1)
 })
 
-it('estimates tokens as a byte upper bound against the 4M context', () => {
-  expect(estimateTokens(58_400)).toBe(58_400)
-  expect(tokenContextPercent(2_600_000)).toBeCloseTo(65)
-  expect(formatTokenPercent(58_400)).toBe('1.5%')
-  expect(formatTokenPercent(2_600_000)).toBe('65%')
-  expect(formatTokenPercent(5_200_000)).toBe('130%')
+it('estimates tokens realistically with a margin against the 4M context', () => {
+  // Latin text: 3 bytes per token, which is more cautious than the measured 3.66-4.14.
+  expect(estimateTokens(58_400)).toBe(19_467)
+  expect(tokenContextPercent(2_600_000)).toBeCloseTo(21.67, 1)
+  expect(formatTokenPercent(58_400)).toBe('0.5%')
+  expect(formatTokenPercent(2_600_000)).toBe('22%')
   expect(formatTokenPercent(1_000)).toBe('<0.1%')
-  expect(formatTokenPercent(398_400)).toBe('10.0%')
+  expect(formatTokenPercent(120_000)).toBe('1.0%')
+  expect(formatTokenPercent(12_000_000)).toBe('100%')
+  // Non-Latin bytes count one token each.
+  expect(estimateTokens(300, 300)).toBe(300)
+  expect(estimateTokens(300, 0)).toBe(100)
+  // The King James Bible and Monte Cristo (about 2.7 MB of text).
+  expect(estimateTokens(4_336_576)).toBe(1_445_526)
+  expect(formatTokenPercent(4_336_576)).toBe('36%')
+  expect(estimateTokens(2_700_000)).toBe(900_000)
+})
+
+it('matches the Go estimate on the shared cases', () => {
+  expect(shared.latin_bytes_per_token).toBe(LATIN_BYTES_PER_TOKEN)
+  expect(shared.other_bytes_per_token).toBe(OTHER_BYTES_PER_TOKEN)
+  expect(shared.cases.length).toBeGreaterThan(5)
+  for (const c of shared.cases) {
+    const { latin, other } = scriptBytes(c.text)
+    expect({ name: c.name, latin, other, tokens: estimateTokens(latin + other, other) }).toEqual({
+      name: c.name,
+      latin: c.latin_bytes,
+      other: c.other_bytes,
+      tokens: c.tokens,
+    })
+  }
 })
 
 it('fetches the public library shelf', async () => {

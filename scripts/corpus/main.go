@@ -234,7 +234,7 @@ func parseRatesEnv(raw string) (ratesCard, error) {
 	return ratesCard{input: v[0], cached: v[1], output: v[2]}, nil
 }
 
-// upperBoundNanos prices savant's byte upper bound the way
+// upperBoundNanos prices savant's byte upper bound (never the fit estimate) the way
 // store.ReserveCharge does: every input token at max(input, cached),
 // plus the output cap at the output rate.
 func upperBoundNanos(b savant.Budget, r ratesCard) *big.Int {
@@ -373,8 +373,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 			default:
 				allPriced = false
 			}
-			fmt.Fprintf(stdout, "edition=%s status=%s title=%q provenance=%q sha256=%s bytes=%d input_upper_bound_tokens=%d output_limit_tokens=%d estimate_nanos=%s\n",
-				p.ed.ID, status, p.ed.Title, p.ed.Provenance, p.sha256, len(p.data), p.budget.InputUpperBound, p.budget.OutputLimit, price)
+			fmt.Fprintf(stdout, "edition=%s status=%s title=%q provenance=%q sha256=%s bytes=%d input_upper_bound_tokens=%d output_limit_tokens=%d estimate_nanos=%s est_input_tokens=%d\n",
+				p.ed.ID, status, p.ed.Title, p.ed.Provenance, p.sha256, len(p.data), p.budget.InputUpperBound, p.budget.OutputLimit, price, p.budget.EstimatedInputTokens)
 		}
 		totalStr := "unpriced"
 		if allPriced {

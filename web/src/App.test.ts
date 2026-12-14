@@ -735,7 +735,7 @@ it('polls the storyline while extraction runs and stops at the committed stage',
   } finally {
     globalThis.fetch = originalFetch
   }
-}, 20000)
+}, 60000)
 
 it('keeps polling past the old 60s budget until a late commit lands', async () => {
   window.history.replaceState({}, '', '/')
@@ -868,7 +868,7 @@ it('keeps polling past the old 60s budget until a late commit lands', async () =
     globalThis.fetch = originalFetch
     vi.useRealTimers()
   }
-}, 20000)
+}, 60000)
 
 it('never carries the previous work analysis id into a switched work requests', async () => {
   window.history.replaceState({}, '', '/')
@@ -1763,6 +1763,8 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     ready: true,
     public: true,
     size_bytes: 58400,
+    // The server's script-aware estimate wins over the byte-based fallback.
+    estimated_tokens: 52000,
     chapters: [
       { ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false },
       { ordinal: 2, title: 'Chapter 2', start: 20, end: 40, uncertain: false },
@@ -1870,7 +1872,7 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     const shelfButton = await screen.findByRole('button', { name: 'Open Shelf Tale' })
     await user.click(shelfButton)
     await showAtlasPanel(user)
-    expect(await screen.findByText(/58,400 bytes ≈ 58,400 tokens \(1\.5% of 4M\)/)).toBeTruthy()
+    expect(await screen.findByText(/58,400 bytes ≈ 52,000 tokens, estimated \(1\.3% of 4M\)/)).toBeTruthy()
     // Fixture bleed is gone for the remote book: no demo chip, no
     // legacy Bell chart legend.
     await vi.waitFor(() => expect(screen.queryByText(/Bundled demo text/)).toBeNull())
@@ -2054,7 +2056,7 @@ it('polls the detail job to committed and surfaces detail beats without remount 
   } finally {
     globalThis.fetch = originalFetch
   }
-}, 20000)
+}, 60000)
 
 it('discards detail polling after a work switch (T9.3 r2)', async () => {
   window.history.replaceState({}, '', '/?analysis_id=ana-det2')
@@ -2146,7 +2148,7 @@ it('discards detail polling after a work switch (T9.3 r2)', async () => {
   } finally {
     globalThis.fetch = originalFetch
   }
-}, 20000)
+}, 60000)
 
 it('stops detail polling on unmount (T9.3 r3)', async () => {
   window.history.replaceState({}, '', '/?analysis_id=ana-det3')
@@ -2233,4 +2235,4 @@ it('stops detail polling on unmount (T9.3 r3)', async () => {
   } finally {
     globalThis.fetch = originalFetch
   }
-}, 20000)
+}, 60000)

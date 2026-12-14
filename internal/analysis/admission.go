@@ -4,6 +4,7 @@ package analysis
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -100,6 +101,10 @@ func (a *Admission) Do(ctx context.Context, b store.Billing, task Task, req sava
 		result, callErr = a.client.Do(ctx, req, emit)
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
+		// The stage row keeps this text too, but questions and recaps do not.
+		if broken, ok := errors.AsType[*savant.TransportError](callErr); ok {
+			slog.Warn("provider call outcome unknown", "ref", b.Ref, "detail", broken.Error())
+		}
 		if result.Usage == nil && result.Attempts != 0 && result.HTTPStatus != http.StatusTooManyRequests {
 			// Transport errors and missing usage can still represent paid work.
 			if callErr == nil {

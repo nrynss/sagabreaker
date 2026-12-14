@@ -77,11 +77,13 @@
     }
   }
 
-  // Hero showcase: the largest edition that still fits one 4M call
-  // with headroom (at/below the oversize threshold). Editions beyond
-  // it (e.g. the Bible at ~4.3M tokens) are honest shelf cards, but
-  // headlining "108% of the 4M context" under an up-to-4M promise
-  // would be absurd.
+  // Hero showcase: the largest edition whose estimated tokens still fit
+  // one 4M call with headroom (at/below the oversize threshold). An
+  // edition beyond it stays an honest shelf card rather than headlining
+  // a figure over 100% of the 4M context. The figures are estimates. The
+  // shelf only knows byte sizes, so every figure here assumes Latin-script
+  // text with no digit-heavy sections; it does not parse any book. The open
+  // response carries the script-aware estimate once a book is opened.
   const showcase = $derived(
     works
       .filter((w) => estimateTokens(w.size_bytes) <= OVERSIZE_TOKEN_ESTIMATE)
@@ -90,7 +92,7 @@
         null,
       ),
   )
-  /** Compact token count for the hero stat strip (~2.7M, ~58k, or the exact count). */
+  /** Compact estimated token count for the hero stat strip (~1.4M, ~58k, or the count). */
   function compactTokens(bytes: number): string {
     const tokens = estimateTokens(bytes)
     if (tokens >= 1_000_000) {
@@ -154,8 +156,8 @@
             </li>
             {#if showcase}
               <li>
-                <strong>{showcase.title} &asymp; {compactTokens(showcase.size_bytes)} tokens</strong>
-                <span>{formatTokenPercent(showcase.size_bytes)} of the 4M context</span>
+                <strong>{showcase.title} &asymp; {compactTokens(showcase.size_bytes)} tokens (est.)</strong>
+                <span>{formatTokenPercent(showcase.size_bytes)} of the 4M context (estimate)</span>
               </li>
             {/if}
           {:else}
@@ -190,8 +192,8 @@
           {#if status === 'ready' && showcase}
             <p class="savant-proof">
               On the shelf now:
-              <strong>{showcase.title} &asymp; {compactTokens(showcase.size_bytes)} tokens</strong>
-              <span>{formatTokenPercent(showcase.size_bytes)} of the 4M context</span>
+              <strong>{showcase.title} &asymp; {compactTokens(showcase.size_bytes)} tokens (est.)</strong>
+              <span>{formatTokenPercent(showcase.size_bytes)} of the 4M context (estimate)</span>
               &mdash; a whole book in a single call.
             </p>
           {/if}
@@ -318,9 +320,9 @@
                 {work.chapter_count}
                 {work.chapter_count === 1 ? 'chapter' : 'chapters'} &middot; {formatCount(
                   work.size_bytes,
-                )} bytes &middot; ~{formatCount(estimateTokens(work.size_bytes))} tokens ({formatTokenPercent(
+                )} bytes &middot; est. ~{formatCount(estimateTokens(work.size_bytes))} tokens ({formatTokenPercent(
                   work.size_bytes,
-                )} of 4M){#if estimateTokens(work.size_bytes) > OVERSIZE_TOKEN_ESTIMATE}
+                )} of 4M, estimate){#if estimateTokens(work.size_bytes) > OVERSIZE_TOKEN_ESTIMATE}
                   &middot; larger than a single 4M call — read &amp; search work, atlas building
                   doesn&rsquo;t{/if}
               </p>

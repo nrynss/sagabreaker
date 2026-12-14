@@ -83,16 +83,16 @@ func TestAskWhileAtlasBlocked(t *testing.T) {
 	blocked := make(chan struct{})
 	var calls atomic.Int32
 	r, a, q := setupAsk(t, db, func(req *http.Request) (*http.Response, error) {
-		if req.Header.Get("Accept") == "application/json" {
+		data, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		if savant.IsExtraction(data) {
 			close(blocked)
 			<-req.Context().Done()
 			return nil, req.Context().Err()
 		}
 		calls.Add(1)
-		data, err := io.ReadAll(req.Body)
-		if err != nil {
-			return nil, err
-		}
 		var envelope struct{ Input string }
 		var input struct{ Task, Source string }
 		var task struct {

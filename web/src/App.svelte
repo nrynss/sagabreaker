@@ -66,8 +66,9 @@
   import { fixtureContinuityForThrough } from './lib/continuity/fixtures'
   import {
     estimateTokens,
+    TOO_LONG_MESSAGE,
     formatCount,
-    formatTokenPercent,
+    formatTokensPercent,
     openWork,
     readChapter,
     type Match,
@@ -491,7 +492,9 @@
     const terminalError = (status: string, failureCode?: string) =>
       status === 'uncertain'
         ? new Error('Detail outcome is uncertain — reopen the chapter before retrying.')
-        : new Error(
+        : failureCode === 'too_long'
+          ? new Error(TOO_LONG_MESSAGE)
+          : new Error(
             failureCode ? `Detail request failed (${failureCode}).` : 'Detail request failed.',
           )
     if (job.status === 'committed') {
@@ -1262,8 +1265,10 @@
           <br />Book ID <code>{remote.id}</code>{#if remote.size_bytes}{#if importedEpub}
               · {formatCount(remote.size_bytes)} bytes (archive bytes){:else} · {formatCount(
                 remote.size_bytes,
-              )} bytes ≈ {formatCount(estimateTokens(remote.size_bytes))} tokens ({formatTokenPercent(
-                remote.size_bytes,
+              )} bytes ≈ {formatCount(
+                remote.estimated_tokens ?? estimateTokens(remote.size_bytes),
+              )} tokens, estimated ({formatTokensPercent(
+                remote.estimated_tokens ?? estimateTokens(remote.size_bytes),
               )} of 4M){/if}{/if}
           {#if provisionError}<br /><span role="alert">{provisionError}</span>{/if}
           {#if storylineError}<br /><span role="alert">{storylineError}</span>{/if}

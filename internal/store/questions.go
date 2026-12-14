@@ -31,6 +31,11 @@ type Question struct {
 	Answer      string            `json:"answer"`
 	Citations   []evidence.Result `json:"citations,omitempty"`
 	Suggestions []string          `json:"suggestions,omitempty"`
+	// Reason is set only on a failed question whose cause is safe to show.
+	// "too_long" means the request was refused as too large (the local
+	// estimate or an HTTP 413), which usually means the book does not fit
+	// Savant's window. It is additive: other failures leave it empty.
+	Reason string `json:"reason,omitempty"`
 }
 
 type QuestionDelta struct {
@@ -39,6 +44,7 @@ type QuestionDelta struct {
 	Text        string            `json:"text,omitempty"`
 	Citations   []evidence.Result `json:"citations,omitempty"`
 	Suggestions []string          `json:"suggestions,omitempty"`
+	Reason      string            `json:"reason,omitempty"`
 }
 
 // CreateQuestion binds the key to the entire request, including the scope.
@@ -160,6 +166,7 @@ func (s *Store) AdvanceQuestion(ctx context.Context, owner, ref string, d Questi
 		q.State = "failed"
 		q.Answer = ""
 		q.Citations = nil
+		q.Reason = d.Reason
 	case "complete":
 		if q.Answer == "" {
 			return ErrInvalid

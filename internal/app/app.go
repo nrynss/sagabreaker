@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"strconv"
@@ -78,6 +79,16 @@ func New(s Settings) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Re-index public works stored before their layout was understood, so
+	// the shelf count is right before the first request. Only the few works
+	// still holding one uncertain chapter are parsed; failure is not fatal.
+	upCtx, upCancel := context.WithTimeout(context.Background(), time.Minute)
+	if n, kept, err := storage.UpgradeFallbackIndexes(upCtx); err != nil {
+		log.Printf("re-index public works: %v", err)
+	} else if n > 0 || len(kept) > 0 {
+		log.Printf("re-indexed %d public works; kept as they were (they hold derived data): %v", n, kept)
+	}
+	upCancel()
 	provider := "disabled"
 	if s.Fixture {
 		provider = "fixture"

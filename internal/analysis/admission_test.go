@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nrynss/sagabreaker/corpus"
 	"io"
 	"math"
 	"net/http"
@@ -277,7 +278,7 @@ func TestCancellationAfterDispatchKeepsConfirmedUsage(t *testing.T) {
 	c := config(t)
 	c.Provider.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
 		cancel()
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"partial","status":"incomplete","usage":{"input_tokens":12,"output_tokens":20,"total_tokens":32,"input_tokens_details":{"cached_tokens":2},"output_tokens_details":{"reasoning_tokens":15}}}`))}, nil
+		return savant.StreamFixture("", []byte(`{"id":"partial","status":"incomplete","usage":{"input_tokens":12,"output_tokens":20,"total_tokens":32,"input_tokens_details":{"cached_tokens":2},"output_tokens_details":{"reasoning_tokens":15}}}`)), nil
 	})
 	req := request()
 	req.Schema = &savant.Schema{Name: "record", Definition: []byte(`{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}`)}
@@ -346,5 +347,65 @@ func TestTruncatedStreamReconciliation(t *testing.T) {
 	a := admission(t, db, c)
 	if _, err := a.Do(t.Context(), bill("truncated"), Question, request(), emit); !errors.Is(err, store.ErrConflict) || calls != 1 {
 		t.Fatalf("replayed %d %v", calls, err)
+	}
+}
+
+// A 413 may be the provider rejecting a long request, or a proxy in front of
+// it; either way a request left the building, so the charge stays pending
+// rather than being released, and the reference is never replayed.
+func TestRequestTooLargeStaysPendingAndIsNotReplayed(t *testing.T) {
+	ctx := t.Context()
+	db := openStore(t, t.TempDir())
+	c := config(t)
+	calls := 0
+	c.Provider.Retries = 3
+	c.Provider.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusRequestEntityTooLarge, Header: http.Header{"X-Request-Id": {"req-413"}}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})
+	a := admission(t, db, c)
+	if _, err := a.Do(ctx, bill("long"), Question, request(), emit); !errors.Is(err, savant.ErrTooLong) {
+		t.Fatalf("got %v, want ErrTooLong", err)
+	}
+	if calls != 1 {
+		t.Fatalf("%d provider calls, want exactly one", calls)
+	}
+	charge, err := db.Charge(ctx, "long")
+	if err != nil || charge.Actual != nil || charge.Usage != nil || charge.Estimate == 0 {
+		t.Fatalf("charge should be pending with its reservation: %+v %v", charge, err)
+	}
+	if _, err := a.Do(ctx, bill("long"), Question, request(), emit); !errors.Is(err, store.ErrConflict) || calls != 1 {
+		t.Fatalf("replay: %v after %d calls", err, calls)
+	}
+}
+
+// The Bible's byte bound is larger than the whole context window. Its hold
+// must be capped at the window, not refused before the call is made.
+func TestBibleSizedRequestIsReservedAndSent(t *testing.T) {
+	books, err := corpus.Load(os.DirFS("../.."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := openStore(t, t.TempDir())
+	c := config(t)
+	c.Limits = store.Limits{Public: 1000 * cost.Dollar}
+	calls := 0
+	c.Provider.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusRequestEntityTooLarge, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})
+	req := request()
+	req.Source, req.MaxOutputTokens = string(books["holy-bible"]), 32768
+	bound, err := savant.Estimate(req)
+	if err != nil || bound.InputUpperBound <= savant.ContextTokens {
+		t.Fatalf("bound %+v %v: this test needs a byte bound above the window", bound, err)
+	}
+	if _, err := admission(t, db, c).Do(t.Context(), bill("bible"), Question, req, emit); !errors.Is(err, savant.ErrTooLong) || calls != 1 {
+		t.Fatalf("got %v after %d calls, want the request to reach the provider", err, calls)
+	}
+	charge, err := db.Charge(t.Context(), "bible")
+	want := cost.Price((savant.ContextTokens-32768)*10 + 32768*30)
+	if err != nil || charge.Estimate != want {
+		t.Fatalf("hold %v, want %v: %v", charge.Estimate, want, err)
 	}
 }

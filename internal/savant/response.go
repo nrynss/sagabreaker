@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"errors"
 	"io"
 	"strings"
 )
@@ -71,11 +72,16 @@ func (r response) usage() *Usage {
 	return x
 }
 
-func (p prepared) finish(out *Result, raw []byte, event, streamed string) error {
+// finish settles a terminal event. The completed answer must equal the
+// streamed deltas. The one exception is an extraction that received no delta
+// at all: the provider may then carry the whole answer in the completed event,
+// and it has to pass every other check, the strict schema included. A single
+// delta, even an empty one, restores the exact match.
+func (p prepared) finish(out *Result, raw []byte, event, streamed string, deltas int) error {
 	out.Raw = raw
 	var r response
 	if json.Unmarshal(raw, &r) != nil || r.ID == "" || len(r.ID) > 256 || r.Model != "" && r.Model != Model ||
-		(out.ResponseID != "" && r.ID != out.ResponseID) || (event != "" && event != "response."+r.Status) {
+		(out.ResponseID != "" && r.ID != out.ResponseID) || event != "response."+r.Status {
 		return ErrMalformed
 	}
 	out.ResponseID, out.Status, out.Usage = r.ID, r.Status, r.usage()
@@ -116,7 +122,7 @@ func (p prepared) finish(out *Result, raw []byte, event, streamed string) error 
 		}
 	}
 	text := answer.String()
-	if strings.TrimSpace(text) == "" || event != "" && text != streamed {
+	if strings.TrimSpace(text) == "" || text != streamed && (p.schema == nil || deltas > 0) {
 		return ErrMalformed
 	}
 	if p.schema != nil {
@@ -135,6 +141,14 @@ type frame struct {
 	Response jsontext.Value `json:"response"`
 }
 
+var errNoTerminal = errors.New("stream closed without a terminal event")
+
+// readError marks a broken stream, as opposed to a malformed one. The client
+// turns it into a TransportError and drops the underlying text.
+type readError struct{ err error }
+
+func (e *readError) Error() string { return "savant: stream read failed" }
+
 // Allow LF, CRLF, comments and multi-line data. EOF alone never commits an
 // event. The outer reader limits aggregate bytes including ignored events.
 func readEvent(br *bufio.Reader) (frame, error) {
@@ -144,9 +158,9 @@ func readEvent(br *bufio.Reader) (frame, error) {
 		line, err := br.ReadString('\n')
 		if err != nil {
 			if err == io.EOF {
-				return frame{}, ErrIncomplete
+				err = errNoTerminal
 			}
-			return frame{}, ErrTransport
+			return frame{}, &readError{err}
 		}
 		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		if line == "" {
@@ -172,12 +186,16 @@ func readEvent(br *bufio.Reader) (frame, error) {
 	}
 }
 
+// stream accumulates the answer until its terminal event. With a nil emit
+// the draft never leaves this function. Such a call also keeps reading after
+// cancellation for as long as the transport delivers data, because a terminal
+// event already received still settles the charge.
 func (p prepared) stream(ctx context.Context, out *Result, r io.Reader, emit func(string) error) error {
 	br := bufio.NewReader(r)
 	var answer strings.Builder
-	last := -1
+	deltas, last := 0, -1
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil && emit != nil {
 			return err
 		}
 		f, err := readEvent(br)
@@ -211,6 +229,10 @@ func (p prepared) stream(ctx context.Context, out *Result, r io.Reader, emit fun
 				return ErrMalformed
 			}
 			answer.WriteString(delta)
+			deltas++
+			if emit == nil {
+				continue
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -221,7 +243,7 @@ func (p prepared) stream(ctx context.Context, out *Result, r io.Reader, emit fun
 			if out.ResponseID == "" {
 				return ErrMalformed
 			}
-			return p.finish(out, f.Response, f.Type, answer.String())
+			return p.finish(out, f.Response, f.Type, answer.String(), deltas)
 		case "error":
 			return ErrFailed
 		}

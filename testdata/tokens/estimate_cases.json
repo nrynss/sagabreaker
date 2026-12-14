@@ -1,0 +1,76 @@
+{
+ "latin_bytes_per_token": 3,
+ "other_bytes_per_token": 1,
+ "cases": [
+  {
+   "name": "empty",
+   "text": "",
+   "latin_bytes": 0,
+   "other_bytes": 0,
+   "tokens": 0
+  },
+  {
+   "name": "ascii",
+   "text": "In the beginning God created the heaven and the earth.",
+   "latin_bytes": 54,
+   "other_bytes": 0,
+   "tokens": 18
+  },
+  {
+   "name": "accents and curly quotes",
+   "text": "Voilà — “café” naïve",
+   "latin_bytes": 29,
+   "other_bytes": 0,
+   "tokens": 10
+  },
+  {
+   "name": "cyrillic",
+   "text": "Война и мир",
+   "latin_bytes": 2,
+   "other_bytes": 18,
+   "tokens": 19
+  },
+  {
+   "name": "greek",
+   "text": "Ἐν ἀρχῇ ἦν ὁ λόγος",
+   "latin_bytes": 4,
+   "other_bytes": 33,
+   "tokens": 35
+  },
+  {
+   "name": "cjk",
+   "text": "吾輩は猫である",
+   "latin_bytes": 0,
+   "other_bytes": 21,
+   "tokens": 21
+  },
+  {
+   "name": "mixed",
+   "text": "Chapter 1: 第一章 Начало",
+   "latin_bytes": 11,
+   "other_bytes": 22,
+   "tokens": 26
+  },
+  {
+   "name": "digits",
+   "text": "3141592653589793238462643383279",
+   "latin_bytes": 0,
+   "other_bytes": 31,
+   "tokens": 31
+  },
+  {
+   "name": "verse numbers",
+   "text": "1:1 In the beginning God created the heaven and the earth. 1:2 And the earth was without form.",
+   "latin_bytes": 90,
+   "other_bytes": 4,
+   "tokens": 34
+  },
+  {
+   "name": "table of figures",
+   "text": "1998 2003 2011 2024 | 4,336,576 | 0.5% | 12:30",
+   "latin_bytes": 17,
+   "other_bytes": 29,
+   "tokens": 35
+  }
+ ]
+}

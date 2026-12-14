@@ -17,7 +17,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/nrynss/sagabreaker/corpus"
 	"github.com/nrynss/sagabreaker/internal/evidence"
+	"github.com/nrynss/sagabreaker/internal/savant"
 	"github.com/nrynss/sagabreaker/internal/store"
 )
 
@@ -372,5 +374,97 @@ func TestScopedPreambleNavigation(t *testing.T) {
 	got = read[passage](t, send(t, mux, c, "GET", base+"/source?revision=3&chapter=2", "", "", 200))
 	if got.Before != second+"\n" {
 		t.Fatalf("volume preamble lost: %q", got.Before)
+	}
+}
+
+// TestOpenReindexesFallbackIndex (T9.13): a Bible stored before its layout
+// was understood has one uncertain chapter in the table, so the shelf says
+// one chapter and "through chapter 2" is refused. Opening it upgrades the
+// stored index once (the startup sweep does the same for the shelf).
+func TestOpenReindexesFallbackIndex(t *testing.T) {
+	root := t.TempDir()
+	db, err := store.Open(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	books, err := corpus.Load(os.DirFS("../.."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := db.CreatePublicEdition(t.Context(), "publisher", "Bible", books["holy-bible"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.IndexWork(t.Context(), "publisher", pub.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rewrite to the pre-T9.13 state through a second connection.
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(root, "sagabreaker", "sagabreaker.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`DELETE FROM chapters WHERE work_id=?`, pub.ID); err != nil {
+		t.Fatal(err)
+	}
+	v := d.Volumes[0]
+	if _, err := raw.Exec(`INSERT INTO chapters(work_id,ordinal,volume,title,start_byte,end_byte,uncertain) VALUES(?,1,1,'Full text',?,?,1)`, pub.ID, v.Start, v.End); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	mux, err := Register(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shelf := func() int {
+		w := send(t, mux, nil, "GET", "/works/public", "", "", 200)
+		var out struct {
+			Works []publicWork `json:"works"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Works) != 1 {
+			t.Fatalf("%v %s", err, w.Body.String())
+		}
+		return out.Works[0].ChapterCount
+	}
+	if n := shelf(); n != 1 {
+		t.Fatalf("seeded shelf count %d", n)
+	}
+	got := read[index](t, send(t, mux, nil, "POST", "/works/"+pub.ID+"/open?through=2", "", "", 200))
+	if got.Through != 2 || len(got.Chapters) != 2 {
+		t.Fatalf("open through 2: %+v", got)
+	}
+	if n := shelf(); n != 66 {
+		t.Fatalf("shelf count %d after open", n)
+	}
+	send(t, mux, nil, "POST", "/works/"+pub.ID+"/open?through=67", "", "", 400)
+}
+
+// TestOpenReturnsTokenEstimate (T9.13): the open response carries the Go
+// estimate for the whole book, script aware and independent of the limit.
+func TestOpenReturnsTokenEstimate(t *testing.T) {
+	db, mux := setup(t)
+	latin := "Chapter I\n" + strings.Repeat("The sea was calm. ", 100) + "\nChapter II\nEnd."
+	cyr := "Chapter I\n" + strings.Repeat("Море было спокойно. ", 100) + "\nChapter II\nКонец."
+	for name, text := range map[string]string{"latin": latin, "cyrillic": cyr} {
+		work, err := db.CreatePublicEdition(t.Context(), "publisher", name, []byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.IndexWork(t.Context(), "publisher", work.ID); err != nil {
+			t.Fatal(err)
+		}
+		l, o := savant.ScriptBytes(text)
+		want := savant.EstimateTokens(l, o)
+		for _, path := range []string{"/open", "/open?through=1"} {
+			got := read[index](t, send(t, mux, nil, "POST", "/works/"+work.ID+path, "", "", 200))
+			// The body may start after a preamble, so allow the heading line.
+			if got.EstimatedTokens < want-40 || got.EstimatedTokens > want {
+				t.Errorf("%s %s: estimated_tokens %d, want about %d", name, path, got.EstimatedTokens, want)
+			}
+		}
+		if name == "cyrillic" && want < 2*len(text)/3 {
+			t.Fatalf("cyrillic estimate %d is not script aware for %d bytes", want, len(text))
+		}
 	}
 }

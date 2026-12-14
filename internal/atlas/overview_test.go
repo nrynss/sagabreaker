@@ -75,11 +75,7 @@ func completedResponse(text string) *http.Response {
 		}},
 	}
 	raw, _ := json.Marshal(env)
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"req_local"}},
-		Body:       io.NopCloser(strings.NewReader(string(raw))),
-	}
+	return savant.StreamFixture("req_local", raw)
 }
 
 type harness struct {

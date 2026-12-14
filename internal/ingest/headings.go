@@ -143,7 +143,12 @@ func (d *Document) headings(bookTitle string) []headingLine {
 }
 
 func (d *Document) segment(bookTitle string) {
-	headings := d.headings(bookTitle)
+	headings := d.bookSections()
+	if headings != nil {
+		d.Body.Start = headings[0].start
+	} else {
+		headings = d.headings(bookTitle)
+	}
 	// A remaining contents section may name later chapters even inside the
 	// first visible prefix. Keep whole-work access, but distrust chapter limits.
 	uncertain := false

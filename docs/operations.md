@@ -329,6 +329,10 @@ Observed behaviour (from `internal/savant`, `internal/analysis`,
   usage records first; only then resolve the pending charge.
   A capped output can still have incurred charges; narrower
   follow-ups reserve separately.
+  For a lost connection, the service log (`provider call outcome
+  unknown`) and the stage's `error` column give the phase, error
+  class and timings; see
+  [T9.14](#long-extraction-cutoff-t914-98) for how to read them.
 - **Budget exhaustion.** `ReserveCharge` checks the day pool
   (public/reader/work/admin limits) and the priced upper bound
   *before* dispatch and refuses with `ErrOverBudget` — no
@@ -3094,3 +3098,298 @@ unchanged. Ledger **57 before and after the deploy itself**.
   store cases for fresh/open-over-demo/wrong-work silence
   and same-work through-change announcing + clearing, and
   the Go index response echoing `public:true`/`false`.
+
+## Realistic token estimate for fit checks (T9.13, #97)
+
+No live provider call and no ledger change from the code. The next deploy
+does re-index already-imported Bibles once (see "What happens on deploy"
+below). Earlier entries above record the one-token-per-byte behaviour that
+was current at the time and are left as written.
+
+- **Two numbers.** `savant.Budget.InputUpperBound` stays the hard cost
+  bound (encoded request bytes + 1,024) used by `store.ReserveCharge`,
+  `analysis.Admission` and the corpus dry run. A new
+  `Budget.EstimatedInputTokens` decides fit: Latin-script bytes at 3.0
+  bytes per token, other-script bytes and ASCII digits at 1 byte per
+  token (digit runs tokenize into very short pieces), plus 1,024
+  framing, refused as `ErrOversize` when estimate + output cap exceeds
+  4,000,000. The 8 MiB request-body cap is unchanged. Source is never
+  clipped.
+- **Calibration.** The 3.0 ratio is more cautious than every recorded
+  live count for English prose (Alice 3.66, Dracula 3.82, Frankenstein
+  4.14 bytes per token, T9.3). No figure here for the Bible is a
+  measurement: its 1.0M to 1.2M tokens is an extrapolation, and its
+  estimate is about 1.45M tokens of source text (36% of the window; the
+  corpus dry run's full overview request, with instructions and JSON
+  escaping, estimates 1.51M). Monte Cristo is estimated at about 0.9M
+  (0.94M for its overview request). Digits are counted densely, so once
+  the Bible is opened the server's `estimated_tokens` is about 1.51M
+  (38%) against the shelf's byte-only 1.45M (36%); Monte Cristo is about
+  0.90M either way. Remaining limit: other dense ASCII, such as base64 or
+  hex, can also tokenize near one token per byte and is still counted at 3
+  bytes per token. It is not detected. The owner-authorised live Bible question that
+  would record its actual input tokens in `docs/evaluation.md` has **not**
+  been run.
+- **Cost reservation.** The hold is the byte bound, capped at the most input
+  the window leaves after the output limit. The Bible's byte bound (about
+  4.5M with instructions and escaping) is above the window, and before the cap
+  its hold was always refused. It now holds just under 4M input tokens at the
+  dearer of the input and cached rates, roughly 3 to 4 times its likely real
+  cost. It is settled from actual usage, but a tight budget could refuse it.
+- **Provider "too long".** SubQ documents no error code for it. HTTP 413 maps
+  to `savant.ErrTooLong`; everything else stays `ErrFailed`. A 413 is not
+  retried, and the charge stays **pending** with its reservation (the
+  request reached the network and may have been billed); the billing
+  reference is never replayed. Resolve a pending charge by hand. A proxy can
+  return 413 too, so the reader message says the book "may be" too long.
+  Questions that fail this way carry the additive `reason: "too_long"`, and
+  atlas jobs report `failure_code: "too_long"`. `POST /works/{id}/open`
+  (and the create response) gained an additive `estimated_tokens`: the same
+  script-aware estimate for the whole book, which the web status line shows
+  in place of its byte-based figure. The shelf stays byte-based and assumes
+  Latin text.
+- **Bible chapters.** 66 books via a narrow ingest rule (see
+  `docs/corpus.md`); every other edition's segmentation is pinned by
+  `TestOtherEditionsSegmentationUnchanged`.
+
+### What happens on deploy: re-indexing Bibles imported before T9.13
+
+A work imported before the Bible rule was added still has its original
+one-chapter index in the `chapters` table (one uncertain "Full text" row),
+although `store.Document` now parses 66 books. Left alone the shelf would say
+1 chapter and "through chapter 2" would be refused.
+
+- **When.** On start-up `app.New` calls `Store.UpgradeFallbackIndexes`, before
+  the listener opens, so the public shelf count is right for the first request.
+  It selects only public works whose whole stored index is that single
+  uncertain "Full text" chapter (a query over two small tables), so
+  start-up parses only those few works, not the library. A private copy is
+  upgraded the first time its owner opens it (`POST /works/{id}/open`) or
+  changes its limit, by `Store.UpgradeFallbackIndex`. Each work is parsed at
+  most once per process (an in-memory memo keyed by work and edition hash), so
+  a book with genuinely no headings is not re-parsed on every open.
+- **Narrow.** It acts only if the stored index is exactly one uncertain
+  "Full text" chapter and the current parse of the immutable original gives
+  more than one chapter, at least one certain. An index with any real chapter
+  is never touched. It runs in one write transaction that re-checks that state
+  and the edition hash (and that the work is not being erased), so concurrent
+  opens upgrade once and a repeat is a no-op. It replaces the work's
+  `chapters` and `volumes` rows; no other table references them by key.
+- **Sessions and history.** Reading sessions, messages, scope revisions, charges
+  and questions are not touched, so every existing session stays valid at the
+  same revision and keeps its history. A session can then be limited to a
+  chapter, which used to be refused.
+- **Works left as they were.** Derived data that records chapter ordinals of
+  the old one-chapter index would otherwise be misread as "chapter 1" of the
+  new one. If the work has any evidence rows, committed or validated stage
+  projections, a stage job or session limited to a chapter, or a question
+  with citations, or one that did not fail and has a chapter hint or a
+  selection, the work is **kept as it is**
+  (still one chapter) and the start-up log says so. Nothing is deleted or
+  rewritten for it. Such a work needs an explicit decision (erase and
+  re-import, or a deliberate cleanup); it is not expected for the Bible,
+  which was refused for questions and atlas builds before T9.13.
+- **How to check.** The start-up log prints
+  `re-indexed N public works; kept as they were (they hold derived data): [ids]`
+  when it did or skipped anything, and is silent when there was nothing to do.
+  After deploy, `GET /works/public` should show `chapter_count: 66` for the
+  Bible. In SQLite:
+  `SELECT w.title, COUNT(*) FROM works w JOIN chapters c ON c.work_id=w.id WHERE w.public=1 GROUP BY w.id;`
+  A public work still at 1 whose row is `Full text` with `uncertain=1` is
+  either an edition with no headings (normal) or one listed as kept. Do not
+  roll back to a binary older than the Bible rule after this runs: it would
+  parse one chapter against 66 stored rows. Restore the database from the
+  pre-deploy backup if that is ever needed.
+- **Cost.** One parse of the Bible (about 0.1 s) on the first start after the
+  deploy; later starts only run the candidate query.
+
+### Long extraction cutoff (T9.14, #98)
+
+Not deployed, and no production row was read or changed. A live run from a
+development machine on 2026-12-14 passed the old cutoff and was saved (see
+"Live result" below). Deploying and the reconciliation below still need the
+owner's approval.
+
+#### Cause
+
+The most likely cause is the network edge in front of the SubQ API, AWS
+Global Accelerator, closing connections that carry no data for 340 seconds.
+Extraction requests were sent with `"stream": false`, so after the upload the
+connection stayed silent until the whole answer was ready.
+
+**Established**
+
+- All five failed precompute runs stopped at a wall time of 5m41s (341 s).
+  The book sizes differed by almost five times (575,339 to 2,700,727
+  bytes). Every committed run with a recorded time took less than 340 s, the longest being
+  Dracula at 5m04s (304 s).
+- On 2026-12-14 `api.subq.ai` resolved, from a development machine, to
+  `99.83.234.4` and `52.223.4.14`. Amazon's published
+  [address ranges](https://ip-ranges.amazonaws.com/ip-ranges.json) list both
+  under `GLOBALACCELERATOR`. This was a DNS lookup only.
+- AWS [documents](https://docs.aws.amazon.com/global-accelerator/latest/dg/introduction-how-it-works.html)
+  a 340-second TCP idle timeout for Global Accelerator. It cannot be changed,
+  and TCP keepalive packets do not extend it. At least one byte of data must
+  cross the connection within the window.
+- Our client did not set the limit. `Client.Do` allows 15 minutes and reports
+  its expiry as a deadline, not as `unconfirmed transport outcome`. Go's
+  default transport has no response header timeout. Its 90-second
+  `IdleConnTimeout` covers only pooled connections with no request in flight.
+  It sends no HTTP/2 pings by default. It does send TCP keepalives every
+  30 seconds, which is the kind of traffic AWS says does not count.
+- The two round 1 failures recorded `http_status` 0, so the connection was
+  lost before any response headers arrived. A provider timeout returned as
+  HTTP 504 would have been recorded as a status.
+- A local test reproduces the failure: a proxy that drops idle connections
+  ends a silent call with the same error. A streamed call with keepalive
+  comments runs to three times the cutoff and succeeds.
+
+**Inferred**
+
+- That Global Accelerator closed these particular connections. The match is
+  close: 340 s of silence plus about a second for startup and upload is
+  5m41s. No packet capture or error detail from the failed runs exists,
+  because the client discarded the error.
+- That production reaches the same edge. The containers use Docker bridge
+  networking, and Traefik handles only inbound traffic. No outbound proxy
+  appears in the documented settings. The host itself was not checked.
+
+**Considered less likely**
+
+- Docker or host NAT. The keepalives every 30 seconds should keep such an
+  entry alive, and nothing documented there matches 340 s.
+- Unanswered TCP keepalives. Go gives up about 300 s after the last reply, so
+  the path would have had to fail about 40 s into every run.
+- A fixed limit on total request time at the provider. SubQ's documentation
+  gives no such limit. This is the main alternative that the offline evidence
+  cannot exclude, and streaming would not fix it.
+
+**Only a live run could show** (answered under "Live result")
+
+- that SubQ accepts `stream: true` together with a strict `json_schema`
+  (its documentation implies this but never states it);
+- that the documented 15-second keepalive comments really arrive throughout a
+  long extraction;
+- that a request longer than 340 s completes and is saved.
+
+#### Change
+
+Every request is now streamed. Extraction deltas stay private, and nothing is
+saved until the completed event, its usage and the schema check all pass. A
+lost connection keeps its charge pending and its stage `uncertain`, as before,
+and is never replayed. The failure text now records the phase, error class and
+timings. The request contract is in [provider.md](provider.md).
+
+#### Live confirmation (owner approval required)
+
+Agree the number of paid calls and the budget first. Run one step at a time
+and stop at the first failure. Never repeat a failed call without a new
+approval.
+
+1. Run the two-request check in [provider.md](provider.md#live-availability-and-cache-check)
+   from this revision. It sends two small streamed extractions. If they fail
+   with HTTP 400, the provider does not accept the combination: stop here.
+2. Back up, deploy this revision, and stop the main service as described under
+   "Corpus import and precompute".
+3. Reconcile the edition you are about to run (next section).
+4. Dry-run Sherlock Holmes, then run it alone with `-execute -precompute` and
+   the approved `-budget-nanos`. Record the wall time and token usage.
+5. If it commits, do the same for Dracula, then The Count of Monte Cristo.
+6. Restart the service. Record every result here, including failures. The
+   "longer than 6 minutes" condition in #98 is met only if one of these runs
+   actually took that long.
+
+If a run fails, read the stage `error`:
+
+| What it shows | Meaning |
+|---|---|
+| `silent` near 340 s | Still an idle cutoff: the keepalives did not arrive |
+| `elapsed` near 341 s with a small `silent` | A total time limit, so the idle explanation is wrong |
+| `class=deadline`, `elapsed` near 15 m | Our own limit in `Client.Do` |
+| `provider failure`, with a status in the charge row | Rejected or failed by the provider, not a lost connection |
+
+#### Live result (2026-12-14)
+
+Run with the owner's approval at revision `82487a1` from a development
+machine, with a separate local data directory. Production was not involved.
+
+| Call | Input | Cached | Output | Reasoning | Time | Outcome |
+|---|---|---|---|---|---|---|
+| Small streamed extraction 1 | 3388 | 0 | 98 | 90 | 14.1 s for both | passed the schema |
+| Small streamed extraction 2 | 3388 | 3328 | 64 | 56 | (same run) | passed the schema |
+| Sherlock Holmes overview, whole work | 148010 | 0 | 28609 | 21600 | 379 s | committed rev1, 20 characters, one call |
+
+- SubQ accepts `stream: true` with a strict `json_schema`.
+- A call longer than 341 s completed and was saved. Sherlock Holmes had failed
+  at that point twice when unstreamed. This rules out a fixed total time limit
+  near 341 s and fits the idle explanation. Keepalive arrival was not recorded
+  separately, so the edge closing silent connections remains an inference.
+- The 379 s covers the whole tool run, including a local import of under a
+  second.
+- The local charge closed at 0 under the `free` rate card, which says nothing
+  about what SubQ billed.
+- Not shown: the same result from the production host, or for a larger book.
+
+#### Reconciling the uncertain runs (owner approval required)
+
+Known attempts, by billing reference:
+
+| Run | Reference | State recorded in this document |
+|---|---|---|
+| Sherlock, round 1 | `e61f3974e2d8207d7b1e4e720a73141b` | Closed as 0 by the operator. No provider confirmation is recorded |
+| Monte Cristo, round 1 | `df6f1071492cc63383bc9f6b4d30c63d` | Pending; its work was deleted |
+| Dracula, round 2 | `0d6d1c52e6d8118d85cea8b0e8d76c8f` | Pending |
+| Sherlock, round 2 | `eff7ffe418b6b2b5aaeafed3db593dfe` | Pending |
+| Monte Cristo, round 2 | `cde1b88170cfc32cf049177070d46689` | Pending |
+| Monte Cristo, opened in the UI (T9.5) | not recorded | Pending |
+
+1. Back up, stop the service, and list what is open:
+
+   ```sql
+   SELECT ref, day, http_status, request_id, response_id, estimate
+   FROM inference_charges WHERE actual IS NULL ORDER BY day, ref;
+   ```
+
+2. Match each row to the usage in the SubQ console by time and model. These
+   attempts have no request ID, so ask SubQ support if the console is not
+   conclusive. Never send an API key or book text.
+3. If the provider confirms that an attempt was not billed, close it at zero:
+
+   ```sql
+   UPDATE inference_charges SET actual = 0
+   WHERE ref = '<ref>' AND actual IS NULL;
+   ```
+
+4. If it was billed, store the confirmed counts. `<in>` is the total input
+   including the cached tokens, which is what `ResolveCharge` stores in
+   `input`, and `<cached>` is the part of it served from cache. The price
+   charges `<in> - <cached>` at the input rate. `actual` uses the rates saved
+   in the row:
+
+   ```sql
+   UPDATE inference_charges
+   SET input = <in>, cached = <cached>, output = <out>, reasoning = <reasoning>,
+       actual = (<in> - <cached>) * input_rate + <cached> * cached_rate + <out> * output_rate
+   WHERE ref = '<ref>' AND actual IS NULL;
+   ```
+
+5. If neither can be confirmed, leave the row pending. The free rate card sets
+   the local price to 0, but that does not show what the provider charged.
+   A pending row blocks its stage: `internal/analysis/jobs.go` refuses to
+   dispatch a stage that has a pending attempt and reports it as uncertain,
+   so the edition cannot be built while the row stays open. The run stays
+   blocked unless the owner explicitly accepts the risk of a second charge.
+   Only then close the row with the step 3 statement (`actual = 0`). That
+   records the attempt as free although the provider never confirmed it, so
+   write in this document that the owner accepted the risk, with the date and
+   the reference. The stage then runs again under a new reference, and if the
+   first attempt was in fact billed, the provider charges twice.
+6. Check that each update changed exactly one row, then record the evidence
+   here. Once its charge is closed, a stage can run again under a new
+   reference, and that run is a new paid call.
+
+#### Still open
+
+Sherlock Holmes, Dracula and The Count of Monte Cristo still have no saved
+atlas in production. #98 stays open until this is deployed, the pending runs
+are reconciled and those atlases are built.

@@ -7,6 +7,7 @@
     formatCount,
     formatTokenPercent,
     openWork,
+    scriptBytes,
     type Work,
   } from './client'
   let {
@@ -31,24 +32,48 @@
   // Debounced UTF-8 byte count of the pasted text (T9.3 token
   // estimate): recomputed 300 ms after the last keystroke burst.
   let pasteBytes = $state(0)
+  let pasteOther = $state(0)
   $effect(() => {
     const value = text
     if (!value) {
-      pasteBytes = 0
+      pasteBytes = pasteOther = 0
       return
     }
     const timer = setTimeout(() => {
-      pasteBytes = new TextEncoder().encode(value).length
+      const { latin, other } = scriptBytes(value)
+      pasteBytes = latin + other
+      pasteOther = other
     }, 300)
     return () => clearTimeout(timer)
   })
+  // Non-Latin and digit bytes of a chosen .txt file, so its estimate is more
+  // cautious for other scripts and figures. EPUBs are compressed, so they are estimated as Latin.
+  let fileOther = $state({ file: undefined as File | undefined, other: 0 })
+  $effect(() => {
+    const file = files?.[0]
+    if (!file || file.name.toLowerCase().endsWith('.epub') || typeof file.text !== 'function') return
+    let current = true
+    void file.text().then(
+      (value) => {
+        if (current) fileOther = { file, other: scriptBytes(value).other }
+      },
+      () => {},
+    )
+    return () => {
+      current = false
+    }
+  })
   const selectedFile = $derived(files?.[0])
   const isEpubFile = $derived(!!selectedFile && selectedFile.name.toLowerCase().endsWith('.epub'))
-  const estimate = $derived.by<{ name: string; bytes: number } | null>(() => {
+  const estimate = $derived.by<{ name: string; bytes: number; other: number } | null>(() => {
     if (method === 'Upload' && selectedFile)
-      return { name: selectedFile.name, bytes: selectedFile.size }
+      return {
+        name: selectedFile.name,
+        bytes: selectedFile.size,
+        other: fileOther.file === selectedFile ? fileOther.other : 0,
+      }
     if (method === 'Paste' && pasteBytes > 0)
-      return { name: title.trim() || 'Pasted text', bytes: pasteBytes }
+      return { name: title.trim() || 'Pasted text', bytes: pasteBytes, other: pasteOther }
     return null
   })
 
@@ -141,16 +166,16 @@
     {/if}
     {#if estimate}
       <p class="estimate" role="status">
-        {estimate.name} · {formatCount(estimate.bytes)} bytes · ~{formatCount(
-          estimateTokens(estimate.bytes),
-        )} tokens (≈{formatTokenPercent(estimate.bytes)} of Savant's 4M context — upper-bound
-        estimate, 1 token ≈ 1 byte)
+        {estimate.name} · {formatCount(estimate.bytes)} bytes · est. ~{formatCount(
+          estimateTokens(estimate.bytes, estimate.other),
+        )} tokens (≈{formatTokenPercent(estimate.bytes, estimate.other)} of Savant's 4M context).
+        This is an estimate with a safety margin, not an exact count.
       </p>
-      {#if estimateTokens(estimate.bytes) >= OVERSIZE_TOKEN_ESTIMATE}
+      {#if estimateTokens(estimate.bytes, estimate.other) >= OVERSIZE_TOKEN_ESTIMATE}
         <p class="oversize" role="alert">
-          Oversize warning: ~{formatCount(estimateTokens(estimate.bytes))} tokens is at or above
-          3,900,000 tokens, close to Savant's 4M context limit once instructions and output are
-          added. The book can still be imported and read, but whole-book atlas extraction may not
+          Oversize warning: an estimated ~{formatCount(estimateTokens(estimate.bytes, estimate.other))}
+          tokens is at or above 3,900,000 tokens, close to Savant's 4M context limit once
+          instructions and output are added. The book can still be imported and read, but whole-book atlas extraction may not
           fit in one call.
         </p>
       {/if}
