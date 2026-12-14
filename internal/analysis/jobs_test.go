@@ -1501,3 +1501,54 @@ func TestRerunRechecksSavedAnswerBeforePaying(t *testing.T) {
 		t.Fatalf("status %s", row.Status)
 	}
 }
+
+// A new stage version changes our checks, not the question. It must reuse the
+// answer already bought, but never one from another reader's private copy, a
+// different request, or a job whose retry covered only part of the range.
+func TestNewStageVersionReusesSavedAnswer(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t, &fakeTransport{handler: func(int, *http.Request, []byte) (*http.Response, error) {
+		return completedResponse(`{"name":"Wren"}`), nil
+	}})
+	scope, analysisID := h.book(t, "alice")
+	spec := specFor(scope, analysisID, "FULLSOURCE versions")
+	if _, err := h.st.Run(ctx, spec); err != nil || h.ft.count() != 1 {
+		t.Fatal(err, h.ft.count())
+	}
+	next := spec
+	next.StageVersion = "v2"
+	out, err := h.st.Run(ctx, next)
+	if err != nil || h.ft.count() != 1 || out.ChargeRef != "" || string(out.Projection) != `{"name":"Wren"}` {
+		t.Fatalf("new version: %+v %v after %d calls", out, err, h.ft.count())
+	}
+
+	prompt := spec
+	prompt.StageVersion, prompt.PromptVersion = "v3", "overview-v2"
+	if _, err := h.st.Run(ctx, prompt); err != nil || h.ft.count() != 2 {
+		t.Fatalf("changed prompt: %v after %d calls, want a new one", err, h.ft.count())
+	}
+	other, otherAnalysis := h.book(t, "bob")
+	bob := specFor(other, otherAnalysis, "FULLSOURCE versions")
+	bob.StageVersion = "v4"
+	if _, err := h.st.Run(ctx, bob); err != nil || h.ft.count() != 3 {
+		t.Fatalf("another reader: %v after %d calls, want a new one", err, h.ft.count())
+	}
+}
+
+func TestNewStageVersionIgnoresPartialAnswer(t *testing.T) {
+	h := newHarness(t, &fakeTransport{handler: func(n int, _ *http.Request, _ []byte) (*http.Response, error) {
+		if n == 1 {
+			return incompleteResponse(), nil
+		}
+		return completedResponse(`{"name":"Wren"}`), nil
+	}})
+	scope, analysisID := h.book(t, "alice")
+	spec := specFor(scope, analysisID, "FULLSOURCE partial")
+	if _, err := h.st.Run(t.Context(), spec); err != nil || h.ft.count() != 2 {
+		t.Fatal(err, h.ft.count())
+	}
+	spec.StageVersion = "v2"
+	if _, err := h.st.Run(t.Context(), spec); err != nil || h.ft.count() != 3 {
+		t.Fatalf("%v after %d calls, want a fresh answer", err, h.ft.count())
+	}
+}

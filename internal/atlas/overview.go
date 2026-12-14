@@ -37,8 +37,11 @@ import (
 
 // Stage and version dimensions of the overview cache key.
 const (
-	StageName    = "overview"
-	StageVersion = "v2" // v2: anchor-based ID derivation (absolute token position).
+	StageName = "overview"
+	// v2: anchor-based ID derivation (absolute token position).
+	// v3: one-place quotes ignore anchors, and whole-work beats keep their
+	// place when a character is dropped. Saved v2 answers are reused.
+	StageVersion = "v3"
 	SchemaName   = "overview"
 )
 

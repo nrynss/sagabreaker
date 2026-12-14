@@ -491,6 +491,44 @@ func (s *Store) CallsForJob(ctx context.Context, owner, jobID string) ([]Call, e
 	return out, rows.Err()
 }
 
+// EarlierReplies returns the saved answers, newest first, that the same
+// request received under another stage version. Everything that shaped the
+// request must match, and so must the owner scope: a private or limited stage
+// never sees another reader's answer, while a whole public edition is shared
+// as its cache is. A job with several attempts is skipped, because a retry
+// after a cut-off answer covers only part of the range.
+func (s *Store) EarlierReplies(ctx context.Context, owner, jobID string) ([][]byte, error) {
+	rows, err := s.db.Reader().QueryContext(ctx, `SELECT r.body
+	 FROM analysis_jobs j JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id
+	 JOIN analyses pa ON pa.work_id=a.work_id
+	 JOIN analysis_jobs p ON p.analysis_id=pa.id AND p.stage=j.stage AND p.stage_version<>j.stage_version
+	  AND p.owner_scope=j.owner_scope AND p.prompt_version=j.prompt_version
+	  AND p.schema_name=j.schema_name AND p.schema_hash=j.schema_hash AND p.model=j.model
+	  AND p.range_lo=j.range_lo AND p.range_hi=j.range_hi
+	  AND p.registry_hash=j.registry_hash AND p.through_chapter=j.through_chapter
+	 JOIN model_calls c ON c.job_id=p.id JOIN raw_replies r ON r.call_id=c.id
+	 LEFT JOIN inference_charges ch ON ch.ref=c.id
+	 WHERE j.id=? AND a.owner=? AND w.erasing=0 AND j.owner_scope<>''
+	 AND (pa.owner=a.owner OR w.public=1 AND j.owner_scope='public')
+	 AND (ch.ref IS NULL OR ch.actual IS NOT NULL)
+	 AND (SELECT count(*) FROM model_calls o WHERE o.job_id=p.id)=1
+	 AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner IN (a.owner,pa.owner) AND eo.work_id=a.work_id AND eo.state<>'done')
+	 ORDER BY c.rowid DESC LIMIT 5`, jobID, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out [][]byte
+	for rows.Next() {
+		var b []byte
+		if err := rows.Scan(&b); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 // A pending charge alone makes an attempt uncertain, even when a raw
 // reply was saved: admission records some outcomes (for example a
 // usage-less incomplete response) as pending despite holding the reply,

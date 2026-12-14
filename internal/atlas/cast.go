@@ -431,6 +431,20 @@ func tokenText(toks []wordToken) string {
 // messages name positions and local keys only, never quote text. The
 // returned counts tally every evidence resolution attempted.
 func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []byte) (Overview, candidate, evidence.Counts, error) {
+	return parseCandidateScoped(analysisID, doc, through, false, raw)
+}
+
+// parseCandidateScoped is parseCandidate with two rules relaxed when whole is
+// set, that is when the reader has the whole work and nothing can be spoiled:
+//   - a chapter number past the last indexed chapter is treated as no hint. The
+//     model counts the headings it reads, and some editions are indexed as a
+//     single chapter;
+//   - a beat naming a dropped character loses that reference, not its place.
+//
+// Under a limit both stay strict: a name that fails grounding may be one the
+// model knows from outside the permitted text, and the beat's paraphrased
+// title could repeat it.
+func parseCandidateScoped(analysisID string, doc *ingest.Document, through int, whole bool, raw []byte) (Overview, candidate, evidence.Counts, error) {
 	var empty Overview
 	var emptyCand candidate
 	var counts evidence.Counts
@@ -447,6 +461,28 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 	if len(cand.Characters) == 0 || len(cand.Characters) > MaxCharacters ||
 		len(cand.Beats) > MaxBeats || len(cand.Threads) > MaxThreads {
 		return empty, emptyCand, counts, fieldErr("cast size out of bounds")
+	}
+
+	if whole {
+		inRange := func(chapter *int) {
+			if *chapter > through {
+				*chapter = 0
+			}
+		}
+		for i := range cand.Characters {
+			c := &cand.Characters[i]
+			inRange(&c.FirstChapter)
+			for j := range c.Aliases {
+				inRange(&c.Aliases[j].Chapter)
+			}
+		}
+		for i := range cand.Beats {
+			inRange(&cand.Beats[i].Chapter)
+			inRange(&cand.Beats[i].RevealChapter)
+		}
+		for i := range cand.Threads {
+			inRange(&cand.Threads[i].Chapter)
+		}
 	}
 
 	// Normalized chapter tokens for canonical-name grounding. Presence
@@ -717,20 +753,25 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 		// limit and must not precede the supporting quote's chapter:
 		// the reader cannot learn a beat before its anchoring passage.
 		reveal := b.RevealChapter
-		if reveal == 0 {
+		if reveal == 0 || whole && reveal < passage.Chapter {
 			reveal = passage.Chapter
 		}
 		if reveal < passage.Chapter {
 			droppedBeats[b.Key] = true
 			continue
 		}
-		// Cascade: a beat referencing a dropped character is dropped.
+		// Cascade: a beat referencing a dropped character is dropped, or
+		// loses only that reference when the reader has the whole work.
 		// References to keys that never existed in the candidate, and
 		// duplicate refs, stay fatal.
 		dropBeat := false
 		seen := make(map[string]bool, len(b.CharacterKeys))
+		filteredChars := make([]string, 0, len(b.CharacterKeys))
 		for _, k := range b.CharacterKeys {
 			if droppedChars[k] {
+				if whole {
+					continue
+				}
 				dropBeat = true
 				break
 			}
@@ -741,6 +782,7 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 				return empty, emptyCand, counts, fieldErr("beat %q duplicates character %q", b.Key, k)
 			}
 			seen[k] = true
+			filteredChars = append(filteredChars, k)
 		}
 		if dropBeat {
 			droppedBeats[b.Key] = true
@@ -764,7 +806,7 @@ func parseCandidate(analysisID string, doc *ingest.Document, through int, raw []
 			filteredThreads = append(filteredThreads, k)
 		}
 		beats = append(beats, beatWork{idx: i, passage: passage, reveal: reveal,
-			charKeys: b.CharacterKeys, threadKeys: filteredThreads})
+			charKeys: filteredChars, threadKeys: filteredThreads})
 	}
 	// Thread cascade: a thread referenced by candidate beats but by no
 	// surviving beat is dropped; standalone threads (no candidate beat
@@ -1118,7 +1160,7 @@ func parsePublished(analysisID string, doc *ingest.Document, through, effectiveT
 	if err != nil {
 		return empty, emptyCand, counts, fieldErr("candidate rebuild")
 	}
-	ov, cand2, counts2, err := parseCandidate(analysisID, doc, through, rawCand)
+	ov, cand2, counts2, err := parseCandidateScoped(analysisID, doc, through, effectiveThrough == 0, rawCand)
 	if err != nil {
 		return empty, emptyCand, counts2, err
 	}
@@ -1190,9 +1232,9 @@ func transformOverview(analysisID string, doc *ingest.Document, through, effecti
 		if mErr != nil {
 			return nil, fieldErr("candidate rebuild")
 		}
-		ov, cand, _, err = parseCandidate(analysisID, doc, through, rawCand)
+		ov, cand, _, err = parseCandidateScoped(analysisID, doc, through, effectiveThrough == 0, rawCand)
 	} else {
-		ov, cand, _, err = parseCandidate(analysisID, doc, through, raw)
+		ov, cand, _, err = parseCandidateScoped(analysisID, doc, through, effectiveThrough == 0, raw)
 	}
 	if err != nil {
 		return nil, err
