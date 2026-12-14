@@ -3101,9 +3101,10 @@ unchanged. Ledger **57 before and after the deploy itself**.
 
 ### Long extraction cutoff (T9.14, #98)
 
-Code change only. Nothing was deployed, no provider call was made, and no
-production row was read or changed. The live confirmation and the
-reconciliation below both need the owner's approval.
+Not deployed, and no production row was read or changed. A live run from a
+development machine on 2026-12-14 passed the old cutoff and was saved (see
+"Live result" below). Deploying and the reconciliation below still need the
+owner's approval.
 
 #### Cause
 
@@ -3159,7 +3160,7 @@ connection stayed silent until the whole answer was ready.
   gives no such limit. This is the main alternative that the offline evidence
   cannot exclude, and streaming would not fix it.
 
-**Only a live run can show**
+**Only a live run could show** (answered under "Live result")
 
 - that SubQ accepts `stream: true` together with a strict `json_schema`
   (its documentation implies this but never states it);
@@ -3202,6 +3203,28 @@ If a run fails, read the stage `error`:
 | `elapsed` near 341 s with a small `silent` | A total time limit, so the idle explanation is wrong |
 | `class=deadline`, `elapsed` near 15 m | Our own limit in `Client.Do` |
 | `provider failure`, with a status in the charge row | Rejected or failed by the provider, not a lost connection |
+
+#### Live result (2026-12-14)
+
+Run with the owner's approval at revision `82487a1` from a development
+machine, with a separate local data directory. Production was not involved.
+
+| Call | Input | Cached | Output | Reasoning | Time | Outcome |
+|---|---|---|---|---|---|---|
+| Small streamed extraction 1 | 3388 | 0 | 98 | 90 | 14.1 s for both | passed the schema |
+| Small streamed extraction 2 | 3388 | 3328 | 64 | 56 | (same run) | passed the schema |
+| Sherlock Holmes overview, whole work | 148010 | 0 | 28609 | 21600 | 379 s | committed rev1, 20 characters, one call |
+
+- SubQ accepts `stream: true` with a strict `json_schema`.
+- A call longer than 341 s completed and was saved. Sherlock Holmes had failed
+  at that point twice when unstreamed. This rules out a fixed total time limit
+  near 341 s and fits the idle explanation. Keepalive arrival was not recorded
+  separately, so the edge closing silent connections remains an inference.
+- The 379 s covers the whole tool run, including a local import of under a
+  second.
+- The local charge closed at 0 under the `free` rate card, which says nothing
+  about what SubQ billed.
+- Not shown: the same result from the production host, or for a larger book.
 
 #### Reconciling the uncertain runs (owner approval required)
 
@@ -3264,4 +3287,5 @@ Known attempts, by billing reference:
 #### Still open
 
 Sherlock Holmes, Dracula and The Count of Monte Cristo still have no saved
-atlas. #98 stays open until the steps above are done.
+atlas in production. #98 stays open until this is deployed, the pending runs
+are reconciled and those atlases are built.
