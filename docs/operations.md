@@ -329,6 +329,10 @@ Observed behaviour (from `internal/savant`, `internal/analysis`,
   usage records first; only then resolve the pending charge.
   A capped output can still have incurred charges; narrower
   follow-ups reserve separately.
+  For a lost connection, the service log (`provider call outcome
+  unknown`) and the stage's `error` column give the phase, error
+  class and timings; see
+  [T9.14](#long-extraction-cutoff-t914-98) for how to read them.
 - **Budget exhaustion.** `ReserveCharge` checks the day pool
   (public/reader/work/admin limits) and the priced upper bound
   *before* dispatch and refuses with `ErrOverBudget` — no
@@ -3094,3 +3098,158 @@ unchanged. Ledger **57 before and after the deploy itself**.
   store cases for fresh/open-over-demo/wrong-work silence
   and same-work through-change announcing + clearing, and
   the Go index response echoing `public:true`/`false`.
+
+### Long extraction cutoff (T9.14, #98)
+
+Code change only. Nothing was deployed, no provider call was made, and no
+production row was read or changed. The live confirmation and the
+reconciliation below both need the owner's approval.
+
+#### Cause
+
+The most likely cause is the network edge in front of the SubQ API, AWS
+Global Accelerator, closing connections that carry no data for 340 seconds.
+Extraction requests were sent with `"stream": false`, so after the upload the
+connection stayed silent until the whole answer was ready.
+
+**Established**
+
+- All five failed precompute runs stopped at a wall time of 5m41s (341 s).
+  The book sizes differed by almost five times (575,339 to 2,700,727
+  bytes). Every committed run with a recorded time took less than 340 s, the longest being
+  Dracula at 5m04s (304 s).
+- On 2026-12-14 `api.subq.ai` resolved, from a development machine, to
+  `99.83.234.4` and `52.223.4.14`. Amazon's published
+  [address ranges](https://ip-ranges.amazonaws.com/ip-ranges.json) list both
+  under `GLOBALACCELERATOR`. This was a DNS lookup only.
+- AWS [documents](https://docs.aws.amazon.com/global-accelerator/latest/dg/introduction-how-it-works.html)
+  a 340-second TCP idle timeout for Global Accelerator. It cannot be changed,
+  and TCP keepalive packets do not extend it. At least one byte of data must
+  cross the connection within the window.
+- Our client did not set the limit. `Client.Do` allows 15 minutes and reports
+  its expiry as a deadline, not as `unconfirmed transport outcome`. Go's
+  default transport has no response header timeout. Its 90-second
+  `IdleConnTimeout` covers only pooled connections with no request in flight.
+  It sends no HTTP/2 pings by default. It does send TCP keepalives every
+  30 seconds, which is the kind of traffic AWS says does not count.
+- The two round 1 failures recorded `http_status` 0, so the connection was
+  lost before any response headers arrived. A provider timeout returned as
+  HTTP 504 would have been recorded as a status.
+- A local test reproduces the failure: a proxy that drops idle connections
+  ends a silent call with the same error. A streamed call with keepalive
+  comments runs to three times the cutoff and succeeds.
+
+**Inferred**
+
+- That Global Accelerator closed these particular connections. The match is
+  close: 340 s of silence plus about a second for startup and upload is
+  5m41s. No packet capture or error detail from the failed runs exists,
+  because the client discarded the error.
+- That production reaches the same edge. The containers use Docker bridge
+  networking, and Traefik handles only inbound traffic. No outbound proxy
+  appears in the documented settings. The host itself was not checked.
+
+**Considered less likely**
+
+- Docker or host NAT. The keepalives every 30 seconds should keep such an
+  entry alive, and nothing documented there matches 340 s.
+- Unanswered TCP keepalives. Go gives up about 300 s after the last reply, so
+  the path would have had to fail about 40 s into every run.
+- A fixed limit on total request time at the provider. SubQ's documentation
+  gives no such limit. This is the main alternative that the offline evidence
+  cannot exclude, and streaming would not fix it.
+
+**Only a live run can show**
+
+- that SubQ accepts `stream: true` together with a strict `json_schema`
+  (its documentation implies this but never states it);
+- that the documented 15-second keepalive comments really arrive throughout a
+  long extraction;
+- that a request longer than 340 s completes and is saved.
+
+#### Change
+
+Every request is now streamed. Extraction deltas stay private, and nothing is
+saved until the completed event, its usage and the schema check all pass. A
+lost connection keeps its charge pending and its stage `uncertain`, as before,
+and is never replayed. The failure text now records the phase, error class and
+timings. The request contract is in [provider.md](provider.md).
+
+#### Live confirmation (owner approval required)
+
+Agree the number of paid calls and the budget first. Run one step at a time
+and stop at the first failure. Never repeat a failed call without a new
+approval.
+
+1. Run the two-request check in [provider.md](provider.md#live-availability-and-cache-check)
+   from this revision. It sends two small streamed extractions. If they fail
+   with HTTP 400, the provider does not accept the combination: stop here.
+2. Back up, deploy this revision, and stop the main service as described under
+   "Corpus import and precompute".
+3. Reconcile the edition you are about to run (next section).
+4. Dry-run Sherlock Holmes, then run it alone with `-execute -precompute` and
+   the approved `-budget-nanos`. Record the wall time and token usage.
+5. If it commits, do the same for Dracula, then The Count of Monte Cristo.
+6. Restart the service. Record every result here, including failures. The
+   "longer than 6 minutes" condition in #98 is met only if one of these runs
+   actually took that long.
+
+If a run fails, read the stage `error`:
+
+| What it shows | Meaning |
+|---|---|
+| `silent` near 340 s | Still an idle cutoff: the keepalives did not arrive |
+| `elapsed` near 341 s with a small `silent` | A total time limit, so the idle explanation is wrong |
+| `class=deadline`, `elapsed` near 15 m | Our own limit in `Client.Do` |
+| `provider failure`, with a status in the charge row | Rejected or failed by the provider, not a lost connection |
+
+#### Reconciling the uncertain runs (owner approval required)
+
+Known attempts, by billing reference:
+
+| Run | Reference | State recorded in this document |
+|---|---|---|
+| Sherlock, round 1 | `e61f3974e2d8207d7b1e4e720a73141b` | Closed as 0 by the operator. No provider confirmation is recorded |
+| Monte Cristo, round 1 | `df6f1071492cc63383bc9f6b4d30c63d` | Pending; its work was deleted |
+| Dracula, round 2 | `0d6d1c52e6d8118d85cea8b0e8d76c8f` | Pending |
+| Sherlock, round 2 | `eff7ffe418b6b2b5aaeafed3db593dfe` | Pending |
+| Monte Cristo, round 2 | `cde1b88170cfc32cf049177070d46689` | Pending |
+| Monte Cristo, opened in the UI (T9.5) | not recorded | Pending |
+
+1. Back up, stop the service, and list what is open:
+
+   ```sql
+   SELECT ref, day, http_status, request_id, response_id, estimate
+   FROM inference_charges WHERE actual IS NULL ORDER BY day, ref;
+   ```
+
+2. Match each row to the usage in the SubQ console by time and model. These
+   attempts have no request ID, so ask SubQ support if the console is not
+   conclusive. Never send an API key or book text.
+3. If the provider confirms that an attempt was not billed, close it at zero:
+
+   ```sql
+   UPDATE inference_charges SET actual = 0
+   WHERE ref = '<ref>' AND actual IS NULL;
+   ```
+
+4. If it was billed, store the confirmed counts. `actual` uses the rates saved
+   in the row:
+
+   ```sql
+   UPDATE inference_charges
+   SET input = <in>, cached = <cached>, output = <out>, reasoning = <reasoning>,
+       actual = (<in> - <cached>) * input_rate + <cached> * cached_rate + <out> * output_rate
+   WHERE ref = '<ref>' AND actual IS NULL;
+   ```
+
+5. If neither can be confirmed, leave the row pending. The free rate card sets
+   the local price to 0, but that does not show what the provider charged.
+6. Check that each update changed exactly one row, then record the evidence
+   here. Once its charge is closed, a stage can run again under a new
+   reference, and that run is a new paid call.
+
+#### Still open
+
+Sherlock Holmes, Dracula and The Count of Monte Cristo still have no saved
+atlas. #98 stays open until the steps above are done.
