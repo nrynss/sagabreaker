@@ -179,6 +179,8 @@ func classify(err error) string {
 // A cancelled or expired call is reported as such, with its diagnosis.
 func endedBy(ctx context.Context, err error) error {
 	if e, ok := errors.AsType[*TransportError](err); ok {
+		// Our own hangup can surface as any read error, even a clean EOF.
+		e.Class = classify(ctx.Err())
 		e.causes = []error{ctx.Err()}
 		return e
 	}
