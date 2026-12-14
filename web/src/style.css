@@ -993,7 +993,8 @@ dialog.peek-warning .actions button:hover {
   .tabs.recessed button {
     height: 38px;
     font-size: 12.5px;
-    opacity: 0.72;
+    /* No opacity: --dim on the page surface already clears 4.5:1,
+       while .72 dropped recessed tab labels to ~3.1:1 (1.4.3). */
   }
 }
 .work {
@@ -1040,6 +1041,63 @@ mark.highlight {
   }
   .tools {
     gap: 1px;
+  }
+}
+/* 200% zoom on a 390px phone is ~195 CSS px (1.4.10 Reflow). Keep the
+   header chrome, reading head and phone tablist inside the viewport:
+   everything may shrink, wrap and wrap its text, but nothing scrolls in
+   two dimensions. Above 240px the normal phone layout is untouched. */
+@media (max-width: 240px) {
+  header {
+    gap: 6px;
+    padding: 0 8px;
+  }
+  .work {
+    max-width: none;
+  }
+  .tools {
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .library-link {
+    padding: 7px;
+  }
+  .icon,
+  .arrows button {
+    width: 32px;
+    height: 32px;
+  }
+  .reading-head {
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 8px 10px;
+  }
+  .reading-head .label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .head-actions {
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .arrows {
+    gap: 2px;
+  }
+  .tabs button {
+    min-width: 0;
+    gap: 2px;
+    overflow-wrap: anywhere;
+  }
+  /* Match the recessed selector's specificity so this wins at 200%.
+     10 CSS px is still 20 physical px, and keeps "Contents" on one line
+     in the 195px-wide tab strip. */
+  .tabs.recessed button {
+    font-size: 10px;
+  }
+  .tabs button svg {
+    display: none;
   }
 }
 /* The public library shelf now lives on the landing page

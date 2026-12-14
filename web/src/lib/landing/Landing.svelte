@@ -620,7 +620,9 @@
   }
   .cards {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    /* At 200% zoom a phone is ~195 CSS px: a fixed 250px track would
+       clip the cards sideways (1.4.10). */
+    grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr));
     gap: 16px;
   }
   .card {
@@ -777,6 +779,26 @@
     }
     .landing-footer {
       order: 8;
+    }
+  }
+  /* 200% zoom on a phone (≤240 CSS px): long words and CTA labels must
+     wrap instead of forcing the landing scroll container sideways. */
+  @media (max-width: 240px) {
+    .landing-inner {
+      padding-inline: 12px;
+    }
+    .hero h1,
+    h2,
+    .section-lede,
+    .steps h3,
+    .savant-points h3,
+    .savant-points p,
+    .card h3,
+    .card-meta {
+      overflow-wrap: anywhere;
+    }
+    .cta {
+      padding-inline: 12px;
     }
   }
 </style>
