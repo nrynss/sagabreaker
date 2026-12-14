@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 410" width="640" height="729" role="img" aria-labelledby="architecture-system-title architecture-system-desc">
+  <title id="architecture-system-title">The whole system</title>
+  <desc id="architecture-system-desc">Four blocks, top to bottom. Your browser, the reader, sits at the top. Below it the Go service, which applies your limit, checks quotes and saves results. In the middle, drawn larger than the rest, SubQ Savant, the model, which reads the whole permitted text in one call. At the bottom, side by side, SQLite, holding works, chapters, the atlas, quotes and charges, and the stored originals, the book text you opened. Arrows join the browser to the service and the service to Savant; a line down the left edge joins the service to the two stores.</desc>
+  <style>
+    .box { fill: #faf8f2; stroke: #dfdbd1; }
+    .savant { fill: #f8eade; stroke: #ac472b; stroke-width: 2; }
+    .savant-inner { fill: none; stroke: #ac472b; stroke-width: 1; }
+    .arrow { stroke: #67685f; stroke-width: 1.5; fill: none; }
+    .head { fill: #67685f; }
+    text { font-family: 'DM Sans Variable', 'DM Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif; font-size: 12.5px; fill: #282c28; }
+    .strong { font-weight: 600; font-size: 14px; }
+    .big { font-weight: 600; font-size: 16px; }
+    .small { font-size: 11.5px; }
+    .dim { fill: #67685f; }
+    @media (prefers-color-scheme: dark) {
+      .box { fill: #1c211f; stroke: #434b44; }
+      .savant { fill: #443129; stroke: #ffab87; }
+      .savant-inner { stroke: #ffab87; }
+      .arrow { stroke: #b9c1b7; }
+      .head { fill: #b9c1b7; }
+      text { fill: #f5f1e4; }
+      .dim { fill: #b9c1b7; }
+    }
+  </style>
+  <defs>
+    <marker id="architecture-system-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" class="head" />
+    </marker>
+  </defs>
+
+  <rect class="box" x="40" y="16" width="300" height="60" rx="9" />
+  <text class="strong" x="52" y="41">Your browser</text>
+  <text x="52" y="61">the reader: book text, atlas, Ask</text>
+
+  <path class="arrow" d="M190 76V104" marker-start="url(#architecture-system-arrow)" marker-end="url(#architecture-system-arrow)" />
+  <text class="small dim" x="202" y="94">asks, answers</text>
+
+  <rect class="box" x="40" y="104" width="300" height="60" rx="9" />
+  <text class="strong" x="52" y="129">Go service &#8212; one binary</text>
+  <text x="52" y="149">applies the limit, checks quotes, saves</text>
+
+  <path class="arrow" d="M190 164V196" marker-start="url(#architecture-system-arrow)" marker-end="url(#architecture-system-arrow)" />
+  <text class="small dim" x="202" y="184">permitted text + question</text>
+
+  <rect class="savant" x="40" y="196" width="300" height="92" rx="9" />
+  <rect class="savant-inner" x="45" y="201" width="290" height="82" rx="6" />
+  <text class="big" x="52" y="226">SubQ Savant</text>
+  <text x="52" y="247">the model &#183; 4M-token window</text>
+  <text x="52" y="267">reads the whole permitted text in one call</text>
+
+  <path class="arrow" d="M40 134H22V353H40" marker-end="url(#architecture-system-arrow)" />
+
+  <rect class="box" x="40" y="320" width="145" height="66" rx="9" />
+  <text class="strong" x="52" y="344">SQLite</text>
+  <text class="small" x="52" y="362">works, chapters,</text>
+  <text class="small" x="52" y="377">atlas, quotes, charges</text>
+
+  <rect class="box" x="195" y="320" width="145" height="66" rx="9" />
+  <text class="strong" x="207" y="344">Stored originals</text>
+  <text class="small" x="207" y="362">the book text</text>
+  <text class="small" x="207" y="377">you opened</text>
+</svg>

@@ -19,6 +19,7 @@
     X,
   } from '@lucide/svelte'
   import Landing from './lib/landing/Landing.svelte'
+  import Architecture from './lib/architecture/Architecture.svelte'
   import Atlas from './lib/Atlas.svelte'
   import {
     AtlasApiError,
@@ -155,8 +156,17 @@
   // page with no work open. A host deep link (?state= / ?analysis_id=)
   // implies a work is already open and lands in the reader directly.
   const deepLink = new URLSearchParams(location.search)
-  let view = $state<'landing' | 'reader'>(
-    deepLink.has('analysis_id') || deepLink.has('state') ? 'reader' : 'landing',
+  // /architecture is a page of its own. Both the embedded static handler and
+  // the dev server answer that extensionless path with this shell, so a
+  // direct visit lands here; it wins over a deep link, which means nothing
+  // on that address.
+  const architectureRoute = /^\/architecture\/?$/.test(location.pathname)
+  let view = $state<'landing' | 'reader' | 'architecture'>(
+    architectureRoute
+      ? 'architecture'
+      : deepLink.has('analysis_id') || deepLink.has('state')
+        ? 'reader'
+        : 'landing',
   )
   let imported = $state<Work>()
   // True when the currently imported work arrived as an EPUB upload
@@ -1519,7 +1529,7 @@
     class="brand"
     aria-label="Sagabreaker home"
     title="Sagabreaker home"
-    onclick={goLanding}
+    onclick={() => (view === 'architecture' ? location.assign('/') : goLanding())}
   >
     <svg width="31" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
       <path d="M2 6q8 0 12 5v17Q8 24 2 24Zm28 0q-8 0-12 5v17q6-4 12-4Z" fill="currentColor" />
@@ -2019,6 +2029,8 @@
     {/if}
   </div>
 </div>
+{:else if view === 'architecture'}
+  <Architecture />
 {:else}
   <Landing
     bundledTitle={books[0]?.title ?? null}
