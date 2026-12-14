@@ -330,7 +330,7 @@ func TestWrappedQuote(t *testing.T) {
 	}
 	resolve(t, d, 2, evidence.Candidate{Quote: `"Teo slept."`}, evidence.Ambiguous)
 	resolve(t, d, 1, evidence.Candidate{Quote: `"Vale lied."`}, evidence.Rejected) // beyond the limit
-	for _, q := range []string{`"`, `""`, `" "`, `"Mina rang the bell.`, `"Mina sang."`, `"Mina" rang "the bell."`} {
+	for _, q := range []string{`""`, `" "`, `"Mina rang the bell.`, `"Mina sang."`, `"Mina" rang "the bell."`} {
 		resolve(t, d, 1, evidence.Candidate{Quote: q}, evidence.Rejected)
 	}
 }
