@@ -3393,3 +3393,24 @@ Known attempts, by billing reference:
 Sherlock Holmes, Dracula and The Count of Monte Cristo still have no saved
 atlas in production. #98 stays open until this is deployed, the pending runs
 are reconciled and those atlases are built.
+
+### Atlases that lost good answers (2026-12-14)
+
+Production answers from Savant were mostly verbatim, but our checks threw much
+of them away: Hamlet and Faraday kept no beats at all, Huckleberry Finn 2 of 50.
+
+- A quote that occurs exactly once no longer needs matching anchors (#106), and
+  one added pair of quotation marks around it is ignored (#108).
+- For the whole work only, a chapter number past the last indexed chapter counts
+  as no hint, and a beat keeps its place when one of its characters is dropped.
+  Under a reader's limit both stay strict, because a name that is not in the
+  permitted text may come from the model's own knowledge of the book.
+- A stage that failed our checks, or one under a new stage version that has not
+  been sent yet, first rechecks the saved answer to the same request
+  (`Store.EarlierReplies`) and pays only if none passes. Answers are shared
+  between readers only for a whole public edition, like its cache.
+- The overview is stage version v3. Opening a public book rebuilds its atlas
+  from the saved answer. A private book shows its atlas again after the reader
+  presses Start, normally without a new call.
+- The output cap is 65,536 tokens. At 32,768 Dracula and Pride and Prejudice were
+  cut off, and the narrowed retry for Pride and Prejudice returned no beats.

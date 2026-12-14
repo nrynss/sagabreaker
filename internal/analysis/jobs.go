@@ -26,7 +26,7 @@ const StageKind = "stage"
 const (
 	defaultMaxAttempts     = 3
 	maxAttemptsCap         = 8
-	defaultMaxOutputTokens = 32768
+	defaultMaxOutputTokens = 65536
 	commitRetries          = 16
 )
 
@@ -593,29 +593,42 @@ func (s *Stages) make(ctx context.Context, p prepared) (keelcache.Result, error)
 	return keelcache.Result{}, savant.ErrIncomplete
 }
 
-// recheckSaved looks again at the last answer of a stage that failed our own
-// output checks, so an answer already paid for is used when the checks have
-// since been corrected. It returns nil when there is nothing usable and the
+// recheckSaved looks again at answers already paid for, so a correction to our
+// own output checks does not buy them twice. It tries the last answer of a
+// stage that failed those checks, or, for a stage never sent, the answers the
+// same request got under an earlier stage version. It returns nil when there is nothing usable and the
 // caller should go on to a new attempt. Callers must have ruled out a pending
 // charge.
 func (s *Stages) recheckSaved(ctx context.Context, spec Spec, row store.StageJob) ([]byte, error) {
-	if row.Status != store.StageFailed || !strings.HasPrefix(row.Error, savant.ErrOutput.Error()) {
-		return nil, nil
-	}
 	owner := spec.Scope.Owner
 	calls, err := s.db.CallsForJob(ctx, owner, row.ID)
 	if err != nil {
 		return nil, err
 	}
-	if len(calls) == 0 || calls[len(calls)-1].Reply == nil {
-		return nil, nil
+	var replies [][]byte
+	switch {
+	case len(calls) == 0:
+		if replies, err = s.db.EarlierReplies(ctx, owner, row.ID); err != nil {
+			return nil, err
+		}
+	case row.Status == store.StageFailed && strings.HasPrefix(row.Error, savant.ErrOutput.Error()):
+		if last := calls[len(calls)-1].Reply; last != nil {
+			replies = [][]byte{last}
+		}
 	}
-	text, err := savant.SavedText(calls[len(calls)-1].Reply, spec.Schema)
-	if err != nil {
-		return nil, nil
+	var payload []byte
+	for _, reply := range replies {
+		text, err := savant.SavedText(reply, spec.Schema)
+		if err != nil {
+			continue
+		}
+		candidate, err := spec.transformPayload([]byte(text))
+		if err == nil && s.validateLocal(spec, candidate) == nil {
+			payload = candidate
+			break
+		}
 	}
-	payload, err := spec.transformPayload([]byte(text))
-	if err != nil || s.validateLocal(spec, payload) != nil {
+	if payload == nil {
 		return nil, nil
 	}
 	if err := s.checkNotErased(ctx, owner, spec.Scope.WorkID); err != nil {

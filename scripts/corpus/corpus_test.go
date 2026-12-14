@@ -335,12 +335,12 @@ func TestBudgetRefusalLeavesEditionUnwritten(t *testing.T) {
 		t.Fatalf("ledger entry exists for refused edition: %+v", e)
 	}
 	// Per-edition atomicity: with a budget between the Bell
-	// (~1.07M: 8433*10 + 32768*30 at fixture rates and the current
-	// output cap) and Scarlet (~3.58M) fixture upper bounds, Bell
+	// (~2.05M: 8433*10 + 65536*30 at fixture rates and the current
+	// output cap) and Scarlet (~4.56M) fixture upper bounds, Bell
 	// completes and Scarlet is refused unwritten.
 	dataDir2 := t.TempDir()
 	args2 := []string{"-root", root, "-data-dir", dataDir2,
-		"-fixture", "-execute", "-precompute", "-budget-nanos", "2000000"}
+		"-fixture", "-execute", "-precompute", "-budget-nanos", "3000000"}
 	runErr(t, args2, nil, "a-study-in-scarlet")
 	bell, ok := ledgerEntryFor(t, dataDir2, "the-bell-book")
 	if !ok || !bell.Precomputed {
