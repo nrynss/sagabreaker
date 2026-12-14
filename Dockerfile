@@ -9,6 +9,7 @@ RUN cd web && npm ci --no-audit --no-fund
 COPY web ./web
 COPY corpus ./corpus
 COPY testdata/stories ./testdata/stories
+COPY testdata/tokens ./testdata/tokens
 # `npm run build` = svelte-check + vite build -> web/dist. vite.config.ts
 # reads ../corpus/manifest.json and ../testdata/stories/*.txt (verified
 # SHA-256), so those directories must sit beside web/ as they do in the repo.
