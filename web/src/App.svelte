@@ -733,7 +733,11 @@
   // provisioned id as soon as it lands.
   const urlAnalysisId = recapAnalysisIdFromSearch(location.search)
   let remoteAnalysisId = $state(urlAnalysisId)
+  // One analysis serves a reading session, but its stages belong to
+  // the session's current limit. Each limit change is a new revision,
+  // so it must provision again or a public atlas stays pending.
   let provisionedFor = ''
+  const provisionKey = (work: Work) => [work.id, work.session, work.revision].join(':')
   // Reader passcode shared by every gate-protected POST (T8.7 F1):
   // provision, question creation, recap generation, detail
   // promotion. On a passcode-configured deployment the first
@@ -828,7 +832,7 @@
     try {
       const receipt = await provisionAnalysis(work, { start: true, passcode })
       provisionExtraction = receipt.extraction ?? ''
-      provisionedFor = work.id + ':' + work.session
+      provisionedFor = provisionKey(work)
       remoteAnalysisId = receipt.analysis_id
       passcodeNeeded = false
       passcodeRejected = false
@@ -958,7 +962,7 @@
       passcodeRejected = false
       return
     }
-    const key = work.id + ':' + work.session
+    const key = provisionKey(work)
     remoteOpenAttempted = true
     if (urlAnalysisId) {
       remoteAnalysisId = urlAnalysisId
@@ -971,9 +975,10 @@
       return
     }
     if (provisionedFor !== key) {
-      // New work/session: clear the previous analysis id BEFORE any
+      // New work, session or limit: clear the previous analysis id BEFORE any
       // refetch can fire, so no request for this work ever carries
-      // another work's analysis_id.
+      // another work's analysis_id, and nothing loads for a new limit
+      // until its own receipt arrives.
       remoteAnalysisId = ''
       provisionExtraction = ''
       passcodeNeeded = false
