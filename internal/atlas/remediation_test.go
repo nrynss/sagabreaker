@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"reflect"
 	"strings"
@@ -746,11 +745,7 @@ func incompleteResponse() *http.Response {
 		}},
 	}
 	raw, _ := json.Marshal(env)
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"application/json"}},
-		Body:       io.NopCloser(strings.NewReader(string(raw))),
-	}
+	return savant.StreamFixture("", raw)
 }
 
 // Minor: ProviderUsage sums every attempt in the window (shrink retry).

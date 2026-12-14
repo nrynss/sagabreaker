@@ -277,7 +277,7 @@ func TestCancellationAfterDispatchKeepsConfirmedUsage(t *testing.T) {
 	c := config(t)
 	c.Provider.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
 		cancel()
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"partial","status":"incomplete","usage":{"input_tokens":12,"output_tokens":20,"total_tokens":32,"input_tokens_details":{"cached_tokens":2},"output_tokens_details":{"reasoning_tokens":15}}}`))}, nil
+		return savant.StreamFixture("", []byte(`{"id":"partial","status":"incomplete","usage":{"input_tokens":12,"output_tokens":20,"total_tokens":32,"input_tokens_details":{"cached_tokens":2},"output_tokens_details":{"reasoning_tokens":15}}}`)), nil
 	})
 	req := request()
 	req.Schema = &savant.Schema{Name: "record", Definition: []byte(`{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}`)}

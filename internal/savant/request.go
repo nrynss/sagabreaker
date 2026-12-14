@@ -49,7 +49,7 @@ type Request struct {
 	Instructions, Edition, Source, Task string
 	CacheKey                            string
 	MaxOutputTokens                     int
-	Schema                              *Schema // nil for streaming questions
+	Schema                              *Schema // nil for questions
 }
 
 type Budget struct {
@@ -98,7 +98,7 @@ func prepare(req Request) (prepared, error) {
 	payload := map[string]any{
 		"model": Model, "instructions": req.Instructions, "input": string(input),
 		"prompt_cache_key": req.CacheKey, "max_output_tokens": req.MaxOutputTokens,
-		"stream": req.Schema == nil, "reasoning": map[string]string{"effort": "low"},
+		"stream": true, "reasoning": map[string]string{"effort": "low"},
 	}
 	var p prepared
 	if req.Schema != nil {

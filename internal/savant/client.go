@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"io"
 	"math/rand/v2"
 	"mime"
@@ -37,10 +38,19 @@ func New(c Config) (*Client, error) {
 	return &Client{key: c.APIKey, transport: c.Transport, retries: c.Retries}, nil
 }
 
-// Do streams provisional question deltas to emit or returns a strict
-// extraction (Schema set and emit nil). Discard drafts on any error.
-// Transport failures, malformed outputs and incomplete responses are never
-// replayed: each could already represent a charged request.
+// Do sends one request and waits for its terminal event. Every request is
+// streamed, so a long answer does not leave the connection silent.
+//
+// A question (Schema nil, emit set) passes provisional deltas to emit.
+// Discard them on any error. An extraction (Schema set, emit nil) publishes
+// nothing provisional: its deltas stay private, and Result.Text is set only
+// after a matching completed event with valid usage and a schema-valid answer.
+//
+// A TransportError means the outcome is unknown. Transport failures, provider
+// failures, malformed outputs and incomplete responses are never replayed here,
+// and callers must not replay them either: each could already be a charged
+// request. Result.Usage confirms what an attempt cost, and only HTTP 429 is
+// documented as free.
 func (c *Client) Do(ctx context.Context, req Request, emit func(string) error) (Result, error) {
 	if (req.Schema == nil) != (emit != nil) {
 		return Result{}, ErrInvalid
@@ -59,7 +69,7 @@ func (c *Client) Do(ctx context.Context, req Request, emit func(string) error) (
 		err := c.attempt(ctx, p, emit, &out)
 		if ctx.Err() != nil {
 			out.Text = ""
-			return out, ctx.Err()
+			return out, endedBy(ctx, err)
 		}
 		if out.HTTPStatus != 429 || attempt > c.retries {
 			return out, err
@@ -75,26 +85,25 @@ func (c *Client) Do(ctx context.Context, req Request, emit func(string) error) (
 }
 
 func (c *Client) attempt(ctx context.Context, p prepared, emit func(string) error, out *Result) error {
-	req, err := http.NewRequestWithContext(ctx, "POST", endpoint+"responses", bytes.NewReader(p.body))
+	probe := newProbe()
+	req, err := http.NewRequestWithContext(probe.trace(ctx), "POST", endpoint+"responses", bytes.NewReader(p.body))
 	if err != nil {
 		return ErrInvalid
 	}
+	// Without GetBody, net/http cannot rewind and resend a written body.
 	req.GetBody = nil
 	if c.key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	accept := "application/json"
-	if emit != nil {
-		accept = "text/event-stream"
-	}
-	req.Header.Set("Accept", accept)
+	req.Header.Set("Accept", "text/event-stream")
 	// RoundTrip never follows redirects or sends credentials to another host.
 	reply, err := c.transport.RoundTrip(req)
 	if err != nil {
-		return ErrTransport
+		return probe.fail(out, err)
 	}
 	defer reply.Body.Close()
+	probe.headers()
 	out.HTTPStatus = reply.StatusCode
 	out.RequestID = reply.Header.Get("X-Request-ID")
 	if reply.StatusCode != http.StatusOK {
@@ -111,27 +120,23 @@ func (c *Client) attempt(ctx context.Context, p prepared, emit func(string) erro
 		return ErrFailed
 	}
 	kind, _, err := mime.ParseMediaType(reply.Header.Get("Content-Type"))
-	if err != nil || kind != accept {
+	if err != nil || kind != "text/event-stream" {
 		return ErrMalformed
 	}
 	if reply.ContentLength > MaxResponseBytes {
 		return ErrResponseSize
 	}
-	body := &io.LimitedReader{R: reply.Body, N: MaxResponseBytes + 1}
-	if emit != nil {
-		err = p.stream(ctx, out, body, emit)
-		if body.N == 0 {
-			out.Text = ""
-			return ErrResponseSize
-		}
-		return err
-	}
-	raw, err := io.ReadAll(body)
-	if err != nil {
-		return ErrTransport
-	}
+	body := &io.LimitedReader{R: probe.watch(reply.Body), N: MaxResponseBytes + 1}
+	err = p.stream(ctx, out, body, emit)
 	if body.N == 0 {
+		out.Text = ""
 		return ErrResponseSize
 	}
-	return p.finish(out, raw, "", "")
+	if broken, ok := errors.AsType[*readError](err); ok {
+		if broken.err == errNoTerminal {
+			return probe.fail(out, broken.err, ErrIncomplete)
+		}
+		return probe.fail(out, broken.err)
+	}
+	return err
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"errors"
 	"io"
 	"strings"
 )
@@ -75,7 +76,7 @@ func (p prepared) finish(out *Result, raw []byte, event, streamed string) error 
 	out.Raw = raw
 	var r response
 	if json.Unmarshal(raw, &r) != nil || r.ID == "" || len(r.ID) > 256 || r.Model != "" && r.Model != Model ||
-		(out.ResponseID != "" && r.ID != out.ResponseID) || (event != "" && event != "response."+r.Status) {
+		(out.ResponseID != "" && r.ID != out.ResponseID) || event != "response."+r.Status {
 		return ErrMalformed
 	}
 	out.ResponseID, out.Status, out.Usage = r.ID, r.Status, r.usage()
@@ -116,7 +117,7 @@ func (p prepared) finish(out *Result, raw []byte, event, streamed string) error 
 		}
 	}
 	text := answer.String()
-	if strings.TrimSpace(text) == "" || event != "" && text != streamed {
+	if strings.TrimSpace(text) == "" || text != streamed {
 		return ErrMalformed
 	}
 	if p.schema != nil {
@@ -135,6 +136,14 @@ type frame struct {
 	Response jsontext.Value `json:"response"`
 }
 
+var errNoTerminal = errors.New("stream closed without a terminal event")
+
+// readError marks a broken stream, as opposed to a malformed one. The client
+// turns it into a TransportError and drops the underlying text.
+type readError struct{ err error }
+
+func (e *readError) Error() string { return "savant: stream read failed" }
+
 // Allow LF, CRLF, comments and multi-line data. EOF alone never commits an
 // event. The outer reader limits aggregate bytes including ignored events.
 func readEvent(br *bufio.Reader) (frame, error) {
@@ -144,9 +153,9 @@ func readEvent(br *bufio.Reader) (frame, error) {
 		line, err := br.ReadString('\n')
 		if err != nil {
 			if err == io.EOF {
-				return frame{}, ErrIncomplete
+				err = errNoTerminal
 			}
-			return frame{}, ErrTransport
+			return frame{}, &readError{err}
 		}
 		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		if line == "" {
@@ -172,12 +181,16 @@ func readEvent(br *bufio.Reader) (frame, error) {
 	}
 }
 
+// stream accumulates the answer until its terminal event. With a nil emit
+// the draft never leaves this function. Such a call also keeps reading after
+// cancellation for as long as the transport delivers data, because a terminal
+// event already received still settles the charge.
 func (p prepared) stream(ctx context.Context, out *Result, r io.Reader, emit func(string) error) error {
 	br := bufio.NewReader(r)
 	var answer strings.Builder
 	last := -1
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil && emit != nil {
 			return err
 		}
 		f, err := readEvent(br)
@@ -211,6 +224,9 @@ func (p prepared) stream(ctx context.Context, out *Result, r io.Reader, emit fun
 				return ErrMalformed
 			}
 			answer.WriteString(delta)
+			if emit == nil {
+				continue
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}

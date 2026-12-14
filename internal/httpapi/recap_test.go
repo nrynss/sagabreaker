@@ -262,11 +262,7 @@ func (f *recapBlockTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		}},
 	}
 	raw, _ := json.Marshal(env)
-	return &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"req_local"}},
-		Body:       io.NopCloser(strings.NewReader(string(raw))),
-	}, nil
+	return savant.StreamFixture("req_local", raw), nil
 }
 
 func (f *recapBlockTransport) count() int {
