@@ -534,3 +534,15 @@ it('says when the overview was read in parts and which chapters failed', async (
   await view.rerender({ ...props, data: withParts('failed', 'failed') })
   expect(await screen.findByText(/chapters 3 to 4 could not be read/)).toBeTruthy()
 })
+
+it('explains a failed atlas instead of only naming the stage', async () => {
+  const data = fixtureExplorerData('pending')
+  render(Explorer, {
+    ...wholeProps(),
+    data: { ...data, stages: [{ stage: 'overview', status: 'failed', through_chapter: 2 }] },
+    scopeKey: 'failed',
+    onStartExtraction: async () => {},
+  })
+  expect(await screen.findByText(/did not pass our checks, or never arrived/)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Start atlas extraction' })).toBeTruthy()
+})
