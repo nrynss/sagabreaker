@@ -63,11 +63,11 @@ it('renders the hero, sections and calls to action', async () => {
   expect(screen.getByText(/hypotheses to check, not verdicts/)).toBeTruthy()
   // The demo film is present with poster + source, no autoplay.
   const video = document.querySelector('video')!
-  expect(video.getAttribute('src')).toBe('/demo.mp4')
-  expect(video.getAttribute('poster')).toBe('/posters/demo-poster.png')
+  expect(video.getAttribute('src')).toBe('/demo-mahabharata.mp4')
+  expect(video.getAttribute('poster')).toBe('/posters/demo-mahabharata.png')
   expect(video.hasAttribute('autoplay')).toBe(false)
   expect(video.hasAttribute('controls')).toBe(true)
-  expect(screen.getByText(/Recorded on the live site, about two minutes/)).toBeTruthy()
+  expect(screen.getByText(/Recorded on the live site, two minutes, with music/)).toBeTruthy()
   await screen.findByRole('button', { name: 'Open The Count of Monte Cristo' })
 })
 
