@@ -178,6 +178,17 @@
   // existing Book-ID flow (openWork by id); the bundled demo opens
   // the local fixture book. Both flip to the reader and only then
   // switch works, so the reader DOM (chapter scroller) exists.
+  // Opening a work unmounts the landing trigger, so focus would otherwise
+  // land deep in the reader on the next Tab (2.4.3). Move it to the
+  // chapter heading at the top of the reading pane instead. The heading
+  // is focusable (tabindex=-1) and never announced while an opening gate
+  // dialog owns focus.
+  function focusReadingHeading() {
+    void tick().then(() => {
+      if (view !== 'reader' || openingFor || document.querySelector('dialog[open]')) return
+      readingEl?.querySelector<HTMLElement>('.reading-head .label')?.focus()
+    })
+  }
   async function openShelfWork(work: PublicWork) {
     const opened = await openWork({ id: work.id }, 0, new AbortController().signal)
     imported = opened
@@ -186,11 +197,13 @@
     await tick()
     switchWork(books.length)
     finishRemoteOpen(opened)
+    focusReadingHeading()
   }
   async function openBundled() {
     view = 'reader'
     await tick()
     switchWork(0)
+    focusReadingHeading()
   }
   async function handleOpenedWork(work: Work, format: 'epub' | 'text' | 'id') {
     imported = work
@@ -199,6 +212,7 @@
     await tick()
     switchWork(books.length)
     finishRemoteOpen(work)
+    focusReadingHeading()
   }
   // Every remote open — shelf, upload, paste or Book ID — lands here.
   // A remembered answer is applied at once (still behind the gate); a
@@ -1526,7 +1540,10 @@
   {/if}
   <div class="tools">
     {#if view === 'reader'}
-      <button class="library-link" onclick={goLanding}><Library size={17} /><span>Library</span></button>
+      <!-- The word is hidden at <=720px, so the name must live on the button (4.1.2). -->
+      <button class="library-link" aria-label="Library" onclick={goLanding}>
+        <Library size={17} /><span>Library</span>
+      </button>
     {/if}
     <span id="site-account">
       <Account {emailEnabled} {accountEmail} onSignedIn={onAccountSignedIn} onSignedOut={onAccountSignedOut} />

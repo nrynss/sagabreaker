@@ -108,6 +108,10 @@
   let current = $state.raw<Turn>()
   let draft = $state('')
   let literal = $state(false)
+  // 4.1.3: the polite status below announces a *terminal* result only.
+  // Streaming answer tokens never touch this string, so a screen reader
+  // hears one concise message when the answer/citations land, not each token.
+  let announcement = $state('')
   // Each retry can resume an older turn. A distinct attempt also keeps
   // delayed stop errors from affecting a later reconnect of the same ID.
   let active = $state.raw<{ turn: Turn }>()
@@ -138,6 +142,9 @@
     if (!question || busy) return
     if (!literal && askDisabled) return
     draft = ''
+    // Reset between turns so an identical next answer still changes the
+    // live region's text and is announced again.
+    announcement = ''
     const request = literal ? undefined : submission(work, chapter, question)
     turns.push({ question, request, through: request ? work.through : undefined })
     run(turns[turns.length - 1])
@@ -158,6 +165,8 @@
       if (!turn.request) {
         turn.match = await find(work, turn.question, signal)
         if (!turn.match) turn.error = 'No exact match. Try a longer passage or check the spelling.'
+        // A no-match is already an alert; only announce the success here.
+        if (turn.match) announcement = 'Passage found.'
         active = undefined
         scroll()
         return
@@ -178,6 +187,16 @@
             turn.error = undefined
             turn.stopped = stopping && answer.state === 'failed'
             stopping = false
+            // Terminal only: intermediate 'text'/'citations' updates must
+            // not churn the live region with streaming tokens.
+            const verified = answer.citations?.filter((c) => c.status === 'exact').length ?? 0
+            announcement = turn.stopped
+              ? 'Answer stopped.'
+              : answer.state === 'failed'
+                ? 'Answer could not be completed.'
+                : verified
+                  ? `Answer ready. ${verified} verified citation${verified === 1 ? '' : 's'}.`
+                  : 'Answer ready.'
           }
           scroll()
         },
@@ -304,7 +323,9 @@
         {/if}
       {/each}
       {#if answer.state === 'failed'}
-        <p role="status">
+        <!-- Visible outcome only: the single polite status region below is
+             the authoritative announcer (no near-duplicate live nodes). -->
+        <p>
           {turn.stopped
             ? 'Stopped.'
             : answer.reason === 'too_long'
@@ -338,9 +359,14 @@
     {/if}
   {/each}
 </div>
-<div role="status" class="note">
+<!-- One polite status region for the whole question lifecycle: busy text,
+     then a single terminal announcement. Focus stays on the input, which
+     is fine because the result is announced here (4.1.3). -->
+<div role="status" aria-live="polite" aria-atomic="true" class="note">
   {#if busy}
     {literal ? 'Searching…' : stopping ? 'Stopping…' : 'Checking the visible text…'}
+  {:else if announcement}
+    {announcement}
   {:else if current?.answer?.state === 'complete'}
     Answer complete
   {/if}

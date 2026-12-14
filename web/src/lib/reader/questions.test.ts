@@ -421,7 +421,9 @@ it.each(['complete', 'failed'])('clears a failed stop once the answer is %s', as
   await user.click(await screen.findByRole('button', { name: 'Stop' }))
   expect(await screen.findByRole('alert')).toBeTruthy()
   live.emit(state, 3)
-  await screen.findByText(state === 'failed' ? 'The answer could not be completed.' : 'Answer complete')
+  await screen.findByText(
+    state === 'failed' ? 'The answer could not be completed.' : /Answer ready\./,
+  )
   expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull()
 })
@@ -454,6 +456,66 @@ it('turns the limit line into a control and refuses uncertain chapters', async (
   })
   expect(onLimitChange).toHaveBeenLastCalledWith(2)
   expect((await screen.findByRole('alert')).textContent).toContain('uncertain boundary')
+})
+
+it('announces a finished answer with its citation count but never streams tokens', async () => {
+  const user = userEvent.setup()
+  const live = mockLiveAsk({ ...completeSnapshot(work), state: 'running', answer: '' })
+  render(Questions, { work, chapter: 0, read: vi.fn() })
+  await user.type(screen.getByRole('textbox'), 'Where?{Enter}')
+  const status = screen.getByRole('status')
+  expect(status.getAttribute('aria-live')).toBe('polite')
+  expect(status.textContent).toContain('Checking the visible text…')
+  live.emit('text', 3, { text: 'Streaming token' })
+  expect(await screen.findByText('Streaming token')).toBeTruthy()
+  // The token is visible, but the live region stays quiet until terminal.
+  expect(status.textContent).toContain('Checking the visible text…')
+  expect(status.textContent).not.toContain('Streaming token')
+  live.emit('citations', 4, { citations: [exact, exact] })
+  live.emit('complete', 5)
+  await vi.waitFor(() => expect(status.textContent).toBe('Answer ready. 2 verified citations.'))
+})
+
+it('keeps a single live status region on a failed answer, carrying the new announcement', async () => {
+  const user = userEvent.setup()
+  const live = mockLiveAsk({ ...completeSnapshot(work), state: 'running', answer: '' })
+  render(Questions, { work, chapter: 0, read: vi.fn() })
+  await user.type(screen.getByRole('textbox'), 'Where?{Enter}')
+  live.emit('failed', 3)
+  // Wait for the terminal render, not just the first (busy) status node.
+  expect(await screen.findByText('The answer could not be completed.')).toBeTruthy()
+  const statuses = screen.getAllByRole('status')
+  expect(statuses).toHaveLength(1)
+  expect(statuses[0].textContent).toBe('Answer could not be completed.')
+})
+
+it('keeps a single live status region on a stopped answer, carrying the new announcement', async () => {
+  const user = userEvent.setup()
+  const live = connection()
+  vi.spyOn(window, 'fetch')
+    .mockResolvedValueOnce(Response.json({ id: 'q' }))
+    .mockResolvedValueOnce(live.response)
+    .mockResolvedValueOnce(Response.json(snapshot))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+  render(Questions, { work, chapter: 0, read: vi.fn() })
+  await user.type(screen.getByRole('textbox'), 'Where?{Enter}')
+  await user.click(await screen.findByRole('button', { name: 'Stop' }))
+  live.emit('failed', 3)
+  expect(await screen.findByText('Stopped.')).toBeTruthy()
+  const statuses = screen.getAllByRole('status')
+  expect(statuses).toHaveLength(1)
+  expect(statuses[0].textContent).toBe('Answer stopped.')
+
+  // The visible outcome remains in the history, just not as a live region.
+  expect(screen.getByText('Stopped.').getAttribute('role')).toBeNull()
+})
+
+it('announces a short ready message when an answer has no verified citations', async () => {
+  const user = userEvent.setup()
+  mockLiveAsk(completeSnapshot(work))
+  render(Questions, { work, chapter: 0, read: vi.fn() })
+  await user.type(screen.getByRole('textbox'), 'Where?{Enter}')
+  await vi.waitFor(() => expect(screen.getByRole('status').textContent).toBe('Answer ready.'))
 })
 
 it('aborts an in-flight question and shows none of its answer after a limit remount', async () => {

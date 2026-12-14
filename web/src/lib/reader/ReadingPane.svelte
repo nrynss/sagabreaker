@@ -56,7 +56,7 @@
   onscroll={onScroll}
 >
   <div class="reading-head">
-    <span class="label">{chapterLabel}</span>
+    <h2 class="label" tabindex="-1">{chapterLabel}</h2>
     <div class="head-actions">
       <ReadingSettings {settings} onChange={onSettingsChange} />
       <div class="arrows">

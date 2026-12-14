@@ -54,6 +54,27 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('names the Library control when its text is hidden on a phone', async () => {
+  const user = userEvent.setup()
+  render(App)
+  await openBundledDemo(user)
+  // <=720px hides the span, so aria-label is the only accessible name
+  // (4.1.2 / axe button-name).
+  const library = screen.getByRole('button', { name: 'Library' })
+  expect(library.getAttribute('aria-label')).toBe('Library')
+})
+
+it('moves focus to the chapter heading when a book opens', async () => {
+  const user = userEvent.setup()
+  render(App)
+  await openBundledDemo(user)
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(
+      within(readingPane()).getByRole('heading', { name: 'Chapter 01' }),
+    ),
+  )
+})
+
 it('reads the bundled demo story and returns literal excerpts', () => {
   // Only the hand-authored Bell fixture ships bundled (T9.3); real
   // editions such as Scarlet come from the server library shelf.
