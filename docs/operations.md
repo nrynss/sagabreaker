@@ -3622,8 +3622,9 @@ cd /srv/sagabreaker && docker compose -f deploy/docker-compose.yml \
   -f deploy/docker-compose.prod.yml up -d --force-recreate sagabreaker
 ```
 
-The Mahabharata has [no atlas yet](evaluation.md#the-mahabharatas-atlas-live).
-Opening it as a whole book can start another attempt that sends the whole text.
+In these releases the Mahabharata has
+[no atlas](evaluation.md#the-mahabharatas-atlas-live), and opening it as a whole
+book can start another attempt that sends the whole text.
 
 ### Web checks run offline (2026-12-14)
 
