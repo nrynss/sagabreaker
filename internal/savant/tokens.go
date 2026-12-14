@@ -26,6 +26,13 @@ import (
 // measurement and tokenizers spend far more tokens per byte on it (a
 // two-byte Cyrillic or Greek letter, or a three-byte CJK character, is often
 // one token or more), so it is counted at the conservative 1 byte per token.
+// ASCII digits are counted the same way: a tokenizer splits long digit runs
+// into very short pieces, so a table of figures can approach one token per
+// byte. The "other" count below therefore means "non-Latin script or ASCII
+// digit". Remaining limit: other dense ASCII, such as base64 or hex blobs,
+// can also tokenize near one token per byte and is still counted at 3 bytes
+// per token, because telling it apart from prose is guesswork this estimate
+// does not attempt. The 18% margin does not cover a book made mostly of it.
 // Both ratios are mirrored by web/src/lib/ingest/client.ts and pinned to the
 // shared cases in testdata/tokens/estimate_cases.json.
 const (
@@ -44,12 +51,17 @@ var ErrTooLong = errors.New("savant: provider rejected the request as too long")
 
 // isLatin is the "mostly Latin script" classifier shared with the web app:
 // Basic Latin through Latin Extended-B, Latin Extended Additional and general
-// punctuation (curly quotes, dashes).
+// punctuation (curly quotes, dashes), except ASCII digits, which are counted
+// at one byte per token.
 func isLatin(r rune) bool {
+	if r >= '0' && r <= '9' {
+		return false
+	}
 	return r <= 0x24F || (r >= 0x1E00 && r <= 0x1EFF) || (r >= 0x2000 && r <= 0x206F)
 }
 
-// ScriptBytes splits the UTF-8 length of s into Latin-script and other bytes.
+// ScriptBytes splits the UTF-8 length of s into Latin-script bytes (counted
+// at 3 per token) and other bytes: non-Latin script and ASCII digits.
 func ScriptBytes(s string) (latin, other int) {
 	for _, r := range s {
 		n := utf8.RuneLen(r)

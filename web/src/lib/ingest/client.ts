@@ -42,16 +42,20 @@ export function formatCount(n: number): string {
 // 4.14 (Frankenstein) bytes per token, so Latin-script text is counted at
 // 3.0 bytes per token, about 22% more tokens than the worst measurement.
 // Text outside Latin script has no measurement and tokenizers spend far more
-// tokens per byte on it, so it is counted at 1 byte per token.
+// tokens per byte on it, so it is counted at 1 byte per token. So are ASCII
+// digits, which a tokenizer splits into very short pieces. Remaining limit:
+// other dense ASCII such as base64 or hex can also approach one token per byte
+// and is still counted at 3 bytes per token; it is not detected.
 export const LATIN_BYTES_PER_TOKEN = 3
 export const OTHER_BYTES_PER_TOKEN = 1
 
-/** Basic Latin to Latin Extended-B, Latin Extended Additional, general punctuation. */
+/** Basic Latin to Latin Extended-B, Latin Extended Additional, general punctuation; not ASCII digits. */
 function isLatin(cp: number): boolean {
+  if (cp >= 0x30 && cp <= 0x39) return false
   return cp <= 0x24f || (cp >= 0x1e00 && cp <= 0x1eff) || (cp >= 0x2000 && cp <= 0x206f)
 }
 
-/** Split the UTF-8 length of `text` into Latin-script and other bytes. */
+/** Split the UTF-8 length of `text` into Latin-script bytes and other bytes (non-Latin script and ASCII digits). */
 export function scriptBytes(text: string): { latin: number; other: number } {
   let latin = 0
   let other = 0
