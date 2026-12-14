@@ -568,6 +568,57 @@ life?"
   13,324,324 and 13,329,279). They are 12.7 MB apart.
 - One run each, on a development machine.
 
+On the live site the same question took 142 s and 3,628,008 input tokens, and
+returned two exact quotes (chapters 1,019 and 1,476).
+
+### The Mahabharata's atlas, live
+
+Two attempts on the live site failed on 2026-12-14:
+
+1. Savant refused the first with HTTP 429, uncharged. A question holding the same
+   3.6M tokens was running, and the account allows 5M in flight. #122 makes such
+   calls wait for each other.
+2. The second finished in about 6 minutes (3,628,465 input and 25,717 output
+   tokens, 16,378 of them reasoning), but our checks refused it.
+
+The refused reply, with its quotes searched for in the book's text:
+
+| Part | Quotes | In the book |
+|---|---|---|
+| Characters | 20 | 0 |
+| Other names | 36 | 16, of which 14 occur more than once |
+| Beats | 30 | 14 |
+| Threads | 10 | 3 |
+
+An atlas needs at least one character with a real quote. This cast was also weak:
+Krishna and Varuna were listed twice, and Bhishma, Karna and Duryodhana were
+missing. Answering one question over the whole epic works; listing its cast
+with exact quotes in the same size of call did not, in one finished try.
+
+Texts over 2M estimated tokens now get a smaller request
+(`internal/atlas/long.go`, `prompts/overview_long.md`). It asks for no chapter
+numbers, no words around a quote and no first appearances. The first sentence
+naming each character is found by searching the book. Two local calls on the same
+day, with quotes checked the same way as before:
+
+| | Trial | Final request, through the app |
+|---|---|---|
+| Time | 507 s | about 485 s |
+| Input / output tokens | 3,628,011 / 28,270 | 3,628,118 / 29,155 |
+| Characters kept | (5 of 18 had a real quote) | 20 of 20 |
+| Events kept | 18 of 23 | 36 of 38 |
+| Threads kept | 8 of 10 | 9 of 10 |
+| Other names kept | 0 of 3 | 0 |
+
+The trial still asked Savant for a quote per character, and most were made up. In
+the final run the events reach from chapter 1 to chapter 2,105. Two new readers
+then opened the stored atlas with no further call.
+
+Known limits: a first mention is where the name first occurs, which for this epic
+is often a summary in chapter 1. An event is placed at the chapter of its quote, so
+two deaths told in the opening summary stand at chapter 2. A quote in the book
+does not prove that the event's title describes it well.
+
 ## Limitations
 
 - **Fixture candidates are programmed.** "Detected" means a

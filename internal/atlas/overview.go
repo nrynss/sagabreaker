@@ -225,6 +225,9 @@ func (s *Service) Run(ctx context.Context, owner, analysisID, sessionID string) 
 	if err != nil {
 		return Result{}, err
 	}
+	if fits && savant.EstimateText(spec.Edition, spec.Source) > longTextTokens {
+		spec = longSpec(spec, doc, through)
+	}
 	if !fits && s.stages.Split().Overviews {
 		combined, release, err := s.partsSpec(v.Context(), v, spec, doc)
 		defer release()

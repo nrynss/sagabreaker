@@ -388,6 +388,12 @@
         {/each}
       </ul>
       {#if partsLine}<p>{partsLine}</p>{/if}
+      {#if stageRows.some((r) => r.stage === 'overview' && r.status === 'failed')}
+        <p>
+          Savant's last reply for this atlas did not pass our checks, or never arrived, so nothing is shown.
+          Reading and Ask still work. You can try again below.
+        </p>
+      {/if}
       {#if stageRows.some((r) => r.missing)}
         <p class="muted">Missing stages are shown as unavailable. Detail is requested only when you ask for it.</p>
       {/if}
