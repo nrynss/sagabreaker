@@ -67,7 +67,7 @@ it('renders the hero, sections and calls to action', async () => {
   expect(video.getAttribute('poster')).toBe('/posters/demo-poster.png')
   expect(video.hasAttribute('autoplay')).toBe(false)
   expect(video.hasAttribute('controls')).toBe(true)
-  expect(screen.getByText(/Recorded on the live site with the Bell Book/)).toBeTruthy()
+  expect(screen.getByText(/Recorded on the live site, about two minutes/)).toBeTruthy()
   await screen.findByRole('button', { name: 'Open The Count of Monte Cristo' })
 })
 

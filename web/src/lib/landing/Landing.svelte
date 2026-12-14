@@ -170,7 +170,7 @@
       <figure class="hero-figure">
         <img
           src="/posters/demo-poster.png"
-          alt="A verified citation in the reader, opened at the exact passage it quotes"
+          alt="An answer about the King James Bible, with its verified verse highlighted in the Book of Daniel"
         />
         <figcaption>
           A question answered from the whole work, jumped to its verified passage &mdash; still
@@ -260,12 +260,11 @@
     <section class="demo" id="demo" aria-labelledby="demo-title">
       <h2 id="demo-title">See it on the live site</h2>
       <p class="section-lede">
-        One continuous take of the production reader: a whole-work question and its verified
-        passage, a recap limited through chapter 2, then the whole work reopened on purpose
-        for the reveal.
+        A question put to the entire King James Bible, a murder mystery that keeps its secret
+        until you have finished it, and the story atlas of The Count of Monte Cristo.
       </p>
       <figure class="film">
-        <!-- The recording's narration is spoken and burned in; no caption track exists. -->
+        <!-- The film has no sound; its captions are part of the picture. -->
         <!-- svelte-ignore a11y_media_has_caption -->
         <video
           controls
@@ -278,8 +277,8 @@
           take: a verified citation opened at its passage.
         </video>
         <figcaption>
-          Recorded on the live site with the Bell Book &mdash; about two minutes. If the film
-          doesn&rsquo;t load, the still frame remains from the same take.
+          Recorded on the live site, about two minutes, no sound. Long waits are sped up, with
+          the real time shown.
         </figcaption>
       </figure>
     </section>
@@ -515,7 +514,7 @@
     background: var(--sunken);
   }
   .hero-figure img {
-    aspect-ratio: 1152 / 720;
+    aspect-ratio: 16 / 9;
     object-fit: cover;
   }
   .hero-figure figcaption,
