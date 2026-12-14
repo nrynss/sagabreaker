@@ -69,8 +69,7 @@ func (q *Questions) runSplit(ctx context.Context, v *View, record store.Question
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	reading := &store.Reading{Parts: len(parts)}
-	if err := publish(store.QuestionDelta{Kind: "reading", Reading: reading}); err != nil {
+	if err := publish(store.QuestionDelta{Kind: "reading", Reading: &store.Reading{Parts: len(parts)}}); err != nil {
 		return nil, nil, nil, err
 	}
 	doc, err := v.document()
@@ -131,6 +130,13 @@ func (q *Questions) runSplit(ctx context.Context, v *View, record store.Question
 				results[i].err = err
 				return
 			}
+			// The section counts its chapters from 1. A hint outside the part
+			// is dropped: the quote still has to be found in this part alone.
+			if c.Source.Chapter < parts[i].From || c.Source.Chapter > parts[i].To {
+				c.Source.Chapter = 0
+			} else {
+				c.Source.Chapter -= parts[i].From - 1
+			}
 			answer, result, err := verifyClaim(section, len(section.Chapters), c)
 			if err != nil {
 				results[i].err = err
@@ -177,12 +183,13 @@ func (q *Questions) runSplit(ctx context.Context, v *View, record store.Question
 		Quote   string `json:"quote"`
 	}
 	var failed []error
+	var missing []store.ChapterSpan
 	list := []passage{}
 	byKey := make(map[string]found)
 	for i, r := range results {
 		if r.err != nil {
 			failed = append(failed, r.err)
-			reading.Missing = append(reading.Missing, store.ChapterSpan{From: parts[i].From, To: parts[i].To})
+			missing = append(missing, store.ChapterSpan{From: parts[i].From, To: parts[i].To})
 			continue
 		}
 		for n, f := range r.found {
@@ -191,13 +198,14 @@ func (q *Questions) runSplit(ctx context.Context, v *View, record store.Question
 			list = append(list, passage{key, f.result.Passage.Chapter, f.answer, f.result.Passage.Highlight})
 		}
 	}
-	if len(failed) == len(parts) {
-		return nil, nil, nil, errors.Join(failed...)
-	}
 	if len(failed) > 0 {
-		if err := publish(store.QuestionDelta{Kind: "reading", Reading: reading}); err != nil {
+		// The first value may still be on its way to readers, so it stays as it is.
+		if err := publish(store.QuestionDelta{Kind: "reading", Reading: &store.Reading{Parts: len(parts), Missing: missing}}); err != nil {
 			return nil, nil, nil, err
 		}
+	}
+	if len(failed) == len(parts) {
+		return nil, nil, nil, errors.Join(failed...)
 	}
 	if len(list) == 0 {
 		return nil, nil, nil, nil

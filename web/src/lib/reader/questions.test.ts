@@ -577,3 +577,18 @@ it('follows a reading in parts and names the chapters that failed', async () => 
   expect(update.mock.lastCall?.[0]).toMatchObject({ answer: 'A', reading })
   expect(lost).not.toHaveBeenCalled()
 })
+
+it('keeps the unread chapters when the whole answer fails', async () => {
+  const live = connection()
+  vi.spyOn(window, 'fetch')
+    .mockResolvedValueOnce(live.response)
+    .mockResolvedValueOnce(Response.json(snapshot))
+  const update = vi.fn()
+  followQuestion(work, 'q', update, vi.fn())
+  await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1))
+  const reading = { parts: 2, missing: [{ from: 1, to: 2 }] }
+  live.emit('reading', 3, { reading })
+  live.emit('failed', 4)
+  await vi.waitFor(() => expect(update.mock.lastCall?.[0].state).toBe('failed'))
+  expect(update.mock.lastCall?.[0].reading).toEqual(reading)
+})

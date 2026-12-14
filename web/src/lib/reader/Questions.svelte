@@ -6,6 +6,7 @@
     createQuestion,
     followQuestion,
     QuestionError,
+    missingChapters,
     savantScopeLine,
     stopQuestion,
     submission,
@@ -331,6 +332,9 @@
             : answer.reason === 'too_long'
               ? TOO_LONG_MESSAGE
               : 'The answer could not be completed.'}
+          {#if !turn.stopped && answer.reading?.missing?.length}
+            Savant could not read {missingChapters(answer.reading.missing)}.
+          {/if}
         </p>
         {#if !busy}
           <button

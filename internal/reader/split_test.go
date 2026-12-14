@@ -194,6 +194,28 @@ func TestSplitQuestionChecksQuoteAgainstItsPart(t *testing.T) {
 	}
 }
 
+// Savant may name a chapter as the whole book numbers it, or by a number that
+// is not in the part at all. Neither may lose a good quote.
+func TestSplitQuestionAcceptsChapterHints(t *testing.T) {
+	for _, hint := range []int{4, 1, 99} {
+		b := newSplitBook(t, analysis.SplitPolicy{CallTokens: 1, PartTokens: 400}, 0)
+		b.part = func(source string) (string, error) {
+			if !strings.Contains(source, "My name is Lúcia Vale") {
+				return none, nil
+			}
+			raw, err := json.Marshal(map[string]any{"claims": []any{map[string]any{"answer": "My name is Lúcia Vale",
+				"source": map[string]any{"quote": "“My name is Lúcia Vale.", "chapter": hint}}}})
+			return string(raw), err
+		}
+		b.final = useAll
+		got, err := b.ask(t, t.Context(), "key")
+		check(t, err)
+		if len(got.Citations) != 1 || got.Citations[0].Status != evidence.Exact || got.Citations[0].Passage.Chapter != 4 {
+			t.Fatalf("hint %d: %+v", hint, got.Citations)
+		}
+	}
+}
+
 func TestSplitQuestionNamesMissingPartAndRetriesOnlyThat(t *testing.T) {
 	b := newSplitBook(t, analysis.SplitPolicy{CallTokens: 1, PartTokens: 1}, 0)
 	broken := true
@@ -223,8 +245,8 @@ func TestSplitQuestionFailsWhenNothingCouldBeRead(t *testing.T) {
 	b := newSplitBook(t, analysis.SplitPolicy{CallTokens: 1, PartTokens: 1}, 0)
 	b.part = func(string) (string, error) { return "not json", nil }
 	got, err := b.ask(t, t.Context(), "key")
-	if err == nil || got.State != "failed" {
-		t.Fatalf("%v %+v", err, got)
+	if err == nil || got.State != "failed" || got.Reading == nil || len(got.Reading.Missing) != 4 {
+		t.Fatalf("%v %+v reading %+v", err, got, got.Reading)
 	}
 	b.noOpenHolds(t)
 }
