@@ -608,7 +608,7 @@ day, with quotes checked the same way as before:
 | Characters kept | (5 of 18 had a real quote) | 20 of 20 |
 | Events kept | 18 of 23 | 36 of 38 |
 | Threads kept | 8 of 10 | 9 of 10 |
-| Other names kept | 1 of 4 | 0 |
+| Other names kept | 0 of 3 | 0 |
 
 The trial still asked Savant for a quote per character, and most were made up. In
 the final run the events reach from chapter 1 to chapter 2,105. Two new readers
