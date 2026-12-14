@@ -1,0 +1,89 @@
+<script lang="ts">
+  import { ChevronLeft, ChevronRight } from '@lucide/svelte'
+  import type { DisplayBlock } from './reflow'
+
+  let {
+    title,
+    showTitle = false,
+    chapterLabel,
+    blocks,
+    loading = false,
+    error = '',
+    hidden = false,
+    prevDisabled = false,
+    nextDisabled = false,
+    onPrev,
+    onNext,
+    onScroll,
+    id,
+    tabPanel = false,
+    scrollElement = $bindable<HTMLElement>(),
+  }: {
+    id?: string
+    tabPanel?: boolean
+    title: string
+    showTitle?: boolean
+    chapterLabel: string
+    blocks: DisplayBlock[]
+    loading?: boolean
+    error?: string
+    hidden?: boolean
+    prevDisabled?: boolean
+    nextDisabled?: boolean
+    onPrev: () => void
+    onNext: () => void
+    onScroll?: (event: Event) => void
+    scrollElement?: HTMLElement
+  } = $props()
+</script>
+
+<section
+  bind:this={scrollElement}
+  {id}
+  role={tabPanel ? 'tabpanel' : 'region'}
+  class="reading-pane"
+  aria-label="Chapter text"
+  {hidden}
+  onscroll={onScroll}
+>
+  <div class="reading-head">
+    <span class="label">{chapterLabel}</span>
+    <div class="arrows">
+      <button
+        class="icon"
+        aria-label="Previous chapter"
+        disabled={prevDisabled}
+        onclick={onPrev}
+      >
+        <ChevronLeft size={17} />
+      </button>
+      <button class="icon" aria-label="Next chapter" disabled={nextDisabled} onclick={onNext}>
+        <ChevronRight size={17} />
+      </button>
+    </div>
+  </div>
+  <div class="reading-text">
+    {#if showTitle}<h2>{title}</h2>{/if}
+    {#if error}
+      <p role="alert">{error}</p>
+    {:else if loading}
+      <p role="status">Opening chapter…</p>
+    {:else}
+      {#each blocks as block}
+        {#if block.kind === 'heading'}
+          <h3 class="reading-heading">
+            {#each block.segments as segment}{#if segment.highlighted}<mark
+                  class="highlight">{segment.text}</mark
+                >{:else}{segment.text}{/if}{/each}
+          </h3>
+        {:else}
+          <p class:reading-verse={block.kind === 'verse'} class:reading-letter={block.kind === 'letter'} class:reading-rule={block.kind === 'rule'}>
+            {#each block.segments as segment}{#if segment.highlighted}<mark
+                  class="highlight">{segment.text}</mark
+                >{:else}{segment.text}{/if}{/each}
+          </p>
+        {/if}
+      {/each}
+    {/if}
+  </div>
+</section>

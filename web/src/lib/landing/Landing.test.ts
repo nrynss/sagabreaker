@@ -204,9 +204,11 @@ it('brand click returns from an open work to the landing (App wiring)', async ()
     await screen.findByRole('heading', { name: 'Ask a whole novel anything.' }),
   ).toBeTruthy()
   expect(screen.queryByRole('combobox', { name: 'Select work' })).toBeNull()
-  // Open the bundled demo from its landing card.
+  // Open the bundled demo from its landing card. Opening lands on
+  // the book text itself (T9.6), with the atlas one click away.
   await user.click(screen.getByRole('button', { name: /Open the bundled demo/ }))
-  expect(await screen.findByRole('heading', { name: 'Story atlas' })).toBeTruthy()
+  expect(await screen.findByLabelText('Chapter text')).toBeTruthy()
+  expect(document.querySelector('dialog.drawer')).toBeNull()
   expect(screen.queryByRole('combobox', { name: 'Select work' })).toBeNull()
   expect(screen.getByText('The Bell Book')).toBeTruthy()
   // Brand and Library both return to the landing.
