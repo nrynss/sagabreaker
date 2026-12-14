@@ -50,6 +50,9 @@ it.each(['loading', 'partial', 'empty', 'failed'])(
     await user.type(screen.getByRole('textbox'), 'Where is Teo?{Enter}')
     expect(screen.getByRole('blockquote').textContent).toContain('Reykjavík')
     expect(screen.getByRole('button', { name: 'Read chapter' })).toBeTruthy()
+    // Bundled-demo answers are canned local excerpts, never Savant
+    // reads: no scope line may claim otherwise (T9.9).
+    expect(screen.queryByText(/Savant read/)).toBeNull()
   },
 )
 

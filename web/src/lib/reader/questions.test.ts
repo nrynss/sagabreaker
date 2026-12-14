@@ -2,7 +2,7 @@ import * as chaaya from '@nrynss/chaaya/sse'
 import { cleanup, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
-import { followQuestion, type Answer } from '../api/questions'
+import { followQuestion, savantScopeLine, type Answer } from '../api/questions'
 import Questions from './Questions.svelte'
 
 const work = {
@@ -306,6 +306,106 @@ it('reconnects to an older question with GET and stops that question after a phr
   expect(fetch.mock.calls[6][0]).toBe('/questions/q/stop')
   live.emit('failed', 3)
   expect(await screen.findByText('Stopped.')).toBeTruthy()
+})
+
+it('formats the Savant scope line for whole, single and limited scopes', () => {
+  expect(savantScopeLine(0)).toBe('Savant read the whole book for this answer')
+  expect(savantScopeLine(1)).toBe('Savant read chapter 1 for this answer')
+  expect(savantScopeLine(12)).toBe('Savant read chapters 1 to 12 for this answer')
+  expect(savantScopeLine(undefined)).toBe('')
+})
+
+function mockLiveAsk(snapshotPayload: unknown) {
+  const live = connection()
+  vi.spyOn(window, 'fetch')
+    .mockResolvedValueOnce(Response.json({ id: 'q' }))
+    .mockResolvedValueOnce(live.response)
+    .mockResolvedValueOnce(Response.json(snapshotPayload))
+  return live
+}
+
+function completeSnapshot(w: typeof work) {
+  return {
+    id: 'q',
+    revision: 2,
+    state: 'complete',
+    answer: 'An answer',
+    input: { work_id: w.id, session_id: w.session, scope_revision: w.revision },
+  }
+}
+
+it('states the submitted scope and freezes it when the limit later changes', async () => {
+  const user = userEvent.setup()
+  const submitted = {
+    ...work,
+    through: 12,
+    chapters: Array.from({ length: 12 }, (_, i) => ({
+      title: 'Chapter ' + (i + 1),
+      ordinal: i + 1,
+      start: 0,
+      end: 100,
+      uncertain: false,
+    })),
+  }
+  mockLiveAsk(completeSnapshot(submitted))
+  const view = render(Questions, { work: submitted, chapter: 0, read: vi.fn() })
+  await user.type(screen.getByRole('textbox'), 'Where?{Enter}')
+  expect(await screen.findByText('Savant read chapters 1 to 12 for this answer')).toBeTruthy()
+  // The limit later widens to the whole book (new revision): the
+  // answer line still reflects the scope sent for that answer.
+  await view.rerender({
+    work: { ...submitted, through: 0, revision: 4 },
+    chapter: 0,
+    read: vi.fn(),
+  })
+  expect(screen.getByText('Savant read chapters 1 to 12 for this answer')).toBeTruthy()
+  expect(screen.queryByText('Savant read the whole book for this answer')).toBeNull()
+})
+
+it('renders no scope-line element at all for an invalid frozen through', async () => {
+  const user = userEvent.setup()
+  const invalid = { ...work, through: -1 }
+  mockLiveAsk(completeSnapshot(invalid))
+  render(Questions, { work: invalid, chapter: 0, read: vi.fn() })
+  await user.type(screen.getByRole('textbox'), 'Where?{Enter}')
+  expect(await screen.findByText('An answer')).toBeTruthy()
+  expect(document.querySelector('.scope-line')).toBeNull()
+})
+
+it('shows the whole-book line once first text arrives, and not while pending or failed', async () => {
+  const user = userEvent.setup()
+  const whole = { ...work, through: 0 }
+  const live = mockLiveAsk({ ...completeSnapshot(whole), state: 'running', answer: '' })
+  render(Questions, { work: whole, chapter: 0, read: vi.fn() })
+  await user.type(screen.getByRole('textbox'), 'Where?{Enter}')
+  await screen.findByText('Checking the visible text…')
+  expect(screen.queryByText(/Savant read/)).toBeNull()
+  live.emit('text', 3, { text: 'Whole answer' })
+  expect(await screen.findByText('Savant read the whole book for this answer')).toBeTruthy()
+  live.emit('failed', 4)
+  await screen.findByText('The answer could not be completed.')
+  expect(screen.queryByText(/Savant read/)).toBeNull()
+})
+
+it('shows no Savant line on offline Find-phrase results', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(window, 'fetch').mockResolvedValueOnce(
+    Response.json({
+      status: 'exact',
+      passage: {
+        chapter: 1,
+        before: '',
+        highlight: 'River runs deep',
+        after: '',
+        original: { Start: 0, End: 15 },
+      },
+    }),
+  )
+  render(Questions, { work, chapter: 0, read: vi.fn() })
+  await user.click(screen.getByRole('button', { name: 'Find phrase' }))
+  await user.type(screen.getByRole('textbox'), 'River runs deep{Enter}')
+  expect((await screen.findByRole('blockquote')).textContent).toContain('River runs deep')
+  expect(screen.queryByText(/Savant read/)).toBeNull()
 })
 
 it.each(['complete', 'failed'])('clears a failed stop once the answer is %s', async (state) => {
