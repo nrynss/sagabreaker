@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"time"
 
@@ -29,6 +30,9 @@ type AdmissionConfig struct {
 	Rates            store.Rates
 	Limits           store.Limits
 	Split            SplitPolicy
+	// RateRetries is how often a call refused with HTTP 429 is sent again.
+	// SubQ documents that refusal as uncharged. Zero means never.
+	RateRetries int
 }
 
 type Admission struct {
@@ -39,6 +43,8 @@ type Admission struct {
 	rates  store.Rates
 	limits store.Limits
 	split  SplitPolicy
+	input  *inputGate
+	again  int
 }
 
 // NewAdmission is constructed once and shared by reader and background
@@ -67,7 +73,7 @@ func NewAdmission(db *store.Store, c AdmissionConfig) (*Admission, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Admission{db: db, client: client, gate: gate, rates: c.Rates, limits: c.Limits, split: c.Split, pace: throttle.Config{Name: "subq-savant", PerMinute: c.PerMinute, Attempts: 1}}, nil
+	return &Admission{db: db, client: client, gate: gate, rates: c.Rates, limits: c.Limits, split: c.Split, input: newInputGate(InputTokensInFlight), again: c.RateRetries, pace: throttle.Config{Name: "subq-savant", PerMinute: c.PerMinute, Attempts: 1}}, nil
 }
 
 func (a *Admission) admit(ctx context.Context, task Task, call throttle.Call) error {
@@ -94,13 +100,19 @@ func (a *Admission) Do(ctx context.Context, b store.Billing, task Task, req sava
 	if err != nil {
 		return savant.Result{}, err
 	}
+	// Wait for room before taking a slot, so a waiting long book blocks nobody.
+	release, err := a.input.acquire(ctx, task == Extraction, bound.EstimatedInputTokens)
+	if err != nil {
+		return savant.Result{}, err
+	}
+	defer release()
 	var result savant.Result
 	err = a.admit(ctx, task, func() error {
 		if err := a.db.ReserveCharge(ctx, b, a.limits, a.rates, bound); err != nil {
 			return err
 		}
 		var callErr error
-		result, callErr = a.client.Do(ctx, req, emit)
+		result, callErr = a.send(ctx, req, emit)
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		// The stage row keeps this text too, but questions and recaps do not.
@@ -123,4 +135,22 @@ func (a *Admission) Do(ctx context.Context, b store.Billing, task Task, req sava
 		return callErr
 	})
 	return result, err
+}
+
+// send repeats only a call refused with HTTP 429, which did no work, cost
+// nothing and emitted nothing. The per-minute limits reset each minute, so the
+// waits reach past one.
+func (a *Admission) send(ctx context.Context, req savant.Request, emit func(string) error) (savant.Result, error) {
+	for attempt := 0; ; attempt++ {
+		result, err := a.client.Do(ctx, req, emit)
+		if !errors.Is(err, savant.ErrRateLimit) || attempt >= a.again {
+			return result, err
+		}
+		delay := 20 * time.Second << attempt
+		select {
+		case <-time.After(delay + rand.N(delay/2)):
+		case <-ctx.Done():
+			return result, errors.Join(err, ctx.Err())
+		}
+	}
 }

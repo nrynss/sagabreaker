@@ -615,10 +615,11 @@ func precomputeOverview(ctx context.Context, db *store.Store, cfg execConfig, p 
 		provider.APIKey = cfg.apiKey
 	}
 	admission, err := analysis.NewAdmission(db, analysis.AdmissionConfig{
-		Provider:  provider,
-		Rates:     rates,
-		Slots:     1,
-		PerMinute: 600,
+		Provider:    provider,
+		Rates:       rates,
+		Slots:       1,
+		PerMinute:   600,
+		RateRetries: 3,
 		// The operator budget is the public daily pool ceiling for
 		// this run: ReserveCharge refuses (ErrOverBudget) before
 		// dispatch once today's settled+held charges reach it.
