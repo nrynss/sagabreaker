@@ -274,3 +274,28 @@ func TestUpgradeFallbackIndexSkipsErasingWork(t *testing.T) {
 		t.Fatalf("%d chapters", n)
 	}
 }
+
+// The web app always sends the reader's chapter, so every question the old
+// binary refused is stored with one. It has no answer to misread and must not
+// hold the index back.
+func TestUpgradeFallbackIndexIgnoresFailedQuestions(t *testing.T) {
+	for state, want := range map[string]int{"failed": 66, "done": 1} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			s := library(t, t.TempDir())
+			w, err := s.CreatePublicEdition(ctx, "library", "The Bible", bibleBytes(t))
+			check(t, err)
+			seedOldIndex(t, s, w)
+			sid, err := s.CreateSession(ctx, "reader", w.ID)
+			check(t, err)
+			_, err = s.db.Writer().ExecContext(ctx, `INSERT INTO questions(id,owner,request_key,session_id,scope_revision,input,revision,snapshot)
+ VALUES('q1','reader','k',?,1,'{"chapter":1}',1,json_object('state',?))`, sid, state)
+			check(t, err)
+			_, _, err = s.UpgradeFallbackIndexes(ctx)
+			check(t, err)
+			if n := shelfCount(t, s, w.ID); n != want {
+				t.Fatalf("%d chapters, want %d", n, want)
+			}
+		})
+	}
+}

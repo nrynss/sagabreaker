@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nrynss/sagabreaker/corpus"
 	"io"
 	"math"
 	"net/http"
@@ -375,5 +376,36 @@ func TestRequestTooLargeStaysPendingAndIsNotReplayed(t *testing.T) {
 	}
 	if _, err := a.Do(ctx, bill("long"), Question, request(), emit); !errors.Is(err, store.ErrConflict) || calls != 1 {
 		t.Fatalf("replay: %v after %d calls", err, calls)
+	}
+}
+
+// The Bible's byte bound is larger than the whole context window. Its hold
+// must be capped at the window, not refused before the call is made.
+func TestBibleSizedRequestIsReservedAndSent(t *testing.T) {
+	books, err := corpus.Load(os.DirFS("../.."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := openStore(t, t.TempDir())
+	c := config(t)
+	c.Limits = store.Limits{Public: 1000 * cost.Dollar}
+	calls := 0
+	c.Provider.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: http.StatusRequestEntityTooLarge, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})
+	req := request()
+	req.Source, req.MaxOutputTokens = string(books["holy-bible"]), 32768
+	bound, err := savant.Estimate(req)
+	if err != nil || bound.InputUpperBound <= savant.ContextTokens {
+		t.Fatalf("bound %+v %v: this test needs a byte bound above the window", bound, err)
+	}
+	if _, err := admission(t, db, c).Do(t.Context(), bill("bible"), Question, req, emit); !errors.Is(err, savant.ErrTooLong) || calls != 1 {
+		t.Fatalf("got %v after %d calls, want the request to reach the provider", err, calls)
+	}
+	charge, err := db.Charge(t.Context(), "bible")
+	want := cost.Price((savant.ContextTokens-32768)*10 + 32768*30)
+	if err != nil || charge.Estimate != want {
+		t.Fatalf("hold %v, want %v: %v", charge.Estimate, want, err)
 	}
 }

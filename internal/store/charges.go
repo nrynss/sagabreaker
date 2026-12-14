@@ -81,7 +81,11 @@ func (s *Store) ReserveCharge(ctx context.Context, b Billing, limits Limits, p R
 	if p.input < 0 {
 		return ErrUnpriced
 	}
-	estimate, err := upper.price(int64(bound.InputUpperBound), 0, int64(bound.OutputLimit))
+	// The byte bound of a very long book exceeds the whole context window, but
+	// the provider can never bill more input than the window leaves after the
+	// output limit. Whether the request fits was decided by savant.Estimate.
+	input := min(int64(bound.InputUpperBound), int64(savant.ContextTokens)-int64(bound.OutputLimit))
+	estimate, err := upper.price(input, 0, int64(bound.OutputLimit))
 	if err != nil {
 		return err
 	}

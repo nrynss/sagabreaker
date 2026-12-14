@@ -203,7 +203,8 @@ func (s *Store) UpgradeFallbackIndex(ctx context.Context, workID string) (IndexU
  OR EXISTS(SELECT 1 FROM reading_sessions s WHERE s.work_id=?1 AND s.through_chapter>0)
  OR EXISTS(SELECT 1 FROM questions q JOIN reading_sessions s ON s.id=q.session_id WHERE s.work_id=?1
    AND (json_valid(q.snapshot)=0 OR COALESCE(json_array_length(q.snapshot,'$.citations'),0)>0
-        OR COALESCE(json_extract(q.input,'$.chapter'),0)>0 OR json_extract(q.input,'$.selection') IS NOT NULL))`, workID).Scan(&held); err != nil {
+        OR (COALESCE(json_extract(q.snapshot,'$.state'),'')<>'failed'
+            AND (COALESCE(json_extract(q.input,'$.chapter'),0)>0 OR json_extract(q.input,'$.selection') IS NOT NULL))))`, workID).Scan(&held); err != nil {
 		return IndexCurrent, err
 	}
 	if held {

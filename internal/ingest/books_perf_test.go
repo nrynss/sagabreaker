@@ -124,3 +124,39 @@ func bibleBeforeSegmenting(tb testing.TB, raw []byte) *Document {
 	}
 	return &Document{source: d.source, Body: Range{Start: 0, End: d.Body.End}}
 }
+
+// Uploads shaped to be almost a table of books must not cost memory in
+// proportion to their line count, or rescan blank runs.
+func TestBookSectionsMemoryIsBounded(t *testing.T) {
+	const size = 2 << 20
+	var titles strings.Builder
+	for i := 0; i < 26; i++ {
+		fmt.Fprintf(&titles, "%c\n", 'a'+i)
+	}
+	for name, text := range map[string]string{
+		"short title block, blank lines": "Title\nAuthor\n\n\n" + strings.Repeat("\n", size) + "end",
+		"listed title repeated":          titles.String() + "\n\n" + strings.Repeat("a\n", size/2),
+		"list, unlisted short lines":     titles.String() + "\n\n" + strings.Repeat("!\n", size/2),
+		"colon titles, blank runs":       titles.String() + "x:\n\n\n" + strings.Repeat("x:\n", 9) + strings.Repeat("\n", size),
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := &Document{source: text, Body: Range{0, len(text)}}
+			steps := 0
+			r := testing.Benchmark(func(b *testing.B) {
+				b.ReportAllocs()
+				for range b.N {
+					steps = 0
+					if d.bookSectionsCounting(&steps) != nil {
+						b.Fatal("sections found")
+					}
+				}
+			})
+			if r.AllocedBytesPerOp() > 4<<20 {
+				t.Errorf("allocated %d bytes", r.AllocedBytesPerOp())
+			}
+			if n := strings.Count(text, "\n") + 1; steps > 3*n {
+				t.Errorf("examined %d lines of %d", steps, n)
+			}
+		})
+	}
+}

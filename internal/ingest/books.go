@@ -35,68 +35,94 @@ func (d *Document) bookSections() []headingLine {
 // rejected as soon as the cap is passed instead of being read to its end.
 const maxBookList = 100
 
+// maxOccurrences caps the lines that repeat a listed title. The Bible has a
+// few hundred at most; a text with more is not laid out as a table of books.
+const maxOccurrences = 10_000
+
+// occurrence is one body line equal to a listed title.
+type occurrence struct {
+	start  int // byte offset of the line
+	number int // line number
+	verse  int // line number of the verse line that follows it, 0 if none
+}
+
 // bookSectionsCounting does the work of bookSections and adds one to steps for
 // every line it examines, so a test can assert the cost is linear without
-// timing anything. Both passes are bounded: the list scan stops after
-// maxBookList titles, and each listed title is looked up in an index of the
-// body built in one pass, so the matching never rescans the document.
+// timing anything. It reads the body once and never keeps its lines: only the
+// listed titles and the places they recur are stored, both capped, so a large
+// upload costs no extra memory.
 func (d *Document) bookSectionsCounting(steps *int) []headingLine {
-	var all []line
 	var list []string
-	listEnd := -1 // the first of the two blank lines that end the list
+	var listed map[string]bool // set once the list has ended
+	where := map[string][]*occurrence{}
+	total, number, blank := 0, 0, false
+	// Occurrences still waiting for a verse line. Each lasts at most
+	// maxSubtitleLines non-blank lines, so there are never many.
+	var open []pending
 	for l := range lines(d.source, d.Body) {
 		*steps++
-		all = append(all, l)
-		if listEnd >= 0 {
-			continue
-		}
+		number++
 		t := strings.TrimSpace(l.text)
-		if t == "" {
-			// A single blank may separate testaments; a longer gap ends the list.
-			if n := len(all); n > 1 && strings.TrimSpace(all[n-2].text) == "" {
-				listEnd = n - 2
+		if listed == nil {
+			if t == "" {
+				// A single blank may separate testaments; a longer gap ends the list.
+				if blank {
+					if len(list) < minBookList {
+						return nil
+					}
+					listed = make(map[string]bool, len(list))
+					for _, title := range list {
+						listed[title] = true
+					}
+				}
+				blank = true
+				continue
+			}
+			blank = false
+			if heading.MatchString(t) || contentsLabel.MatchString(t) || len(t) > 100 || verseStart.MatchString(t) {
+				return nil
+			}
+			if list = append(list, t); len(list) > maxBookList {
+				return nil
 			}
 			continue
 		}
-		if heading.MatchString(t) || contentsLabel.MatchString(t) || len(t) > 100 || verseStart.MatchString(t) {
-			return nil
+		if t == "" {
+			continue
 		}
-		if list = append(list, t); len(list) > maxBookList {
-			return nil
+		if len(open) > 0 {
+			verse := verseStart.MatchString(t)
+			keep := open[:0]
+			for _, p := range open {
+				*steps++
+				if verse {
+					p.at.verse = number
+				} else if p.next(t, listed[t]) {
+					keep = append(keep, p)
+				}
+			}
+			open = keep
 		}
-	}
-	if listEnd < 0 {
-		listEnd = len(all)
-	}
-	if len(list) < minBookList {
-		return nil
-	}
-	listed := make(map[string]bool, len(list))
-	for _, t := range list {
-		listed[t] = true
-	}
-	// Where each listed title occurs after the list, in document order.
-	where := make(map[string][]int, len(listed))
-	for j := listEnd; j < len(all); j++ {
-		*steps++
-		if t := strings.TrimSpace(all[j].text); listed[t] {
-			where[t] = append(where[t], j)
+		if listed[t] {
+			if total++; total > maxOccurrences {
+				return nil
+			}
+			o := &occurrence{start: l.start, number: number}
+			where[t] = append(where[t], o)
+			open = append(open, pending{at: o})
 		}
 	}
 	var result []headingLine
-	cursor := listEnd
+	cursor := 0
 	for _, title := range list {
 		at := where[title]
-		n := sort.SearchInts(at, cursor)
-		if n == len(at) {
+		n := sort.Search(len(at), func(i int) bool { return at[i].number >= cursor })
+		// Only the first occurrence at or after the cursor is tried.
+		if n == len(at) || at[n].verse == 0 {
 			continue
 		}
-		// Only the first occurrence at or after the cursor is tried.
-		j := at[n]
-		if k := versesAfter(all, j, listed, steps); k > 0 {
-			result = append(result, headingLine{start: all[j].start, title: title, chapter: true})
-			cursor = k
-		}
+		result = append(result, headingLine{start: at[n].start, title: title, chapter: true})
+		cursor = at[n].verse
 	}
 	if len(result) < minBookList {
 		return nil
@@ -108,29 +134,24 @@ func (d *Document) bookSectionsCounting(steps *int) []headingLine {
 // first verse.
 const maxSubtitleLines = 8
 
-// versesAfter returns the index of the first verse line after all[at] if only
-// blank or short subtitle lines intervene and none is another listed title.
-func versesAfter(all []line, at int, listed map[string]bool, steps *int) int {
-	seen, prev := 0, ""
-	for k := at + 1; k < len(all); k++ {
-		*steps++
-		t := strings.TrimSpace(all[k].text)
-		switch {
-		case t == "":
-		case verseStart.MatchString(t):
-			return k
-		case len(t) > 100 || (listed[t] && !strings.HasSuffix(prev, ":")):
-			// Another book's title only belongs to this one as the
-			// alternative name after "Otherwise Called:".
-			return 0
-		default:
-			if seen++; seen > maxSubtitleLines {
-				return 0
-			}
-		}
-		if t != "" {
-			prev = t
-		}
+// pending is a title occurrence whose verse line has not been reached: only
+// blank or short subtitle lines, none of them another listed title, may
+// intervene.
+type pending struct {
+	at    *occurrence
+	seen  int
+	colon bool // the previous subtitle line ended with a colon
+}
+
+// next takes a non-blank line that is not a verse and reports whether the
+// occurrence can still be a book head.
+func (p *pending) next(t string, isTitle bool) bool {
+	// Another book's title only belongs to this one as the alternative name
+	// after "Otherwise Called:".
+	if len(t) > 100 || (isTitle && !p.colon) {
+		return false
 	}
-	return 0
+	p.seen++
+	p.colon = strings.HasSuffix(t, ":")
+	return p.seen <= maxSubtitleLines
 }

@@ -3126,10 +3126,12 @@ was current at the time and are left as written.
   bytes per token. It is not detected. The owner-authorised live Bible question that
   would record its actual input tokens in `docs/evaluation.md` has **not**
   been run.
-- **Cost reservation side effect.** The Bible's cost hold is still its
-  byte bound, about 4.34M input tokens at the dearer of the input and
-  cached rates, roughly 3 to 4 times its likely real cost. It is settled
-  from actual usage afterwards, but a tight budget could refuse it.
+- **Cost reservation.** The hold is the byte bound, capped at the most input
+  the window leaves after the output limit. The Bible's byte bound (about
+  4.5M with instructions and escaping) is above the window, and before the cap
+  its hold was always refused. It now holds just under 4M input tokens at the
+  dearer of the input and cached rates, roughly 3 to 4 times its likely real
+  cost. It is settled from actual usage, but a tight budget could refuse it.
 - **Provider "too long".** SubQ documents no error code for it. HTTP 413 maps
   to `savant.ErrTooLong`; everything else stays `ErrFailed`. A 413 is not
   retried, and the charge stays **pending** with its reservation (the
@@ -3177,7 +3179,8 @@ although `store.Document` now parses 66 books. Left alone the shelf would say
   the old one-chapter index would otherwise be misread as "chapter 1" of the
   new one. If the work has any evidence rows, committed or validated stage
   projections, a stage job or session limited to a chapter, or a question
-  with citations, a chapter hint or a selection, the work is **kept as it is**
+  with citations, or one that did not fail and has a chapter hint or a
+  selection, the work is **kept as it is**
   (still one chapter) and the start-up log says so. Nothing is deleted or
   rewritten for it. Such a work needs an explicit decision (erase and
   re-import, or a deliberate cleanup); it is not expected for the Bible,
