@@ -206,6 +206,9 @@ func TestBrokenExtractionStreams(t *testing.T) {
 			want: []error{ErrTransport, ErrIncomplete}, class: "closed_without_terminal_event"},
 		{name: "schema invalid", tail: delta(1, `{"name":42}`) + completed(2, `{"name":42}`), want: []error{ErrOutput}, not: ErrTransport, usage: true},
 		{name: "answer differs from deltas", tail: delta(1, `{"name":"private"}`) + completed(2, `{"name":"Wren"}`), want: []error{ErrMalformed}, usage: true},
+		{name: "no deltas and schema invalid", tail: completed(1, `{"name":42}`), want: []error{ErrOutput}, not: ErrTransport, usage: true},
+		{name: "partial deltas", tail: delta(1, `{"name":`) + completed(2, `{"name":"Wren"}`), want: []error{ErrMalformed}, usage: true},
+		{name: "empty delta only", tail: delta(1, ``) + completed(2, `{"name":"Wren"}`), want: []error{ErrMalformed}, usage: true},
 		{name: "sequence repeats", tail: delta(1, `{"name":`) + delta(1, `"private"}`) + completed(2, `{"name":"private"}`), want: []error{ErrMalformed}},
 		{name: "other response", tail: delta(1, `{"name":"private"}`) + strings.Replace(completed(2, `{"name":"private"}`), "resp_local", "resp_other", 1), want: []error{ErrMalformed}},
 		{name: "no usage", tail: delta(1, `{"name":"private"}`) + strings.Replace(completed(2, `{"name":"private"}`), `"usage"`, `"other"`, 1), want: []error{ErrMalformed}},
@@ -251,6 +254,34 @@ func TestBrokenExtractionStreams(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A provider may send the answer only in the completed event. For an
+// extraction that is accepted when no delta came, and nothing else is relaxed.
+func TestExtractionWithoutDeltasIsAccepted(t *testing.T) {
+	bothProtocols(t, func(t *testing.T, http2 bool) {
+		c, calls := serve(t, http2, func(w http.ResponseWriter, _ *http.Request) {
+			openStream(w)
+			write(w, completed(1, `{"name":"Wren"}`))
+		})
+		got, err := c.Do(t.Context(), extraction(), nil)
+		if err != nil || got.Text != `{"name":"Wren"}` || got.Usage == nil || calls.Load() != 1 {
+			t.Fatal(err, got.Text, calls.Load())
+		}
+	})
+}
+
+// Questions publish what they streamed, so the completed text must match it.
+func TestQuestionWithoutDeltasIsRejected(t *testing.T) {
+	c, calls := serve(t, false, func(w http.ResponseWriter, _ *http.Request) {
+		openStream(w)
+		write(w, completed(1, "Wren arrived."))
+	})
+	var emitted []string
+	got, err := c.Do(t.Context(), request(), func(s string) error { emitted = append(emitted, s); return nil })
+	if !errors.Is(err, ErrMalformed) || got.Text != "" || len(emitted) != 0 || calls.Load() != 1 {
+		t.Fatal(err, got.Text, emitted)
 	}
 }
 
