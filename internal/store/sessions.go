@@ -71,6 +71,21 @@ func (s *Store) Scope(ctx context.Context, owner, key string) (ReadingScope, err
 // ChangeLimit compares the submitted revision under SQLite's write lock.
 // Reader.SetLimit also cancels local requests and is the entry point for UI changes.
 func (s *Store) ChangeLimit(ctx context.Context, owner, key string, revision int64, through int) (ReadingScope, error) {
+	v, err := s.changeLimit(ctx, owner, key, revision, through)
+	if errors.Is(err, ErrInvalid) && through > 0 {
+		// An index written before the parser knew this layout holds one
+		// uncertain chapter. Upgrade it once and retry; any other
+		// refusal (or a work that stays as it is) keeps its answer.
+		if cur, serr := s.Scope(ctx, owner, key); serr == nil {
+			if res, uerr := s.UpgradeFallbackIndex(ctx, cur.WorkID); uerr == nil && res == IndexUpgraded {
+				return s.changeLimit(ctx, owner, key, revision, through)
+			}
+		}
+	}
+	return v, err
+}
+
+func (s *Store) changeLimit(ctx context.Context, owner, key string, revision int64, through int) (ReadingScope, error) {
 	tx, err := s.db.BeginWrite(ctx)
 	if err != nil {
 		return ReadingScope{}, err

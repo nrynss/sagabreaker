@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -446,6 +447,12 @@ func (a *api) open(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	// A work indexed before its layout was understood is re-indexed on
+	// first open (the public shelf is upgraded at startup). Failure leaves
+	// the stored index in place.
+	if _, err := a.db.UpgradeFallbackIndex(r.Context(), work.ID); err != nil {
+		log.Printf("re-index %s: %v", work.ID, err)
 	}
 	chapters, err := a.db.Chapters(r.Context(), who, work.ID)
 	if err != nil {

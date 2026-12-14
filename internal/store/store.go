@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/nrynss/keel/mediastore"
 	mediasql "github.com/nrynss/keel/mediastore/sqlitestore"
@@ -35,6 +36,9 @@ type Store struct {
 	// erasure and may refuse it. Test seam only (nil in production):
 	// it lets a test prove a failed blob delete is retried on resume.
 	eraseBlobHook func(ctx context.Context, blobID string) error
+	// upgraded remembers works whose stored index was already checked
+	// against the current parser (see UpgradeFallbackIndex).
+	upgraded sync.Map
 }
 
 // privateDir protects SQLite (including its sidecars) and media together,
