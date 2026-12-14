@@ -210,6 +210,7 @@
     openingApplying = false
     openingBusy = false
     limitError = ''
+    endPeek()
     const remembered = readOpening(work.id)
     if (remembered) void applyOpening(remembered, true)
     else {
@@ -292,6 +293,10 @@
       const next = await changeLimit(work, through, controller.signal)
       if (remote?.id !== work.id || remote?.session !== work.session) return
       imported = next
+      // A whole-book limit makes the separate peek unnecessary: the
+      // reader's own atlas now shows the whole book. The limit itself
+      // is the reader's explicit choice (never changed by a peek).
+      if (through === 0) endPeek()
       const remembered = readOpening(next.id)
       if (remembered) saveOpening(next.id, { ...remembered, through })
       limitOfferDismissed = false
@@ -309,6 +314,7 @@
     if (view === 'landing') return
     openingCtl?.abort()
     openingCtl = undefined
+    endPeek()
     view = 'landing'
     parts = undefined
     range = undefined
@@ -328,6 +334,120 @@
   }
   let remote = $derived(selection.work === books.length ? imported : undefined)
   let spoilersGated = $derived(!!remote && (openingFor === remote.id || openingApplying))
+  // Atlas peek (T9.8): a whole-book atlas read from a SEPARATE reading
+  // session + analysis, created only after the reader confirms the
+  // warning. This reader's session — and its one limit — is never
+  // touched, so Ask, recap, continuity and source text keep their own
+  // scope throughout. All peek state is local (no storage, no cookie),
+  // so closing the atlas or reloading ends the peek. The throwaway
+  // session's rows persist server-side but are inert.
+  let peekConfirmOpen = $state(false)
+  let peekDialog = $state<HTMLDialogElement>()
+  let peeking = $state(false)
+  let peekWork = $state<Work | null>(null)
+  let peekAnalysisId = $state('')
+  let peekData = $state<StorylineData | null>(null)
+  let peekTransitions = $state<RelationTransition[] | null>(null)
+  let peekBusy = $state(false)
+  let peekError = $state('')
+  let peekLimitOfferDismissed = $state(false)
+  let peekCtl: AbortController | undefined
+  let peekSeq = 0
+  let peekActive = $derived(peeking && !!remote && remote.through > 0 && !spoilersGated)
+
+  function endPeek() {
+    peekSeq++
+    peekCtl?.abort()
+    peekCtl = undefined
+    peeking = false
+    peekConfirmOpen = false
+    peekWork = null
+    peekAnalysisId = ''
+    peekData = null
+    peekTransitions = null
+    peekBusy = false
+    peekError = ''
+    peekLimitOfferDismissed = false
+  }
+
+  async function startPeek() {
+    const work = remote
+    if (!work || work.through === 0 || spoilersGated) return
+    endPeek()
+    const seq = ++peekSeq
+    const controller = new AbortController()
+    peekCtl = controller
+    peeking = true
+    peekBusy = true
+    const current = () =>
+      seq === peekSeq &&
+      peeking &&
+      remote?.id === work.id &&
+      remote?.session === work.session &&
+      remote?.through === work.through
+    try {
+      // A brand-new session at limit 0: the server binds the whole-book
+      // atlas to THAT session, leaving the reader's limited session and
+      // its analysis untouched. No whole-work request happens before
+      // this point (the warning dialog only sets peekConfirmOpen).
+      const whole = await openWork({ id: work.id }, 0, controller.signal)
+      if (!current()) return
+      peekWork = whole
+      const receipt = await provisionAnalysis(whole, {
+        start: true,
+        passcode,
+        signal: controller.signal,
+      })
+      if (!current()) return
+      peekAnalysisId = receipt.analysis_id
+      const [data, relations] = await Promise.all([
+        createAtlasStorylineSource(whole, receipt.analysis_id).load(controller.signal),
+        fetchRelations(whole, receipt.analysis_id, {}, controller.signal),
+      ])
+      if (!current()) return
+      peekData = data
+      peekTransitions = relations.transitions
+    } catch (error) {
+      if (controller.signal.aborted || !current()) return
+      if (needsPasscode(error)) {
+        needUnlock(() => void startPeek())
+        peekError = 'The whole-book atlas needs sign-in or the unlock passcode. '
+      } else {
+        peekError = error instanceof Error ? error.message : 'The whole-book atlas is unavailable.'
+      }
+    } finally {
+      if (peekCtl === controller) {
+        peekBusy = false
+        peekCtl = undefined
+      }
+    }
+  }
+
+  function confirmPeek() {
+    peekConfirmOpen = false
+    void startPeek()
+  }
+
+  // Native <dialog> needs showModal (jsdom tests patch it); keep its
+  // open state tied to the local confirmation flag only.
+  $effect(() => {
+    const dialog = peekDialog
+    if (!dialog) return
+    if (peekConfirmOpen && !dialog.open) {
+      try {
+        dialog.showModal()
+      } catch {
+        dialog.setAttribute('open', '')
+      }
+    } else if (!peekConfirmOpen && dialog.open) {
+      try {
+        dialog.close()
+      } catch {
+        dialog.removeAttribute('open')
+      }
+    }
+  })
+
   let book = $derived(remote ?? books[selection.work])
   let parts = $state<Segments>()
   let range = $state<Match['range']>()
@@ -544,6 +664,22 @@
     if (!remote || !storylineData) return undefined
     return { ...storylineData, threads: storylineData.threads ?? [], transitions: remoteTransitions }
   })
+  // During a peek ONLY these atlas-surface values swap to the
+  // throwaway whole-work scope. Everything else keeps reading the
+  // limited `remote`/`remoteAnalysisId`. The distinct scope key also
+  // makes the shared explorer clear its selection on entering and
+  // leaving the peek, so a future character never survives back into
+  // the limited view.
+  let atlasData = $derived.by((): ExplorerData | undefined => {
+    if (peekActive && peekData)
+      return { ...peekData, threads: peekData.threads ?? [], transitions: peekTransitions ?? [] }
+    return remoteExplorerData
+  })
+  let atlasScopeKey = $derived(
+    peekActive && peekWork && remote
+      ? scopeKeyFor(['peek', remote.id, peekWork.session, peekAnalysisId])
+      : explorerScopeKey,
+  )
   // Legacy focus paragraph thread derives from the explorer store
   // (sole truth): map store thread id → title → fixture thread entry.
   let explorerThreadEntry = $derived.by(() => {
@@ -1211,6 +1347,10 @@
 
   function activateTab(index: number) {
     saveReadingPlace()
+    // Read means the atlas is closed; a peek never survives it. The
+    // Ask tab (3) deliberately does NOT end a peek: a reader may want
+    // to ask about something they just saw in the whole-book atlas.
+    if (index === 0) endPeek()
     tab = index
     if (index === 0) centreView = 'read'
     if (index === 2) centreView = 'atlas'
@@ -1227,6 +1367,7 @@
   }
   function showRead() {
     saveReadingPlace()
+    endPeek()
     centreView = 'read'
     if (mobile) {
       tab = 0
@@ -1237,6 +1378,9 @@
   function choose(index: number, view: 'read' | 'atlas' = 'read') {
     if (index < 0 || index >= book.chapters.length) return
     saveReadingPlace()
+    // Opening a passage (chapter arrows, citations, contents) closes
+    // the atlas and therefore ends any peek.
+    if (view === 'read') endPeek()
     selection.chapter = index
     paneQuote = ''
     range = undefined
@@ -1557,9 +1701,33 @@
         <h1>Story atlas</h1>
         <span class="count">{book.chapters.length} chapters</span>
       </div>
+      {#if remote && peekActive}
+        <div class="peek-banner" role="status">
+          <span class="peek-mark"><Orbit size={15} /> Showing the whole book</span>
+          <span>
+            {#if peekBusy}
+              Preparing the whole-book atlas…
+            {:else if peekError}
+              {peekError}
+            {:else}
+              Ask, recap and source text still stop at chapter {remote.through}.
+            {/if}
+          </span>
+          <button onclick={() => { endPeek(); showRead() }}>Back to chapter {remote.through}</button>
+        </div>
+      {:else if remote && remote.through > 0 && !spoilersGated}
+        <div class="peek-invite">
+          <span>Viewing through chapter {remote.through}.</span>
+          <button onclick={() => (peekConfirmOpen = true)}>Show everything</button>
+        </div>
+      {/if}
       {#if remote}
         <p class="status" role="status">
-          {remote.through ? 'Reading through chapter ' + remote.through : 'Whole book'} · {remote.chapters.some(
+          {peekActive
+            ? 'Whole book (peek)'
+            : remote.through
+              ? 'Reading through chapter ' + remote.through
+              : 'Whole book'} · {remote.chapters.some(
             (ch) => ch.uncertain,
           )
             ? 'Uncertain chapter boundaries. Unnumbered sections are shown in full.'
@@ -1622,13 +1790,13 @@
         <Atlas
           {chapter}
           {explorer}
-          data={remoteExplorerData}
-          scopeKey={explorerScopeKey}
+          data={atlasData}
+          scopeKey={atlasScopeKey}
           partial={remote ? false : analysis === 'partial'}
           select={(index) => choose(index, 'atlas')}
           onRequestDetail={remote ? handleRequestDetail : undefined}
           onStartExtraction={remote ? startExtraction : undefined}
-          {relationsLoading}
+          relationsLoading={peekActive ? peekBusy : relationsLoading}
           openSource={(target) => {
             const match = storylineMatchForTarget(target, book.chapters.length)
             if (match) void read(match.index, match)
@@ -1705,6 +1873,26 @@
     {#if remote && spoilersGated}
       <p class="status" role="status">Choose how much of this book to reveal to begin.</p>
     {:else if remote}
+      {#if peekActive}
+        <div class="ask-peek-note" role="status">
+          <p>
+            Ask still reads through chapter {remote.through}. It won't tell you about what you saw
+            in the whole-book atlas. Change the limit if you want answers about it — nothing changes
+            on its own.
+          </p>
+          {#if !peekLimitOfferDismissed}
+            <button disabled={limitBusy} onclick={() => void handleLimitChange(0)}>
+              {limitBusy ? 'Updating…' : 'Let Savant read the whole book'}
+            </button>
+            <button
+              class="quiet"
+              onclick={() => {
+                peekLimitOfferDismissed = true
+              }}>Keep chapter {remote.through}</button
+            >
+          {/if}
+        </div>
+      {/if}
       <!-- Keyed by scope revision: a limit change remounts Questions, so no previous-scope answer or suggestions can render. -->
       {#key remote.session + ':' + remote.revision}
         <RecapPanel
@@ -1842,4 +2030,32 @@
     error={openingError}
     onchoose={chooseOpening}
   />
+{/if}
+{#if remote && peekConfirmOpen && remote.through > 0 && !spoilersGated}
+  <dialog
+    class="peek-warning"
+    aria-label="Show the whole-book atlas"
+    bind:this={peekDialog}
+    onclose={() => (peekConfirmOpen = false)}
+  >
+    <div class="row">
+      <h2>Show the whole-book atlas?</h2>
+      <button
+        class="icon"
+        aria-label="Dismiss warning"
+        onclick={() => (peekConfirmOpen = false)}
+      ><X size={18} /></button>
+    </div>
+    <p>You're reading through chapter {remote.through}. The full atlas covers the whole book and gives away the ending.</p>
+    <p class="muted">
+      Only the atlas will change. Ask, the recap and the source text still stop at chapter {remote.through} until you change the limit yourself.
+    </p>
+    <div class="actions">
+      <button
+        class="quiet"
+        onclick={() => (peekConfirmOpen = false)}>Keep to chapter {remote.through}</button
+      >
+      <button class="confirm" onclick={confirmPeek}>Show everything</button>
+    </div>
+  </dialog>
 {/if}
