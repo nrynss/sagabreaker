@@ -149,6 +149,21 @@
       missing: s.status !== 'committed',
     })),
   )
+  function stageStatusLabel(stage: string, status: string): string {
+    switch (status) {
+      case 'committed':
+        return 'committed'
+      case 'running':
+      case 'validated':
+        return 'running'
+      case 'failed':
+        return 'failed'
+      case 'uncertain':
+        return 'uncertain'
+      default:
+        return stage === 'scenes' ? 'not available for this book yet' : 'not run yet'
+    }
+  }
   /** How a text too long for one call was read, and what is missing from it. */
   const partsLine = $derived.by(() => {
     const overview = (effectiveData.stages ?? []).find((s) => s.stage === 'overview')
@@ -383,7 +398,7 @@
       <ul>
         {#each stageRows as row (row.stage)}
           <li>
-            {row.label} stage: {row.status}{row.missing ? ', not yet available' : ''}
+            {row.label} stage: {stageStatusLabel(row.stage, row.status)}
           </li>
         {/each}
       </ul>
@@ -395,7 +410,7 @@
         </p>
       {/if}
       {#if stageRows.some((r) => r.missing)}
-        <p class="muted">Missing stages are shown as unavailable. Detail is requested only when you ask for it.</p>
+        <p class="muted">Stages that have not run yet stay empty until they finish. You can also request detail for a single chapter below.</p>
       {/if}
       {#if onStartExtraction && overviewMissing}
         <button

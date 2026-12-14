@@ -3633,7 +3633,7 @@ whole text.
 
 ### Landing and architecture text (t927, 2026-12-14)
 
-The running release. #125 put the Mahabharata on the architecture page, corrected
+#125 put the Mahabharata on the architecture page, corrected
 the upload limit on the landing page and removed em dashes from the site's text.
 
 - Commit `91affde`, image `sha256:d8d19f88c2984955d44452d7e26be3a871131895de19efcd998e63d1123da86c`.
@@ -3643,6 +3643,15 @@ the upload limit on the landing page and removed em dashes from the site's text.
   pages without sideways scrolling or script errors.
 - To go back, use the commands above with `sagabreaker:t926`. The stored
   Mahabharata atlas keeps working there.
+
+### Mahabharata demo film (t928, 2026-12-14)
+
+The running release. #126 added the Mahabharata demo film on the landing page.
+
+- Commit `1aaba97`, image `sha256:255c6ede85df5f5b0b720fde1148f46460487e9c688576e8ad4faa58d5bd9126`.
+- Down from 18:34:28 to 18:34:35 UTC on 14 December 2026. Healthy, other containers unchanged.
+- Backup before: `sagabreaker-backup-pre-t928-20261214183421.tgz`.
+- To go back, use the commands above with `sagabreaker:t927`.
 
 ### Web checks run offline (2026-12-14)
 

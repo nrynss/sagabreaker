@@ -69,8 +69,15 @@ const wholeDetailJSON = `{"beats":[{"key":"db1","title":"Mina reads the six-pass
 
 const restrictedDetailJSON = `{"beats":[{"key":"db1","title":"Mina reads the six-passenger entry aloud","kind":"discovery","importance":"major","chapter":2,"reveal_chapter":2,"chronology_chapter":0,"character_refs":["char2"],"thread_refs":["thread1"],"quote":"On the final crossing of the Heron, exactly six passengers came home.","before":"","after":""}],"events":[],"thread_links":[],"thread_updates":[]}`
 
+const wholeContinuityJSON = `{"findings":[{"key":"k1","kind":"object","claim":"Captain Ana Ruiz locked the harbour office at dawn. On the final crossing of the Heron, exactly six passengers came home.","character_refs":["char1"],"quote_a":"Captain Ana Ruiz locked the harbour office at dawn.","chapter_a":1,"before_a":"","after_a":"","quote_b":"On the final crossing of the Heron, exactly six passengers came home.","chapter_b":2,"before_b":"","after_b":"","alternative":"","alt_quote":"","alt_chapter":0,"alt_before":"","alt_after":""}]}`
+
 func atlasFixtureHandler(body []byte) string {
 	switch {
+	case bytes.Contains(body, []byte("possible continuity problems")):
+		if bytes.Contains(body, []byte("Lúcia")) {
+			return wholeContinuityJSON
+		}
+		return `{"findings":[]}`
 	case bytes.Contains(body, []byte("Extract finer story detail")):
 		if bytes.Contains(body, []byte("Lúcia")) {
 			return wholeDetailJSON
@@ -93,8 +100,9 @@ type atlasFakeTransport struct {
 	mu            sync.Mutex
 	calls         int
 	handler       func([]byte) string
-	block         *detailBlocker
-	blockOverview *detailBlocker
+	block           *detailBlocker
+	blockOverview   *detailBlocker
+	blockContinuity *detailBlocker
 	// streamAnswer, when set, answers streaming (question) requests
 	// with this claims text instead of the extraction envelope.
 	streamAnswer string
@@ -108,6 +116,7 @@ func (f *atlasFakeTransport) RoundTrip(req *http.Request) (*http.Response, error
 	handler := f.handler
 	block := f.block
 	blockOverview := f.blockOverview
+	blockContinuity := f.blockContinuity
 	streamAnswer, streamQuote := f.streamAnswer, f.streamQuote
 	f.mu.Unlock()
 	if streamAnswer != "" && !savant.IsExtraction(body) {
@@ -131,6 +140,10 @@ func (f *atlasFakeTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if block != nil && bytes.Contains(body, []byte("Extract finer story detail")) {
 		block.once.Do(func() { close(block.entered) })
 		<-block.release
+	}
+	if blockContinuity != nil && bytes.Contains(body, []byte("possible continuity problems")) {
+		blockContinuity.once.Do(func() { close(blockContinuity.entered) })
+		<-blockContinuity.release
 	}
 	text := atlasFixtureHandler(body)
 	if handler != nil {
@@ -168,6 +181,12 @@ func (f *atlasFakeTransport) setBlockOverview(b *detailBlocker) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.blockOverview = b
+}
+
+func (f *atlasFakeTransport) setBlockContinuity(b *detailBlocker) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blockContinuity = b
 }
 
 func (f *atlasFakeTransport) setHandler(h func([]byte) string) {

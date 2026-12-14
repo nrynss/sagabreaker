@@ -1081,16 +1081,20 @@
         if (!current()) return
         storylineData = loaded
         const stageStatus = loaded.stages.find((s) => s.stage === 'overview')?.status ?? ''
+        const extraRunning = loaded.stages.some(
+          (s) =>
+            (s.stage === 'beats' || s.stage === 'continuity') &&
+            (s.status === 'running' || s.status === 'validated'),
+        )
         const terminal =
           stageStatus === 'committed' || stageStatus === 'failed' || stageStatus === 'uncertain'
         const nonTerminal =
           stageStatus === 'pending' || stageStatus === 'running' || stageStatus === 'validated'
         const receiptRunning = extraction === 'started' || extraction === 'running'
         const poll =
-          !terminal &&
           extraction !== 'disabled' &&
           extraction !== 'uncertain' &&
-          (receiptRunning || (loaded.partial && nonTerminal))
+          ((!terminal && (receiptRunning || (loaded.partial && nonTerminal))) || extraRunning)
         if (!poll) return
         const slept = await abortableSleep(delay, controller.signal)
         if (!slept || !current()) return
@@ -1358,6 +1362,8 @@
     if (current()) continuityBusy = false
   }
   $effect(() => {
+    const cStatus = continuityStageStatus
+    void cStatus
     if (spoilersGated || !remote || !remoteAnalysisId) return
     void loadContinuityRemote()
   })

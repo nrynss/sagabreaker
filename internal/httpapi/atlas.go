@@ -49,7 +49,7 @@ type AtlasAPI struct {
 	pmu               sync.Mutex
 	pwg               sync.WaitGroup
 	pclosed           bool
-	inflight          map[string]struct{}
+	inflight          map[string]*stageRun
 	// provisionHandler is the gate-wrapped POST analyses handler
 	// (same limiter shape as atlas detail), built by newAtlasAPI;
 	// nil means serve provisionAnalysis directly.
@@ -128,7 +128,7 @@ func newAtlasAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admissi
 	}
 	pctx, pcancel := context.WithCancel(context.Background())
 	a := &AtlasAPI{db: db, reader: rd, atlas: svc, detail: analysis.NewDetailService(db, runner), auth: auth,
-		extractionEnabled: stages != nil, pctx: pctx, pcancel: pcancel, inflight: make(map[string]struct{})}
+		extractionEnabled: stages != nil, pctx: pctx, pcancel: pcancel, inflight: make(map[string]*stageRun)}
 	if g == nil {
 		a.provisionHandler = http.HandlerFunc(a.provisionAnalysis)
 		return a, http.HandlerFunc(a.createDetail), nil
@@ -364,8 +364,8 @@ func (a *AtlasAPI) assembleOverview(ctx context.Context, who string, scope store
 	if err != nil {
 		return atlasOverview{}, err
 	}
-	if a.overviewLive(analysisID, scope) {
-		showRunning(stages)
+	if live, ok := a.liveStage(analysisID, scope); ok {
+		showRunning(stages, live)
 	}
 	out.Stages = stages
 	out.Partial = out.Overview == nil

@@ -455,7 +455,13 @@ func TestInvalidDetailCandidatesRejected(t *testing.T) {
 			}}
 		}},
 		{"unverified quote", func(c *candDetail) {
-			c.Beats[0].Quote = "Mina sailed beneath a silver moon."
+			for i := range c.Beats {
+				c.Beats[i].Quote = "Mina sailed beneath a silver moon."
+			}
+			for i := range c.Events {
+				c.Events[i].Quote = "Mina sailed beneath a silver moon."
+			}
+			c.ThreadUpdates = []candThreadUpdate{}
 		}},
 	}
 	for _, tc := range cases {
@@ -1346,4 +1352,126 @@ func TestEmptyDetailIncrementPreservedWhenDetailExists(t *testing.T) {
 	if err != nil || len(exp.Children) != 3 {
 		t.Fatalf("existing detail changed by empty increment: %+v %v", exp, err)
 	}
+}
+
+func TestDetailDropsSingleUnverifiedEvent(t *testing.T) {
+	cand := wholeDetailCandidate()
+	cand.Events[0].Quote = "There was a phantom ship at the quay."
+	raw := mustJSONDetail(t, cand)
+	ft := &fakeTransport{handler: combinedHandler(t, raw)}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	ovRes, err := h.svc.Run(ctx, "alice", analysisID, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{RangeLo: 1, RangeHi: 4})
+	if err != nil {
+		t.Fatalf("single bad event rejected whole detail: %v", err)
+	}
+	if len(res.Detail.Beats) != 3 || len(res.Detail.Events) != 0 {
+		t.Fatalf("got %d beats, %d events; want 3 beats, 0 events", len(res.Detail.Beats), len(res.Detail.Events))
+	}
+	if res.EvidenceCounts.Exact != 4 || res.EvidenceCounts.Rejected != 0 {
+		t.Fatalf("published EvidenceCounts = %+v, want Exact=4 Rejected=0", res.EvidenceCounts)
+	}
+	doc, err := h.db.Document(ctx, "alice", h.workIDOf(t, analysisID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := buildRegistry(ovRes.Overview, nil, nil, nil)
+	_, _, candCounts, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, []byte(raw))
+	if err != nil || candCounts.Rejected != 1 {
+		t.Fatalf("parseDetailCandidate counts=%+v err=%v, want Rejected=1", candCounts, err)
+	}
+}
+
+func TestDetailDropsUnverifiedBeatAndCascades(t *testing.T) {
+	cand := wholeDetailCandidate()
+	// Drop db2: its thread_link (thread1 -> db2) must cascade out cleanly.
+	cand.Beats[1].Quote = "Nobody ever crossed on the Heron."
+	raw := mustJSONDetail(t, cand)
+	ft := &fakeTransport{handler: combinedHandler(t, raw)}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	ovRes, err := h.svc.Run(ctx, "alice", analysisID, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{RangeLo: 1, RangeHi: 4})
+	if err != nil {
+		t.Fatalf("single bad beat rejected whole detail: %v", err)
+	}
+	if len(res.Detail.Beats) != 2 || len(res.Detail.Events) != 1 || len(res.Detail.ThreadUpdates) != 1 {
+		t.Fatalf("got beats=%d events=%d updates=%d, want 2/1/1", len(res.Detail.Beats), len(res.Detail.Events), len(res.Detail.ThreadUpdates))
+	}
+	for _, b := range res.Detail.Beats {
+		if b.LocalKey == "db2" {
+			t.Fatalf("dropped beat db2 survived: %+v", b)
+		}
+	}
+	for _, l := range res.Detail.ThreadLinks {
+		if l.BeatSource == store.BeatSourceDetail && l.BeatID == "" {
+			t.Fatalf("broken link: %+v", l)
+		}
+	}
+	if res.EvidenceCounts.Exact != 4 || res.EvidenceCounts.Rejected != 0 {
+		t.Fatalf("published EvidenceCounts = %+v, want Exact=4 Rejected=0", res.EvidenceCounts)
+	}
+	doc, err := h.db.Document(ctx, "alice", h.workIDOf(t, analysisID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := buildRegistry(ovRes.Overview, nil, nil, nil)
+	_, _, candCounts, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, []byte(raw))
+	if err != nil || candCounts.Rejected != 1 {
+		t.Fatalf("parseDetailCandidate counts=%+v err=%v, want Rejected=1", candCounts, err)
+	}
+}
+
+func TestDetailDropsUnverifiedThreadUpdate(t *testing.T) {
+	cand := wholeDetailCandidate()
+	cand.ThreadUpdates[0] = candThreadUpdate{
+		ThreadRef: "thread1", Status: "resolved", ResolvedChapter: 3,
+		Quote: "The harbour ledger burned in the storm.", Chapter: 3,
+	}
+	raw := mustJSONDetail(t, cand)
+	ft := &fakeTransport{handler: combinedHandler(t, raw)}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	ovRes, err := h.svc.Run(ctx, "alice", analysisID, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{RangeLo: 1, RangeHi: 4})
+	if err != nil {
+		t.Fatalf("bad thread update rejected whole detail: %v", err)
+	}
+	if len(res.Detail.Beats) != 3 || len(res.Detail.ThreadUpdates) != 0 {
+		t.Fatalf("got %d beats, %d updates; want 3 beats, 0 updates", len(res.Detail.Beats), len(res.Detail.ThreadUpdates))
+	}
+	if res.EvidenceCounts.Exact != 4 || res.EvidenceCounts.Rejected != 0 {
+		t.Fatalf("published EvidenceCounts = %+v, want Exact=4 Rejected=0", res.EvidenceCounts)
+	}
+	doc, err := h.db.Document(ctx, "alice", h.workIDOf(t, analysisID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := buildRegistry(ovRes.Overview, nil, nil, nil)
+	_, _, candCounts, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, []byte(raw))
+	if err != nil || candCounts.Rejected != 1 {
+		t.Fatalf("parseDetailCandidate counts=%+v err=%v, want Rejected=1", candCounts, err)
+	}
+}
+
+func (h *harness) workIDOf(t *testing.T, analysisID string) string {
+	t.Helper()
+	snap, err := h.db.Snapshot(t.Context(), "alice", analysisID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap.WorkID
 }

@@ -66,11 +66,15 @@ func (c *Client) Do(ctx context.Context, req Request, emit func(string) error) (
 	if limit <= 0 {
 		limit = CallTimeout
 	}
+	idleLimit := req.IdleTimeout
+	if idleLimit <= 0 {
+		idleLimit = IdleTimeout
+	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for attempt := 1; ; attempt++ {
 		out := Result{Attempts: attempt}
-		err := c.attempt(ctx, p, emit, &out)
+		err := c.attempt(ctx, p, idleLimit, emit, &out)
 		if ctx.Err() != nil {
 			out.Text = ""
 			return out, endedBy(ctx, err)
@@ -88,9 +92,15 @@ func (c *Client) Do(ctx context.Context, req Request, emit func(string) error) (
 	}
 }
 
-func (c *Client) attempt(ctx context.Context, p prepared, emit func(string) error, out *Result) error {
+func (c *Client) attempt(ctx context.Context, p prepared, idleLimit time.Duration, emit func(string) error, out *Result) error {
+	attemptCtx, cancelAttempt := context.WithCancelCause(ctx)
+	defer cancelAttempt(nil)
+	idleTimer := time.AfterFunc(idleLimit, func() { cancelAttempt(errIdleTimeout) })
+	defer idleTimer.Stop()
+
 	probe := newProbe()
-	req, err := http.NewRequestWithContext(probe.trace(ctx), "POST", endpoint+"responses", bytes.NewReader(p.body))
+	probe.onTouch = func() { idleTimer.Reset(idleLimit) }
+	req, err := http.NewRequestWithContext(probe.trace(attemptCtx), "POST", endpoint+"responses", bytes.NewReader(p.body))
 	if err != nil {
 		return ErrInvalid
 	}
@@ -104,6 +114,9 @@ func (c *Client) attempt(ctx context.Context, p prepared, emit func(string) erro
 	// RoundTrip never follows redirects or sends credentials to another host.
 	reply, err := c.transport.RoundTrip(req)
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(context.Cause(attemptCtx), errIdleTimeout) {
+			return probe.fail(out, errIdleTimeout)
+		}
 		return probe.fail(out, err)
 	}
 	defer reply.Body.Close()
@@ -134,10 +147,14 @@ func (c *Client) attempt(ctx context.Context, p prepared, emit func(string) erro
 		return ErrResponseSize
 	}
 	body := &io.LimitedReader{R: probe.watch(reply.Body), N: MaxResponseBytes + 1}
-	err = p.stream(ctx, out, body, emit)
+	err = p.stream(attemptCtx, out, body, emit)
 	if body.N == 0 {
 		out.Text = ""
 		return ErrResponseSize
+	}
+	if err != nil && ctx.Err() == nil && errors.Is(context.Cause(attemptCtx), errIdleTimeout) {
+		out.Text = ""
+		return probe.fail(out, errIdleTimeout)
 	}
 	if broken, ok := errors.AsType[*readError](err); ok {
 		if broken.err == errNoTerminal {

@@ -1297,7 +1297,7 @@ it('unlocks extraction start after a passcode_required refusal and retries with 
     await showAtlasPanel(user)
     // Browsing provision (start:false) lands with NO unlock prompt;
     // the overview is pending until extraction is explicitly started.
-    expect(await screen.findByText(/Overview stage: pending/)).toBeTruthy()
+    expect(await screen.findByText(/Overview stage: not run yet/)).toBeTruthy()
     expect(screen.queryByLabelText('Unlock passcode')).toBeNull()
     expect(screen.queryByText('Atlas preparation unavailable.')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Start atlas extraction' }))
@@ -1916,7 +1916,7 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     // unlock: no prompt, the atlas renders, recap generation and
     // Ask are live, and the landing→open scope switch stays
     // silent (no "Scope changed" announcement on open).
-    expect(await screen.findByText(/Continuity stage: pending/)).toBeTruthy()
+    expect(await screen.findByText(/Continuity stage: not run yet/)).toBeTruthy()
     expect(screen.queryByLabelText('Unlock passcode')).toBeNull()
     expect(screen.queryByText(/Scope changed\. Selection cleared\./)).toBeNull()
     expect(screen.getByText(/Continuity check hasn't run for this edition/)).toBeTruthy()
@@ -2271,3 +2271,128 @@ it('stops detail polling on unmount (T9.3 r3)', async () => {
     globalThis.fetch = originalFetch
   }
 }, 60000)
+
+it('continues polling while beats or continuity run after overview commits and reloads continuity on commit', async () => {
+  const user = userEvent.setup()
+  const originalFetch = globalThis.fetch
+  const shelfId = 'pub-extra-poll'
+  const workPayload = {
+    id: shelfId,
+    title: 'Extra Poll Tale',
+    session: 's-extra',
+    revision: 1,
+    through: 0,
+    size_bytes: 1200,
+    chapters: [{ ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false }],
+    ready: true,
+    public: true,
+  }
+  let atlasGets = 0
+  let continuityGets = 0
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString()
+    if (url.includes('/auth/session')) {
+      return Response.json({ email_enabled: false, signed_in: false, operator: false })
+    }
+    if (url.endsWith('/works/public')) {
+      return Response.json({
+        works: [{ id: shelfId, title: 'Extra Poll Tale', chapter_count: 1, size_bytes: 1200 }],
+      })
+    }
+    if (url.includes('/analyses')) {
+      return Response.json({
+        analysis_id: 'ana-extra',
+        work_id: shelfId,
+        session_id: 's-extra',
+        created: false,
+        extraction: 'committed',
+      })
+    }
+    if (url.includes('/atlas/relations')) return Response.json({ transitions: [], edges: [] })
+    if (url.includes('/atlas/continuity')) {
+      continuityGets++
+      if (atlasGets >= 3) {
+        return Response.json({
+          findings: [
+            {
+              id: 'k1',
+              ordinal: 0,
+              kind: 'object',
+              status: 'tentative',
+              claim: 'The bell rang once and twice.',
+              character_ids: ['mina-extra'],
+              character_names: ['Mina'],
+              evidence_a: { chapter: 1, quote: 'The bell rang once.' },
+              evidence_b: { chapter: 1, quote: 'The bell rang twice.' },
+            },
+          ],
+        })
+      }
+      return Response.json({ findings: [] })
+    }
+    if (url.includes('/atlas')) {
+      atlasGets++
+      const stagePhase = atlasGets === 1 ? 'beats-running' : atlasGets === 2 ? 'cont-running' : 'done'
+      return Response.json({
+        work_id: shelfId,
+        analysis_id: 'ana-extra',
+        session_id: 's-extra',
+        scope_revision: 1,
+        through_chapter: 0,
+        through_resolved_chapter: 1,
+        revision: atlasGets,
+        partial: stagePhase !== 'done',
+        overview: {
+          through_chapter: 0,
+          characters: [{ id: 'mina-extra', name: 'Mina', aliases: [] }],
+          beats: [],
+          threads: [],
+        },
+        detail_beats: [],
+        scenes: [],
+        stages: [
+          { stage: 'overview', status: 'committed', through_chapter: 0 },
+          { stage: 'beats', status: stagePhase === 'beats-running' ? 'running' : 'committed', through_chapter: 0 },
+          { stage: 'scenes', status: 'pending', through_chapter: 0 },
+          {
+            stage: 'continuity',
+            status:
+              stagePhase === 'beats-running'
+                ? 'pending'
+                : stagePhase === 'cont-running'
+                  ? 'running'
+                  : 'committed',
+            through_chapter: 0,
+          },
+        ],
+      })
+    }
+    if (url.includes('/recap')) {
+      return Response.json({ error: { message: 'not found' } }, { status: 404 })
+    }
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.includes('/open')) return Response.json(workPayload)
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    const shelfButton = await screen.findByRole('button', { name: 'Open Extra Poll Tale' })
+    await user.click(shelfButton)
+    await showAtlasPanel(user)
+    expect(
+      await screen.findByText('Continuity stage: committed', undefined, { timeout: 8000 }),
+    ).toBeTruthy()
+    expect(
+      await screen.findByText('The bell rang once and twice.', undefined, { timeout: 8000 }),
+    ).toBeTruthy()
+    expect(atlasGets).toBe(3)
+    expect(continuityGets).toBeGreaterThanOrEqual(2)
+
+    const settled = atlasGets
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    expect(atlasGets).toBe(settled)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}, 20000)
