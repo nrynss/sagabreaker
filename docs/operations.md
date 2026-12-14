@@ -3127,9 +3127,8 @@ was current at the time and are left as written.
   (38%) against the shelf's byte-only 1.45M (36%); Monte Cristo is about
   0.90M either way. Remaining limit: other dense ASCII, such as base64 or
   hex, can also tokenize near one token per byte and is still counted at 3
-  bytes per token. It is not detected. The owner-authorised live Bible question that
-  would record its actual input tokens in `docs/evaluation.md` has **not**
-  been run.
+  bytes per token. It is not detected. The live Bible question was asked on
+  2026-12-14; see "The King James Bible, live" in [evaluation.md](evaluation.md).
 - **Cost reservation.** The hold is the byte bound, capped at the most input
   the window leaves after the output limit. The Bible's byte bound (about
   4.5M with instructions and escaping) is above the window, and before the cap
@@ -3205,10 +3204,10 @@ although `store.Document` now parses 66 books. Left alone the shelf would say
 
 ### Long extraction cutoff (T9.14, #98)
 
-Not deployed, and no production row was read or changed. A live run from a
-development machine on 2026-12-14 passed the old cutoff and was saved (see
-"Live result" below). Deploying and the reconciliation below still need the
-owner's approval.
+Deployed on 2026-12-14. Every public book, including the three that used to
+fail, then committed an atlas in production (see "T9.13 and T9.14 in
+production"). The sections below were written before that deploy. Four old
+charge rows stay pending: nothing from the provider confirms their cost.
 
 #### Cause
 
@@ -3567,3 +3566,34 @@ from `deploy/` before rolling forward again. Roll forward by retagging
 and force-recreating the same way. As noted above, a later actor's
 `t922` release is the running image at handoff; rolling back should be
 a deliberate owner decision that accounts for that release too.
+
+### T9.13 and T9.14 in production (2026-12-14)
+
+Books were opened and started through the live site, as a visitor would. All 18
+public books have a committed atlas, opened as a new visitor afterwards. Input
+tokens for whole-book overviews, as reported by Savant:
+
+| Book | Input tokens |
+|---|---|
+| The King James Bible | 1,209,460 |
+| The Count of Monte Cristo | 697,942 |
+| Dracula | 222,542 |
+| Pride and Prejudice | 181,471 |
+| Sherlock Holmes | 148,010 |
+| Treasure Island | 100,724 |
+| Meditations | 100,645 |
+| The Song Celestial | 37,068 |
+
+Sherlock Holmes, the Bible and Dracula first failed our own quote checks. They
+were recovered from their saved answers, with no new call.
+
+### Web checks run offline (2026-12-14)
+
+CI no longer has a web job: `npm test` stalled on GitHub until the 10-minute
+limit, cause unknown. Before merging web changes run, in `web/`:
+
+```sh
+npm ci && npm run check && npm test
+```
+
+The Docker check still builds the web app.

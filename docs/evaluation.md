@@ -510,6 +510,18 @@ Limitations and status:
   and record figures here rather than editing the fixture
   numbers above.
 
+## The King James Bible, live (T9.13)
+
+Asked on the live site on 2026-12-14, with the whole Bible in one call: "Who
+interpreted the dream of the great image for Nebuchadnezzar, and what did the
+stone do to the image?"
+
+- 1,209,002 input tokens, none cached: about 30% of the 4M window and 3.6 bytes
+  per token. The answer took 31 s.
+- The first run showed only "Daniel". The other two parts were refused: one
+  changed a word ("it smote"), and one crossed a line break, which #111 fixed. The same
+  question then returned three parts in 51 s, each with a quote found in Daniel.
+
 ## Limitations
 
 - **Fixture candidates are programmed.** "Detected" means a
