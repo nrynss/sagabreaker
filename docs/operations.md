@@ -3233,7 +3233,10 @@ Known attempts, by billing reference:
    WHERE ref = '<ref>' AND actual IS NULL;
    ```
 
-4. If it was billed, store the confirmed counts. `actual` uses the rates saved
+4. If it was billed, store the confirmed counts. `<in>` is the total input
+   including the cached tokens, which is what `ResolveCharge` stores in
+   `input`, and `<cached>` is the part of it served from cache. The price
+   charges `<in> - <cached>` at the input rate. `actual` uses the rates saved
    in the row:
 
    ```sql
@@ -3245,6 +3248,15 @@ Known attempts, by billing reference:
 
 5. If neither can be confirmed, leave the row pending. The free rate card sets
    the local price to 0, but that does not show what the provider charged.
+   A pending row blocks its stage: `internal/analysis/jobs.go` refuses to
+   dispatch a stage that has a pending attempt and reports it as uncertain,
+   so the edition cannot be built while the row stays open. The run stays
+   blocked unless the owner explicitly accepts the risk of a second charge.
+   Only then close the row with the step 3 statement (`actual = 0`). That
+   records the attempt as free although the provider never confirmed it, so
+   write in this document that the owner accepted the risk, with the date and
+   the reference. The stage then runs again under a new reference, and if the
+   first attempt was in fact billed, the provider charges twice.
 6. Check that each update changed exactly one row, then record the evidence
    here. Once its charge is closed, a stage can run again under a new
    reference, and that run is a new paid call.
