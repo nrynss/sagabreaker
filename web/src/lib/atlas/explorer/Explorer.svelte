@@ -8,6 +8,7 @@
   import RelationshipExport from '../chronology/RelationshipExport.svelte'
   import Constellation from '../constellation/Constellation.svelte'
   import AnswerMentions from './AnswerMentions.svelte'
+  import { missingChapters } from '../../api/questions'
   import {
     overviewCastCharacters,
     resolveMentionsLocal,
@@ -148,6 +149,21 @@
       missing: s.status !== 'committed',
     })),
   )
+  /** How a text too long for one call was read, and what is missing from it. */
+  const partsLine = $derived.by(() => {
+    const overview = (effectiveData.stages ?? []).find((s) => s.stage === 'overview')
+    const parts = overview?.parts ?? []
+    if (!overview || parts.length < 2) return ''
+    if (overview.status === 'committed') return `Savant read this in ${parts.length} parts.`
+    const unread = parts
+      .filter((p) => p.status !== 'committed')
+      .map((p) => ({ from: p.range_lo, to: p.range_hi }))
+    if (overview.status === 'running')
+      return `Savant is reading this in ${parts.length} parts. ${parts.length - unread.length} finished so far.`
+    if (!unread.length)
+      return `Savant read all ${parts.length} parts, but they could not be combined. Finished parts are kept.`
+    return `Savant is reading this in ${parts.length} parts, and ${missingChapters(unread)} could not be read. No atlas is shown until every part is in. Finished parts are kept.`
+  })
   const overviewMissing = $derived(
     !stageRows.some((r) => r.stage === 'overview' && r.status === 'committed'),
   )
@@ -371,6 +387,7 @@
           </li>
         {/each}
       </ul>
+      {#if partsLine}<p>{partsLine}</p>{/if}
       {#if stageRows.some((r) => r.missing)}
         <p class="muted">Missing stages are shown as unavailable. Detail is requested only when you ask for it.</p>
       {/if}

@@ -364,6 +364,9 @@ func (a *AtlasAPI) assembleOverview(ctx context.Context, who string, scope store
 	if err != nil {
 		return atlasOverview{}, err
 	}
+	if a.overviewLive(analysisID, scope) {
+		showRunning(stages)
+	}
 	out.Stages = stages
 	out.Partial = out.Overview == nil
 	for _, st := range stages {

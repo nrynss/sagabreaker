@@ -36,6 +36,21 @@ type Question struct {
 	// estimate or an HTTP 413), which usually means the book does not fit
 	// Savant's window. It is additive: other failures leave it empty.
 	Reason string `json:"reason,omitempty"`
+	// Reading is set when the text needed several calls.
+	Reading *Reading `json:"reading,omitempty"`
+}
+
+// Reading says how a long text was read. Missing lists the chapters of parts
+// that could not be read: the answer does not cover them.
+type Reading struct {
+	Parts   int           `json:"parts"`
+	Missing []ChapterSpan `json:"missing,omitempty"`
+}
+
+// ChapterSpan is an inclusive range of chapter numbers.
+type ChapterSpan struct {
+	From int `json:"from"`
+	To   int `json:"to"`
 }
 
 type QuestionDelta struct {
@@ -45,6 +60,7 @@ type QuestionDelta struct {
 	Citations   []evidence.Result `json:"citations,omitempty"`
 	Suggestions []string          `json:"suggestions,omitempty"`
 	Reason      string            `json:"reason,omitempty"`
+	Reading     *Reading          `json:"reading,omitempty"`
 }
 
 // CreateQuestion binds the key to the entire request, including the scope.
@@ -158,6 +174,11 @@ func (s *Store) AdvanceQuestion(ctx context.Context, owner, ref string, d Questi
 	switch d.Kind {
 	case "running":
 		q.State = "running"
+	case "reading":
+		if d.Reading == nil || d.Reading.Parts < 2 {
+			return ErrInvalid
+		}
+		q.Reading = d.Reading
 	case "text":
 		q.Answer += d.Text
 	case "citations":
@@ -218,5 +239,28 @@ func (s *Store) FailInterruptedQuestions(ctx context.Context) error {
  WHERE json_extract(snapshot,'$.state') IN ('queued','running')`); err != nil {
 		return err
 	}
+	// A hold belongs to a call that was never sent, so nothing can be owed.
+	if _, err = tx.ExecContext(ctx, `UPDATE inference_charges SET actual=0
+ WHERE actual IS NULL AND substr(ref,1,?)=?`, len(HoldPrefix), HoldPrefix); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// QuestionPart returns the saved reply for one part of a question.
+func (s *Store) QuestionPart(ctx context.Context, scope ReadingScope, key string) (string, error) {
+	var reply string
+	err := s.db.Reader().QueryRowContext(ctx, `SELECT p.reply FROM question_parts p
+ JOIN reading_sessions s ON s.id=p.session_id JOIN works w ON w.id=s.work_id
+ WHERE p.session_id=? AND p.part_key=? AND s.owner=? AND w.erasing=0`, scope.ID, key, scope.Owner).Scan(&reply)
+	return reply, err
+}
+
+// SaveQuestionPart keeps a usable reply while its scope is still current.
+func (s *Store) SaveQuestionPart(ctx context.Context, scope ReadingScope, key, reply string) error {
+	return s.insertOwned(ctx, `INSERT OR REPLACE INTO question_parts(session_id,part_key,reply)
+ SELECT s.id,?,? FROM reading_sessions s JOIN works w ON w.id=s.work_id
+ WHERE s.id=? AND s.owner=? AND s.scope_revision=? AND w.erasing=0
+ AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=s.owner AND eo.work_id=w.id AND eo.state<>'done')`,
+		key, reply, scope.ID, scope.Owner, scope.Revision)
 }

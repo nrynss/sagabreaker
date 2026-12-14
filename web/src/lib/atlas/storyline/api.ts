@@ -101,6 +101,8 @@ export interface AtlasStageStatus {
   range_hi?: number
   through_chapter?: number
   keel_job_id?: string
+  /** Set on an overview read in several calls, in book order. */
+  parts?: { range_lo: number; range_hi: number; status: string }[]
 }
 
 export interface AtlasOverviewResponse {

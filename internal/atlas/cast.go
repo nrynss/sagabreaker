@@ -1211,15 +1211,7 @@ func parsePublished(analysisID string, doc *ingest.Document, through, effectiveT
 // checking lives only in the Validate hook (parsePublished), which
 // publish runs over the transformed output.
 func transformOverview(analysisID string, doc *ingest.Document, through, effectiveThrough int, raw []byte) ([]byte, error) {
-	var probe struct {
-		Characters []struct {
-			ID string `json:"id"`
-		} `json:"characters"`
-	}
-	published := false
-	if err := json.Unmarshal(raw, &probe); err == nil && len(probe.Characters) > 0 && probe.Characters[0].ID != "" {
-		published = true
-	}
+	published := isPublished(raw)
 	var ov Overview
 	var cand candidate
 	var err error
@@ -1244,6 +1236,17 @@ func transformOverview(analysisID string, doc *ingest.Document, through, effecti
 		return nil, fieldErr("published marshal")
 	}
 	return out, nil
+}
+
+// isPublished tells committed projection bytes, whose characters carry IDs,
+// from a raw model reply.
+func isPublished(raw []byte) bool {
+	var probe struct {
+		Characters []struct {
+			ID string `json:"id"`
+		} `json:"characters"`
+	}
+	return json.Unmarshal(raw, &probe) == nil && len(probe.Characters) > 0 && probe.Characters[0].ID != ""
 }
 
 // castRecord converts a validated overview plus its candidate back into

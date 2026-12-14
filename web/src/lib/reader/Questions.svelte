@@ -299,7 +299,7 @@
           <p class="answer">{answer.answer}</p>
         {/if}
         {#if turn.request}
-          {@const scopeLine = savantScopeLine(turn.through)}
+          {@const scopeLine = savantScopeLine(turn.through, answer.reading)}
           {#if scopeLine}
             <p class="scope-line">{scopeLine}</p>
           {/if}

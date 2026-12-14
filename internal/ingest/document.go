@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"iter"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -42,7 +43,27 @@ type Document struct {
 	// normalized keeps each chapter's normalized text for this Document's
 	// lifetime (one request or job), so checking many quotes reads a long book
 	// once instead of once per quote.
-	normalized sync.Map // Range -> Text
+	normalized sync.Map  // Range -> Text
+	whole      *Document // Set on a Section, which shares its text.
+}
+
+// Section returns chapters from to to, counted from 1, as a document of their
+// own. Its chapters are numbered from 1; byte ranges stay those of d. A quote
+// checked against a section is therefore never compared with text outside it.
+func (d *Document) Section(from, to int) (*Document, error) {
+	if from < 1 || to < from || to > len(d.Chapters) {
+		return nil, ErrRange
+	}
+	whole := d
+	if d.whole != nil {
+		whole = d.whole
+	}
+	s := &Document{EditionHash: d.EditionHash, Volumes: d.Volumes, source: d.source, whole: whole,
+		Body: Range{Start: d.Chapters[from-1].Start, End: d.Chapters[to-1].End}, Chapters: slices.Clone(d.Chapters[from-1 : to])}
+	for i := range s.Chapters {
+		s.Chapters[i].Ordinal = i + 1
+	}
+	return s, nil
 }
 
 // Excerpt never returns publisher material outside the indexed body.

@@ -75,13 +75,7 @@ func askRequest(v *View, in store.QuestionInput) (savant.Request, error) {
 	if err != nil {
 		return savant.Request{}, err
 	}
-	// Keep recent complete exchanges after the stable edition/source prefix.
-	history := p.History[max(0, len(p.History)-16):]
-	task, err := json.Marshal(struct {
-		History             []store.Message
-		Chapter             int
-		Selection, Question string
-	}{history, in.Chapter, selected, in.Question})
+	task, err := askTask(p.History, in, selected)
 	if err != nil {
 		return savant.Request{}, err
 	}
@@ -89,7 +83,40 @@ func askRequest(v *View, in store.QuestionInput) (savant.Request, error) {
 	// read can consume the entire 4096 budget before any JSON is
 	// emitted, truncating the reply (max_output_tokens). The claim
 	// JSON itself stays small; the headroom is for reasoning.
-	return savant.Request{Instructions: prompts.Ask, Edition: v.scope.EditionHash, Source: p.Source, Task: string(task), CacheKey: v.scope.CacheKey(), MaxOutputTokens: 16384}, nil
+	return savant.Request{Instructions: prompts.Ask, Edition: v.scope.EditionHash, Source: p.Source, Task: task, CacheKey: v.scope.CacheKey(), MaxOutputTokens: 16384}, nil
+}
+
+// askTask keeps recent complete exchanges after the stable edition and source
+// prefix.
+func askTask(history []store.Message, in store.QuestionInput, selected string) (string, error) {
+	task, err := json.Marshal(struct {
+		History             []store.Message
+		Chapter             int
+		Selection, Question string
+	}{history[max(0, len(history)-16):], in.Chapter, selected, in.Question})
+	return string(task), err
+}
+
+// splitTask is the task for a text read in parts. An earlier exchange with the
+// same question is left out: asking again after a part failed must produce the
+// same requests, so that the finished parts are found and not paid for twice.
+func splitTask(v *View, in store.QuestionInput) (string, error) {
+	selected, err := selection(v, in)
+	if err != nil {
+		return "", err
+	}
+	p, err := v.Prompt(nil)
+	if err != nil {
+		return "", err
+	}
+	history := p.History
+	for n := len(history); n >= 2 && history[n-2].Role == "user" && history[n-2].Body == in.Question && history[n-1].Role == "assistant"; n = len(history) {
+		history = history[:n-2]
+	}
+	if len(history) == 0 {
+		history = nil // Encodes like a first question, where there is none yet.
+	}
+	return askTask(history, in, selected)
 }
 
 // Run claims exactly one queued question. Use a service-owned context so a
@@ -141,6 +168,26 @@ func (q *Questions) Run(ctx context.Context, owner, ref string, notify func(stor
 	if err != nil {
 		return err
 	}
+	publish := func(d store.QuestionDelta) error { return advance(v.Context(), d) }
+	fits, err := q.admission.Split().Fits(req)
+	if err != nil {
+		return err
+	}
+	if !fits {
+		req.Task, err = splitTask(v, record.Input)
+		if err != nil {
+			return err
+		}
+		answers, citations, reply, err := q.runSplit(v.Context(), v, record, req, publish)
+		raw = reply
+		if err != nil {
+			return err
+		}
+		if err := v.Check(); err != nil {
+			return err
+		}
+		return deliver(publish, answers, citations)
+	}
 	billing := store.Billing{Ref: ref, Reader: owner, Work: v.scope.WorkID}
 	// Provider deltas are untrusted JSON drafts. Only emit answer spans from
 	// the validated terminal envelope, after checking the original source.
@@ -152,20 +199,12 @@ func (q *Questions) Run(ctx context.Context, owner, ref string, notify func(stor
 	if err := v.Check(); err != nil {
 		return err
 	}
-	var reply struct {
-		Claims []claim `json:"claims"`
+	reply, err := parseClaims(result.Text)
+	if err != nil {
+		return err
 	}
-	if len(result.Text) > 32768 || jsonv2.Unmarshal([]byte(result.Text), &reply, jsonv2.RejectUnknownMembers(true)) != nil || reply.Claims == nil || len(reply.Claims) > 3 {
-		return savant.ErrOutput
-	}
-	for _, c := range reply.Claims {
-		if strings.TrimSpace(c.Answer) == "" || strings.TrimSpace(c.Source.Quote) == "" {
-			return savant.ErrOutput
-		}
-	}
-	publish := func(d store.QuestionDelta) error { return advance(v.Context(), d) }
-	var suggestions []string
-	supported := false
+	var answers []string
+	var citations []evidence.Result
 	if len(reply.Claims) > 0 {
 		pending := make([]evidence.Result, len(reply.Claims))
 		for i := range pending {
@@ -174,11 +213,18 @@ func (q *Questions) Run(ctx context.Context, owner, ref string, notify func(stor
 		if err := publish(store.QuestionDelta{Kind: "citations", Citations: pending}); err != nil {
 			return err
 		}
-		answers, citations, err := verifyClaims(v, reply.Claims)
+		answers, citations, err = verifyClaims(v, reply.Claims)
 		if err != nil {
 			return err
 		}
-		supported = len(answers) > 0
+	}
+	return deliver(publish, answers, citations)
+}
+
+// deliver publishes checked answers in order, then their citations.
+func deliver(publish func(store.QuestionDelta) error, answers []string, citations []evidence.Result) error {
+	var suggestions []string
+	if len(citations) > 0 {
 		for i, text := range answers {
 			if i > 0 {
 				text = "\n\n" + text
@@ -197,7 +243,7 @@ func (q *Questions) Run(ctx context.Context, owner, ref string, notify func(stor
 			return err
 		}
 	}
-	if !supported {
+	if len(answers) == 0 {
 		if err := publish(store.QuestionDelta{Kind: "text", Text: Insufficient}); err != nil {
 			return err
 		}
@@ -211,18 +257,53 @@ type claim struct {
 	Source evidence.Candidate `json:"source"`
 }
 
+type reply struct {
+	Claims []claim `json:"claims"`
+}
+
+func parseClaims(text string) (reply, error) {
+	var r reply
+	if len(text) > 32768 || jsonv2.Unmarshal([]byte(text), &r, jsonv2.RejectUnknownMembers(true)) != nil || r.Claims == nil || len(r.Claims) > maxAnswers {
+		return reply{}, savant.ErrOutput
+	}
+	for _, c := range r.Claims {
+		if strings.TrimSpace(c.Answer) == "" || strings.TrimSpace(c.Source.Quote) == "" {
+			return reply{}, savant.ErrOutput
+		}
+	}
+	return r, nil
+}
+
+// document is the indexed book with exactly the chapters and ranges the reader
+// can navigate. This includes preambles, whose text may also duplicate a later
+// passage.
+func (v *View) document() (*ingest.Document, error) {
+	doc, err := v.reader.db.Document(v.ctx, v.scope.Owner, v.scope.WorkID)
+	if err != nil {
+		return nil, err
+	}
+	doc.Chapters, err = v.ReadingChapters()
+	return doc, err
+}
+
+// verifyClaim checks one claim. The answer is empty when the claim fails.
+func verifyClaim(doc *ingest.Document, through int, c claim) (string, evidence.Result, error) {
+	verified, err := evidence.Resolve(doc, through, c.Source)
+	if err != nil || verified.Passage == nil {
+		return "", verified, err
+	}
+	if answer, ok := answerSpan(verified.Passage, c.Answer); ok {
+		return answer, verified, nil
+	}
+	return "", evidence.Result{Status: evidence.Rejected}, nil
+}
+
 // This is extractive Q&A. A real quote cannot certify arbitrary prose, so
 // even the concise answer must occur inside its verified supporting passage.
 // Names remain plain text until a registry can resolve them. Verifying spans
 // establishes provenance, not the relevance or interpretation of the passage.
 func verifyClaims(v *View, claims []claim) ([]string, []evidence.Result, error) {
-	doc, err := v.reader.db.Document(v.ctx, v.scope.Owner, v.scope.WorkID)
-	if err != nil {
-		return nil, nil, err
-	}
-	// Verify exactly the ranges the reader can navigate. This includes
-	// preambles, whose text may also duplicate a later passage.
-	doc.Chapters, err = v.ReadingChapters()
+	doc, err := v.document()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -232,16 +313,12 @@ func verifyClaims(v *View, claims []claim) ([]string, []evidence.Result, error) 
 		if err := v.Check(); err != nil {
 			return nil, nil, err
 		}
-		verified, err := evidence.Resolve(doc, v.Through(), c.Source)
+		answer, verified, err := verifyClaim(doc, v.Through(), c)
 		if err != nil {
 			return nil, nil, err
 		}
-		if p := verified.Passage; p != nil {
-			if answer, ok := answerSpan(p, c.Answer); ok {
-				answers = append(answers, answer)
-			} else {
-				verified = evidence.Result{Status: evidence.Rejected}
-			}
+		if answer != "" {
+			answers = append(answers, answer)
 		}
 		results[i] = verified
 	}

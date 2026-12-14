@@ -39,6 +39,9 @@ func Normalize(text string) (Text, error) {
 // Normalize returns the normalized text of r. The result is shared and must
 // not be modified.
 func (d *Document) Normalize(r Range) (Text, error) {
+	if d.whole != nil {
+		return d.whole.Normalize(r)
+	}
 	if t, ok := d.normalized.Load(r); ok {
 		return t.(Text), nil
 	}

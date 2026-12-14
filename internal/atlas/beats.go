@@ -2045,7 +2045,10 @@ func (s *Service) RunDetail(ctx context.Context, owner, analysisID, sessionID st
 		},
 	}
 
-	measureJobID, callsBefore, measureOK := s.measureDetail(ctx, owner, scope, spec, prompt.Source)
+	if err := s.sourceFor(v, &spec); err != nil {
+		return DetailResult{}, err
+	}
+	measureJobID, callsBefore, measureOK := s.measureDetail(ctx, owner, scope, spec, spec.Source)
 	out, err := s.stages.Run(v.Context(), spec)
 	if err != nil {
 		return DetailResult{}, err

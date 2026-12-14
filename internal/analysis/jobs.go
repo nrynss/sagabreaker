@@ -97,6 +97,7 @@ type Spec struct {
 	MaxOutputTokens int
 	MaxAttempts     int // Total provider attempts, including shrink retries.
 	Admin           bool
+	Hold            string // Optional hold to swap for the first attempt's charge.
 	Validate        func(json.RawMessage) error
 	Transform       func(json.RawMessage) (json.RawMessage, error)
 	// EffectiveThrough overrides Scope.Through in the cache key and
@@ -541,7 +542,7 @@ func (s *Stages) make(ctx context.Context, p prepared) (keelcache.Result, error)
 			MaxOutputTokens: spec.MaxOutputTokens,
 			Schema:          spec.Schema,
 		}
-		billing := store.Billing{Ref: callID, Reader: owner, Work: spec.Scope.WorkID, Admin: spec.Admin}
+		billing := store.Billing{Ref: callID, Reader: owner, Work: spec.Scope.WorkID, Admin: spec.Admin, Hold: spec.Hold}
 		result, callErr := s.do(ctx, billing, spec.Task, req, nil)
 		if callErr == nil {
 			payload := []byte(result.Text)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nrynss/keel/gate"
 	"github.com/nrynss/keel/wire"
+	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/atlas"
 	"github.com/nrynss/sagabreaker/internal/store"
 )
@@ -325,6 +326,33 @@ func (a *AtlasAPI) kickOverview(ctx context.Context, owner string, scope store.R
 		_, _ = a.atlas.Run(runCtx, owner, analysisID, scope.ID)
 	}()
 	return "started", nil
+}
+
+// overviewLive reports whether this process is extracting the overview now.
+func (a *AtlasAPI) overviewLive(analysisID string, scope store.ReadingScope) bool {
+	a.pmu.Lock()
+	defer a.pmu.Unlock()
+	_, live := a.inflight[analysisID+"\x00"+scope.ID+"\x00"+scopeCacheSuffix(scope)]
+	return live
+}
+
+// showRunning corrects the overview's status while its extraction is live. The
+// stored rows alone cannot tell a call in progress from one whose outcome was
+// lost: both have an open charge, which reads as "uncertain". A reader told
+// "uncertain" stops waiting for an atlas that is on its way.
+func showRunning(stages []analysis.StageStatus) {
+	for i := range stages {
+		st := &stages[i]
+		if st.Stage != atlas.StageName || st.Status == store.StageCommitted {
+			continue
+		}
+		st.Status = store.StageRunning
+		for j := range st.Parts {
+			if st.Parts[j].Status == store.StageUncertain {
+				st.Parts[j].Status = store.StageRunning
+			}
+		}
+	}
 }
 
 // scopeCacheSuffix distinguishes scope generations in the inflight

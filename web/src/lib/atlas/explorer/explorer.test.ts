@@ -512,3 +512,25 @@ it('loading, empty and error states render without storyline content', async () 
   await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }))
   expect(onRetry).toHaveBeenCalledTimes(1)
 })
+
+it('says when the overview was read in parts and which chapters failed', async () => {
+  const data = fixtureExplorerData('pending')
+  const withParts = (status: string, last: string) => ({
+    ...data,
+    stages: [
+      {
+        stage: 'overview',
+        status,
+        parts: [
+          { range_lo: 1, range_hi: 2, status: 'committed' },
+          { range_lo: 3, range_hi: 4, status: last },
+        ],
+      },
+    ],
+  })
+  const props = { ...wholeProps(), scopeKey: 'parts' }
+  const view = render(Explorer, { ...props, data: withParts('committed', 'committed') })
+  expect(await screen.findByText('Savant read this in 2 parts.')).toBeTruthy()
+  await view.rerender({ ...props, data: withParts('failed', 'failed') })
+  expect(await screen.findByText(/chapters 3 to 4 could not be read/)).toBeTruthy()
+})
