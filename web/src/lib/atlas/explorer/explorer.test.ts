@@ -424,8 +424,8 @@ it('missing stages are shown clearly and detail is requested only on the explici
     scopeKey: 'pending',
     onRequestDetail,
   })
-  expect(await screen.findByText('Scenes stage: pending — not yet available')).toBeTruthy()
-  expect(screen.getByText('Beats stage: pending — not yet available')).toBeTruthy()
+  expect(await screen.findByText('Scenes stage: pending, not yet available')).toBeTruthy()
+  expect(screen.getByText('Beats stage: pending, not yet available')).toBeTruthy()
   expect(screen.getByText('Overview stage: committed')).toBeTruthy()
   await screen.findByRole('option', { name: /Mina/ })
   expect(onRequestDetail).not.toHaveBeenCalled()
@@ -502,7 +502,7 @@ it('loading, empty and error states render without storyline content', async () 
     status: 'empty',
   })
   expect(await screen.findByText('No atlas data in this scope yet.')).toBeTruthy()
-  expect(screen.getByText('Scenes stage: pending — not yet available')).toBeTruthy()
+  expect(screen.getByText('Scenes stage: pending, not yet available')).toBeTruthy()
   empty.unmount()
 
   const onRetry = vi.fn()

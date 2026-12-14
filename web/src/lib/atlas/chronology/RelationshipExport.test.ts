@@ -254,7 +254,7 @@ it('falls back to the code preview when rendering throws', async () => {
   })
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Render diagram preview' }))
-  expect(await screen.findByText('Diagram preview unavailable — copy the code below.')).toBeTruthy()
+  expect(await screen.findByText('Diagram preview unavailable. Copy the code below.')).toBeTruthy()
   expect(previewText()).toBe(expectedFixtureMermaid)
   expect(screen.queryByTestId('mermaid-preview')?.querySelector('svg')).toBeNull()
 })
@@ -271,7 +271,7 @@ it('falls back to the code preview when the library fails to load', async () => 
   })
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Render diagram preview' }))
-  expect(await screen.findByText('Diagram preview unavailable — copy the code below.')).toBeTruthy()
+  expect(await screen.findByText('Diagram preview unavailable. Copy the code below.')).toBeTruthy()
   expect(previewText()).toBe(expectedFixtureMermaid)
 })
 

@@ -361,5 +361,5 @@ export function describeEdge(
   const to = edge.to_name ?? names?.get(edge.to_character_id) ?? edge.to_character_id
   return edge.direction === 'directed'
     ? `${from} ${edge.kind} → ${to} · directed`
-    : `${from} — ${edge.kind} · mutual — ${to}`
+    : `${from} ${edge.kind} ↔ ${to} · mutual`
 }

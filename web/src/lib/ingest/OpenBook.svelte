@@ -182,7 +182,7 @@
     {/if}
     {#if method === 'Upload' && isEpubFile}
       <p class="estimate">
-        EPUB files are compressed archives, so this estimate uses the compressed file size — the
+        EPUB files are compressed archives, so this estimate uses the compressed file size. The
         extracted text inside may be larger and use more tokens than shown.
       </p>
     {/if}

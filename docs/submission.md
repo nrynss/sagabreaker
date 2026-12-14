@@ -13,7 +13,7 @@ This document explains Savant input scope, evidence verification, cache accounti
 ## 1. Draft X post (owner-gated — do not post from this draft as-is)
 
 ```text
-Sagabreaker: a reader’s atlas built with @subquadratic Savant. Ask immediately, jump to verified passages, recap through your chapter — then open the whole work. Live: https://sagabreaker.nryn.dev Repo: https://github.com/nrynss/sagabreaker Video: <VIDEO_URL_TODO> #BuiltWithSavant #contest
+Sagabreaker: a reader’s atlas built with @subquadratic Savant. Ask immediately, jump to verified passages, recap through your chapter, then open the whole work. Live: https://sagabreaker.nryn.dev Repo: https://github.com/nrynss/sagabreaker Video: <VIDEO_URL_TODO> #BuiltWithSavant #contest
 ```
 
 Length recount (2026-12-13, placeholder counted literally): **290 raw characters; 271 as X counts it** (each real URL counted as 23). Swapping the 16-character placeholder for a real https video URL (counted as 23 by X) keeps it at ≈278 — inside 280 either way. Still re-check **in X's own composer** after the swap, per the checklist below.

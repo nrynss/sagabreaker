@@ -79,7 +79,7 @@
 </script>
 
 {#if !data}
-  <p class="fixture-chip">Bundled demo text — hand-authored atlas (not extracted)</p>
+  <p class="fixture-chip">Bundled demo text, hand-authored atlas (not extracted)</p>
 <div class="chart">
   <svg aria-hidden="true" viewBox="0 0 600 176" preserveAspectRatio="none">
     {#each threads as route, i}

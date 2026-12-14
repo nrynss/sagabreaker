@@ -106,7 +106,7 @@ func Warning(nodeCount, edgeCount int) string {
 	if nodeCount <= WarnNodes && edgeCount <= WarnEdges {
 		return ""
 	}
-	return fmt.Sprintf("Large graph: %d nodes, %d edges — keep exported graphs small (at or below %d nodes and %d edges).",
+	return fmt.Sprintf("Large graph: %d nodes, %d edges. Keep exported graphs small (at or below %d nodes and %d edges).",
 		nodeCount, edgeCount, WarnNodes, WarnEdges)
 }
 

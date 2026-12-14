@@ -55,7 +55,7 @@
 {#if operator && workId}
   <span class="publish">
     {#if published}
-      <span class="publish-done" role="status">Published — visible to everyone</span>
+      <span class="publish-done" role="status">Published, visible to everyone</span>
     {:else}
       <button type="button" class="publish-button" disabled={busy} onclick={() => void publish()}>
         {busy ? 'Publishing…' : 'Publish'}

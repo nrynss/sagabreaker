@@ -33,7 +33,7 @@ it('publishes via the injected call and shows the published state', async () => 
   render(PublishButton, { workId: 'w1', operator: true, publishFn })
   await user.click(screen.getByRole('button', { name: 'Publish' }))
   expect(publishFn).toHaveBeenCalledWith('w1')
-  expect(await screen.findByText('Published — visible to everyone')).toBeTruthy()
+  expect(await screen.findByText('Published, visible to everyone')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Publish' })).toBeNull()
 })
 

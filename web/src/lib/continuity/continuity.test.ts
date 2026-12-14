@@ -18,7 +18,7 @@ it('renders the planted pair as a tentative card with both evidence buttons', as
     onOpenPassage,
   })
   expect(screen.getByText('Possible continuity issues')).toBeTruthy()
-  expect(screen.getByText('Hypotheses to check — not verdicts')).toBeTruthy()
+  expect(screen.getByText('Hypotheses to check, not verdicts')).toBeTruthy()
   expect(screen.getAllByText('Tentative')).toHaveLength(1)
   expect(screen.getByText('Object')).toBeTruthy()
   expect(view.container.textContent).toContain('exactly six passengers')

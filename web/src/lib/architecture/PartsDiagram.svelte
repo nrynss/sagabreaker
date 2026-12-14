@@ -52,7 +52,7 @@
 
   <rect class="box-savant" x="20" y="274" width="320" height="60" rx="9" />
   <text class="t-strong" x="32" y="300">One last call combines</text>
-  <text x="32" y="319">the checked results &mdash; never the book</text>
+  <text x="32" y="319">the checked results, never the book</text>
 
   <path class="arrow" d="M180 334V358" marker-end="url(#parts-arrow)" />
 

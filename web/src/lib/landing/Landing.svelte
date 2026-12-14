@@ -120,14 +120,14 @@
     },
     {
       title: 'Relationships over time',
-      body: 'Scrub the slider and watch who connects to whom change as the story moves — where scene extraction has run.',
+      body: 'Scrub the slider and watch who connects to whom change as the story moves, where scene extraction has run.',
     },
     {
       title: 'Previously-on recap',
       body: 'A recap at your stopping point, with an evidence button on each statement that jumps to its passage.',
     },
     {
-      title: 'Chronology, continuity, export — plus the constellation',
+      title: 'Chronology, continuity, export and the constellation',
       body: 'Compare the order things happened with the order they are told, check tentative continuity hypotheses, export the relationship graph, or open the 3D constellation.',
     },
   ]
@@ -147,8 +147,8 @@
         <p class="eyebrow">A reader&rsquo;s atlas for long stories</p>
         <h1 id="landing-title">Ask a whole novel anything.</h1>
         <p class="lede">
-          Sagabreaker sends Savant the whole book you are allowed to read &mdash; up to four
-          million tokens &mdash; with every question. Answers cite the exact verified passages
+          Sagabreaker sends Savant the whole book you are allowed to read, up to four million
+          tokens, with every question. Answers cite the exact verified passages
           behind them, and a through-your-chapter limit keeps anything you have not reached yet
           out of the answer.
         </p>
@@ -185,7 +185,7 @@
           alt="An answer about the King James Bible, with its verified verse highlighted in the Book of Daniel"
         />
         <figcaption>
-          A question answered from the whole work, jumped to its verified passage &mdash; still
+          A question answered from the whole work, jumped to its verified passage: a still
           from the demo film below.
         </figcaption>
       </figure>
@@ -198,7 +198,7 @@
           <p class="section-lede">
             SubQ Savant (<code>subq-savant-1.4</code>) powers Ask through a stateless Responses
             API call: no conversation and no previous-response ID is sent. The 4M-token window
-            includes output and reasoning, and Sagabreaker reserves space for both &mdash; it
+            includes output and reasoning, and Sagabreaker reserves space for both. It
             never clips the permitted text to make it fit. Questions about a longer text are
             answered from up to four parts, split at chapter breaks, and the answer says so.
           </p>
@@ -211,7 +211,7 @@
               <span>{formatTokensPercent(tokensOf(showcase))} of the 4M context{showcase.measured_tokens
                   ? ''
                   : ' (estimate)'}</span>
-              &mdash; a whole book in a single call.
+              It is a whole book in a single call.
             </p>
           {/if}
         </div>
@@ -235,7 +235,7 @@
           <li>
             <h3>Your limit is the boundary</h3>
             <p>
-              For a question, only the permitted prefix is sent &mdash; through your chapter, or
+              For a question, only the permitted prefix is sent: through your chapter, or
               the whole book if you choose. Nothing beyond that boundary can be quoted into the
               answer.
             </p>
@@ -258,7 +258,7 @@
         <li>
           <h3><span class="step-number" aria-hidden="true">2</span>Ask immediately</h3>
           <p>
-            There is no extraction wait before you can ask &mdash; Savant reads the permitted text
+            There is no extraction wait before you can ask. Savant reads the permitted text
             on every call. Public books are free to read and ask, no sign-up needed; sign-in
             syncs your library across devices.
           </p>
@@ -303,13 +303,13 @@
     <section class="library" id="library" aria-labelledby="library-title">
       <h2 id="library-title">The library shelf</h2>
       <p class="section-lede">
-        Public editions anyone can open, read and ask &mdash; no sign-up needed. Browsing a stored
+        Public editions anyone can open, read and ask, with no sign-up needed. Browsing a stored
         atlas costs no inference.
       </p>
       <div class="cards">
         {#if bundledTitle}
           <article class="card demo-card">
-            <p class="card-label">Bundled demo &mdash; hand-authored atlas</p>
+            <p class="card-label">Bundled demo, hand-authored atlas</p>
             <h3>{bundledTitle}</h3>
             <p class="card-meta">Opens instantly, no account needed. A hand-authored demo, not an extraction.</p>
             <button class="open-btn" onclick={onOpenBundled}>
@@ -326,8 +326,8 @@
           </div>
         {:else if works.length === 0}
           <p class="shelf-state">
-            No public editions on the shelf right now. The bundled demo above &mdash; and your own
-            books below &mdash; are still open to you.
+            No public editions on the shelf right now. The bundled demo above and your own books
+            below are still open to you.
           </p>
         {:else}
           {#each works as work (work.id)}
@@ -363,8 +363,8 @@
       <h2 id="own-title">Your own books</h2>
       <p class="section-lede">
         Upload a UTF-8 text or EPUB file up to 50&nbsp;MB, paste the text, or reopen a book by its
-        ID. You&rsquo;ll see the token estimate &mdash; the size against Savant&rsquo;s 4M context
-        &mdash; before anything is imported.
+        ID. You&rsquo;ll see the token estimate, the size against Savant&rsquo;s 4M context,
+        before anything is imported.
       </p>
       {#if ownBook}{@render ownBook()}{/if}
     </section>
@@ -373,7 +373,7 @@
       <h2 id="features-title">What you can do once a book is open</h2>
       <p class="section-lede">
         A few views grow out of the stored atlas as extraction runs. Where a stage hasn&rsquo;t run
-        for an edition yet, the reader says so instead of inventing detail &mdash; and continuity
+        for an edition yet, the reader says so instead of inventing detail. Continuity
         findings are hypotheses to check, not verdicts.
       </p>
       <ul class="feature-grid">

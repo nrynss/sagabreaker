@@ -5,7 +5,7 @@
 <Diagram
   id="ask"
   title="A question, from asking to a verified quote"
-  description="Four numbered steps, top to bottom. Step one: your limit is applied first, so only chapters one to N are in scope. Step two: one call to Savant carries the permitted text and your question. Step three: every quote is checked against the book inside your limit, and three outcomes are listed side by side — exact, which links to the passage, and ambiguous and rejected, which do not. Step four: the passage opens in place with the exact words highlighted. A note under the drawing says that if the text cannot support an answer, the reader says so."
+  description="Four numbered steps, top to bottom. Step one: your limit is applied first, so only chapters one to N are in scope. Step two: one call to Savant carries the permitted text and your question. Step three: every quote is checked against the book inside your limit, and three outcomes are listed side by side: exact, which links to the passage, and ambiguous and rejected, which do not. Step four: the passage opens in place with the exact words highlighted. A note under the drawing says that if the text cannot support an answer, the reader says so."
   caption="One call out, and nothing becomes a link until our code has found its words in the book."
   height={420}
 >

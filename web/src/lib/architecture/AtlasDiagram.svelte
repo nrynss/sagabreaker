@@ -5,7 +5,7 @@
 <Diagram
   id="atlas"
   title="Building the atlas"
-  description="A flow from top to bottom. Extraction starts as a background job. The overview stage asks Savant for the cast, beats and threads of the permitted text. Every quote in what comes back is checked against the book inside your limit; three outcomes are listed side by side — exact, which is kept, and ambiguous and rejected, which refuse the candidate. What survives is saved, and reading it back makes no call to Savant. A dashed arrow leads to three later stages, drawn side by side: beats, what changed; scenes, who was there; and continuity, hypotheses."
+  description="A flow from top to bottom. Extraction starts as a background job. The overview stage asks Savant for the cast, beats and threads of the permitted text. Every quote in what comes back is checked against the book inside your limit; three outcomes are listed side by side: exact, which is kept, and ambiguous and rejected, which refuse the candidate. What survives is saved, and reading it back makes no call to Savant. A dashed arrow leads to three later stages, drawn side by side: beats, what changed; scenes, who was there; and continuity, hypotheses."
   caption="Nothing is published until its quotes are found in the book, and a saved atlas is read back for free."
   height={470}
 >

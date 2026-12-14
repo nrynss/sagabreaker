@@ -81,7 +81,7 @@
         text: `Happens in chapter ${group.chapter}`,
         note:
           group.entries.length > 1
-            ? 'Same chapter — shown in telling order; no finer story-time order is claimed.'
+            ? 'Same chapter, shown in telling order; no finer story-time order is claimed.'
             : undefined,
       })
       for (const entry of group.entries) out.push({ kind: 'entry', entry })
@@ -191,7 +191,7 @@
         aria-pressed={mode === 'chronology'}
         disabled={comparison.chronological.length === 0}
         title={comparison.chronological.length === 0
-          ? 'Unavailable — no moment has a stated story-time chapter'
+          ? 'Unavailable: no moment has a stated story-time chapter'
           : undefined}
         onclick={() => (mode = 'chronology')}
       >Story chronology</button>
@@ -199,12 +199,12 @@
   </div>
   <p class="note">
     Telling order is the order the book tells you things. Story chronology is the order things
-    happened in the story — shown only when the text states it. Moments whose story time
+    happened in the story, shown only when the text states it. Moments whose story time
     isn&rsquo;t stated are listed separately, never guessed.
   </p>
   {#if comparison.telling.length > 0 && comparison.chronological.length === 0}
     <p class="note">
-      Story chronology isn&rsquo;t available here yet — no moment has a stated story-time
+      Story chronology isn&rsquo;t available here yet: no moment has a stated story-time
       chapter.
     </p>
   {/if}

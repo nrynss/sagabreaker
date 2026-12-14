@@ -422,7 +422,7 @@
           {#if busy}
             Loading constellation…
           {:else if mode === 'static'}
-            Static 2D view — {fallbackReason} The same characters and relationships are listed below.
+            Static 2D view. {fallbackReason} The same characters and relationships are listed below.
           {:else}
             3D constellation · {graph.nodes.length} characters · {graph.edges.length} relationships
           {/if}
@@ -492,7 +492,7 @@
           />
         {/if}
         {#if reducedMotion}
-          <span class="muted">Camera motion reduced — showing a still view.</span>
+          <span class="muted">Camera motion reduced: showing a still view.</span>
         {/if}
       </div>
 
@@ -511,7 +511,7 @@
         <h4>Characters and relationships in this view</h4>
         <ul>
           {#each graph.nodes as node (node.id)}
-            <li>{node.name}{node.chapter ? ` — first told in chapter ${node.chapter}` : ''}</li>
+            <li>{node.name}{node.chapter ? `, first told in chapter ${node.chapter}` : ''}</li>
           {/each}
         </ul>
         {#if graph.edges.length}

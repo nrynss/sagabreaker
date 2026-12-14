@@ -217,7 +217,7 @@
       : previewState === 'loading'
         ? 'Rendering diagram preview…'
         : previewState === 'unavailable'
-          ? 'Diagram preview unavailable — copy the code below.'
+          ? 'Diagram preview unavailable. Copy the code below.'
           : '',
   )
 
@@ -229,7 +229,7 @@
       await clipboard.writeText(result.text)
       status = 'Mermaid copied.'
     } catch {
-      status = 'Copy unavailable — select the Mermaid text and copy it manually.'
+      status = 'Copy unavailable. Select the Mermaid text and copy it manually.'
     }
   }
 
@@ -248,7 +248,7 @@
       URL.revokeObjectURL(url)
       status = 'Mermaid download started.'
     } catch {
-      status = 'Download unavailable — select the Mermaid text and save it manually.'
+      status = 'Download unavailable. Select the Mermaid text and save it manually.'
     }
   }
 </script>

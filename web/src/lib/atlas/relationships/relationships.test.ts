@@ -31,7 +31,7 @@ function nodePositions(container: HTMLElement) {
 
 it('shows the latest fold by default, with directed and mutual labels', async () => {
   const view = setup()
-  expect(await screen.findByText(/estranged · mutual/)).toBeTruthy()
+  expect(await screen.findByText(/estranged ↔ .* · mutual/)).toBeTruthy()
   expect(screen.getByText(/Sana mentor → Mina · directed/)).toBeTruthy()
   expect(view.container.textContent).not.toContain('ally')
   expect(screen.getByText(/As of scene 6 · Chapter 4 · 3 edges/)).toBeTruthy()
@@ -39,12 +39,12 @@ it('shows the latest fold by default, with directed and mutual labels', async ()
 
 it('scrubs backward to restore ally and clear later edges, then forward again', async () => {
   const view = setup()
-  await screen.findByText(/estranged · mutual/)
+  await screen.findByText(/estranged ↔ .* · mutual/)
   const before = nodePositions(view.container)
   const slider = screen.getByRole('slider', { name: 'Relationship time' })
 
   await fireEvent.input(slider, { target: { value: '1' } })
-  expect(await screen.findByText(/Mina — ally · mutual — (Lúcia Vale|Wren)/)).toBeTruthy()
+  expect(await screen.findByText(/Mina ally ↔ (Lúcia Vale|Wren) · mutual/)).toBeTruthy()
   expect(screen.queryByText(/estranged/)).toBeNull()
   expect(screen.queryByText(/mentor/)).toBeNull()
   expect(screen.getByText(/As of scene 1 · Chapter 1 · 1 edge/)).toBeTruthy()
@@ -56,7 +56,7 @@ it('scrubs backward to restore ally and clear later edges, then forward again', 
   expect(nodePositions(view.container)).toEqual(before)
 
   await fireEvent.input(slider, { target: { value: '6' } })
-  expect(await screen.findByText(/estranged · mutual/)).toBeTruthy()
+  expect(await screen.findByText(/estranged ↔ .* · mutual/)).toBeTruthy()
   expect(view.container.textContent).not.toContain('ally')
   expect(nodePositions(view.container)).toEqual(before)
 })
@@ -64,7 +64,7 @@ it('scrubs backward to restore ally and clear later edges, then forward again', 
 it('slider is keyboard operable and reports its position', async () => {
   const user = userEvent.setup()
   setup()
-  await screen.findByText(/estranged · mutual/)
+  await screen.findByText(/estranged ↔ .* · mutual/)
   const slider = screen.getByRole('slider', { name: 'Relationship time' }) as HTMLInputElement
   expect(slider.getAttribute('aria-valuetext')).toContain('scene 6')
   slider.focus()
@@ -89,7 +89,7 @@ it('node buttons are keyboard operable and report selection', async () => {
 it('controlled slider position wins and reports changes', async () => {
   const onSliderChange = vi.fn()
   setup({ slider: { index: 1, sceneId: 'scene-1', chapter: 1 }, onSliderChange })
-  expect(await screen.findByText(/ally · mutual/)).toBeTruthy()
+  expect(await screen.findByText(/ally ↔ .* · mutual/)).toBeTruthy()
   const slider = screen.getByRole('slider', { name: 'Relationship time' }) as HTMLInputElement
   expect(slider.value).toBe('1')
   await fireEvent.input(slider, { target: { value: '3' } })
@@ -102,8 +102,8 @@ it('edge buttons open their cited passage', async () => {
   const user = userEvent.setup()
   const onOpenSource = vi.fn()
   setup({ onOpenSource, slider: { index: 1, sceneId: 'scene-1', chapter: 1 } })
-  await screen.findByText(/ally · mutual/)
-  await user.click(screen.getByRole('button', { name: /ally · mutual/ }))
+  await screen.findByText(/ally ↔ .* · mutual/)
+  await user.click(screen.getByRole('button', { name: /ally ↔ .* · mutual/ }))
   expect(onOpenSource).toHaveBeenCalledWith(
     expect.objectContaining({ chapter: 1, quote: 'A woman in a green coat set down a brass token.' }),
   )
@@ -153,7 +153,7 @@ it('edges-only data renders the latest fold with an honest scrub note', async ()
   expect(
     await screen.findByText('showing latest recorded relationships (scrub unavailable for pre-folded data)'),
   ).toBeTruthy()
-  expect(screen.getByText(/ally · mutual/)).toBeTruthy()
+  expect(screen.getByText(/ally ↔ .* · mutual/)).toBeTruthy()
   expect((screen.getByRole('slider', { name: 'Relationship time' }) as HTMLInputElement).disabled).toBe(true)
 })
 

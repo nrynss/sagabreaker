@@ -351,7 +351,7 @@
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : 'Extraction could not be started.'
       extractionError = /passcode/i.test(message)
-        ? 'Extraction was refused — sign in or enter the unlock passcode in the prompt above, then try again.'
+        ? 'Extraction was refused. Sign in or enter the unlock passcode in the prompt above, then try again.'
         : message
     } finally {
       extractionBusy = false
@@ -383,7 +383,7 @@
       <ul>
         {#each stageRows as row (row.stage)}
           <li>
-            {row.label} stage: {row.status}{row.missing ? ' — not yet available' : ''}
+            {row.label} stage: {row.status}{row.missing ? ', not yet available' : ''}
           </li>
         {/each}
       </ul>

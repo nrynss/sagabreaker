@@ -68,7 +68,7 @@
       // The revoke did not reach the server: keep the signed-in
       // chip (the session is still live server-side) and say so.
       // Only a server-confirmed sign-out clears the local state.
-      error = 'Sign-out did not reach the server — you are still signed in.'
+      error = 'Sign-out did not reach the server. You are still signed in.'
       busy = false
       return
     }
