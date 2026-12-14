@@ -6,6 +6,8 @@ Repository URL (known, used verbatim in the drafts): `https://github.com/nrynss/
 
 > **Demo URLs:** the live reader demo URL is `https://sagabreaker.nryn.dev` everywhere below. The single remaining placeholder is `<VIDEO_URL_TODO>` in the X post draft (§1) for the published recording URL. It is deliberately not a real URL: the recording has not been published (the finished take is stored at VPS `/srv/sagabreaker/demo/demo.mp4` — location, SHA-256, duration and size recorded in §4/§7), and the owner replaces it only after publishing the video, re-checking the X post length and links at that moment. Do not invent or guess a video URL.
 
+> **T9.12 recording/presentation caveat (2026-12-14):** the stored 111.1 s MP4 was recorded against the **old** T8.9 reader. The live site now has a landing page with an 18-edition shelf, an opening spoiler-limit question, a centre chapter-text pane with Ask beside it, a **Savant reads** limit control, a whole-book peek warning and a reading-settings popover; extracted video frames show none of these and still show the old atlas-centred layout and chapter-text dialog. The video therefore does **not** match the live reader scene-for-scene (details and the exact scene list in [demo](demo.md)). T9.12 did not re-record, publish or alter the video. Before publishing, the **owner** must decide whether to re-record against the redesigned reader or present the older take with that caveat; publishing the video, filling `<VIDEO_URL_TODO>`, approving the X post, and filling and submitting the entry form all remain owner-gated actions — no agent posts or submits anything.
+
 This document explains Savant input scope, evidence verification, cache accounting, measured results and limitations, credits dependencies and corpus editions, records clean-build instructions and a licence review, and keeps the public-repository / demo / X-post / form checklist under owner control. Narrative sources: [implementation](implementation.md), [provider](provider.md), [evaluation](evaluation.md), [operations](operations.md), [atlas API](atlas-api.md), [privacy/erasure](privacy-erase.md), [corpus](corpus.md), and the [README](../README.md).
 
 ## 1. Draft X post (owner-gated — do not post from this draft as-is)
@@ -82,9 +84,10 @@ Publication/submission require explicit owner approval. Nothing below was execut
 
 **Demo**
 
-- [x] Live reader published at `https://sagabreaker.nryn.dev` and verified from a clean profile with no development cookies (2026-12-13, T8.9; Δ0 — §7).
+- [x] Live reader published at `https://sagabreaker.nryn.dev` and verified from a clean profile with no development cookies (2026-12-13, T8.9; Δ0 — §7). Re-verified 2026-12-14 (T9.12) from fresh Playwright profiles at 1280×800 and 390×844: landing hero/Savant/shelf, opening question, public-book chapter pane, Ask, spoiler limit, peek decline and reading settings, with no passcode header on any app request ([operations](operations.md) T9.12).
 - [x] Record + post-process the production demo video per [demo](demo.md): final take completed (ledger 22 → 25, Δ3/3; earlier takes 1–4 each fixed one brittleness class — alias quote, recap statement, first-appearance quote). MP4 H.264 faststart, 1280×800, 111.1 s (idle poll span trimmed ≈54 s, documented in [demo](demo.md)), 2,079,317 bytes, SHA-256 `28d515ac1df8bde96be42453545ef0d4516f82a7fc62d14f3523a86a38c58156`, stored at VPS `/srv/sagabreaker/demo/demo.mp4` (0644, digest verified after upload) + local evidence copy; posters in `docs/assets/t8.9/` (363,525 bytes, viewed). Partial takes 1–4 remain local-only evidence and must not be published.
-- [ ] Publish the stored video at a stable URL, then replace `<VIDEO_URL_TODO>` in §1 (and the §2 video row) with it. The live-reader URL needs no replacement. **Owner-gated.**
+- [ ] **Owner decision:** re-record the demo against the redesigned reader, or publish the older T8.9 take with the caveat above. T9.12 only compared frames and screenshots; it did not re-record. **Owner-gated.**
+- [ ] Publish the chosen video at a stable URL, then replace `<VIDEO_URL_TODO>` in §1 (and the §2 video row) with it. The live-reader URL needs no replacement. **Owner-gated.**
 
 **X post**
 

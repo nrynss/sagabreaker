@@ -3414,3 +3414,156 @@ of them away: Hamlet and Faraday kept no beats at all, Huckleberry Finn 2 of 50.
   presses Start, normally without a new call.
 - The output cap is 65,536 tokens. At 32,768 Dracula and Pride and Prejudice were
   cut off, and the narrowed retry for Pride and Prejudice returned no beats.
+
+## Ship the redesigned reader (T9.12, #93)
+
+Done 2026-12-14 on foleyflow. This release ships the already-merged T9.6–
+T9.11 reader work (opening question, centre reading pane, Ask, spoiler
+limit, peek, reading settings, WCAG 2.2 AA fixes) with no Go schema
+change and no deploy-script change. No credential value is recorded here.
+
+### Release identity and transfer
+
+- **Source commit:** `a537f557ca3e0d1384a9ccfde46ce2d588376cc8`
+  (`main` HEAD: merge of PR #112 / T9.11 WCAG fixes, and every earlier
+  T9.6–T9.11 merge; the build worktree was tracked-clean — only ignored
+  build output and untracked docs were outside the build context).
+- **Local build:** `docker build -t sagabreaker:t9-ship -t sagabreaker:local .`
+  **Image ID / digest:
+  `sha256:d203b15e2ba1e9acdf3e8346ffd5c7cf6bb652ab180c63b83b3490389e5eff48`**.
+  Embedded Vite asset `assets/index-CVwyiRC2.js` (also
+  `index-D7mOBNN9.css`).
+- **Pre-deploy backup (BEFORE activation):** from
+  `/srv/sagabreaker/deploy`,
+  `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml ./backup.sh
+  /srv/sagabreaker/deploy/sagabreaker-backup-pre-t912-20261214083127.tgz`
+  — 8,580,407 bytes, mode 0600, SHA-256
+  `ce05a938372d36ce33a2622f676cdbf0b6a4120f1ac01e57a457eb955814b666`,
+  containing `data/corpus-ledger.json`,
+  `data/sagabreaker/sagabreaker.db` and `data/sagabreaker/originals/`.
+  The trap restarted the service healthy; no schema change is in this
+  batch, so an image rollback is sufficient (no restore needed).
+- **Rollback tag:** the actual pre-deploy `:local` was
+  `sha256:73f908727199f8d01f5956fc33f756e1aef97584a92c4dcc44b81b147a3e1e21`
+  (`t920`); it was tagged `sagabreaker:t9-rollback` before transfer.
+  The older known-good `sagabreaker:t95-autostart` =
+  `sha256:eb4f1b98a87bf5495849ac95b69aa7dfaaf48cc766fea1c13efe692e0ae5cb6b`
+  also remains retained on the host.
+- **Transfer:** `docker save sagabreaker:t9-ship sagabreaker:local | gzip -1 |
+  ssh … docker load`; the host reported `Loaded image: sagabreaker:t9-ship`
+  and `:local`, and `docker image inspect` returned the identical digest
+  `sha256:d203b15e…` for both before any activation. No tarball was
+  left on either host.
+- **Activation:** from `/srv/sagabreaker`,
+  `docker tag sagabreaker:t9-ship sagabreaker:local` then
+  `docker compose -f deploy/docker-compose.yml
+  -f deploy/docker-compose.prod.yml up -d --force-recreate sagabreaker`.
+  Container came up healthy; in-container `/healthz` and `/readyz` both
+  `{"provider":"configured","status":"ok"}`, `/` served
+  `assets/index-CVwyiRC2.js` (200), and the eight sibling container IDs
+  (`traefik`, `ripple`, `keystone`, `kindread`, `serp-relay`,
+  `beforeyes`, `reprise`, `thutapi`) were unchanged before and after.
+- **Concurrent deployment note:** at 2026-12-14 08:45:47 UTC, while
+  verification was running, another release (`sagabreaker:t922` =
+  `sha256:8aacf10f55bb9f7601b21bf53168ca750ac0252c4f4735344cd98191dea2c8f8`)
+  was deployed by a different actor and became `:local` / the running
+  container. It embeds the **same UI asset** `index-CVwyiRC2.js` and was
+  healthy/`configured`. T9.12 did not overwrite it; `t9-ship` remains a
+  retained immutable image on the host. The first-open and question
+  checks below ran against the exact T9.12 image; the later UI checks
+  ran against `t922` with the identical UI build.
+
+### Gates (recorded 2026-12-14)
+
+- `gofmt -l .` empty, `go vet ./...` clean, `go test ./...` passed
+  (16 packages; `cmd`, `prompts`, `scripts/benchmark` have no tests).
+- Web `npm ci` clean (0 vulnerabilities), `npm run check`: **0 errors,
+  1 pre-existing warning** (`App.svelte:139` `center` not `$state`),
+  `npm test`: **31 files / 375 tests passed**, `npm run build`: passed
+  (Vite 8.4.2, asset `index-CVwyiRC2.js`). No `--testTimeout=30000`
+  override was needed — the suite passed at the default timeout on this
+  runner (the earlier 60 s allowance in this document was for busy CI
+  runners).
+
+### Live check (fresh Playwright profiles, edge via `dig @1.1.1.1`)
+
+Two isolated persistent profiles, desktop 1280×800 and phone 390×844,
+loaded `https://sagabreaker.nryn.dev` through Cloudflare edge IP
+`104.21.60.113` (`--host-resolver-rules`), with full request capture.
+No passcode was retrieved or printed: public-work opens, provisions and
+questions carried **no** `X-Passcode` header (0 of 29 requests per
+profile), and no unlock input was ever rendered. Network bodies showed
+18 shelf works, `public:true` on the Scarlet index, and source/atlas
+reads all 200 (the only 404s are the expected no-recap placeholder).
+
+- **Desktop (T9.12 image):** landing hero, Savant section and library
+  shelf viewed; shelf → *A Study in Scarlet* → opening dialog
+  *What brings you to this book?* with all four choices; **Starting it**
+  produced one `/limit` POST (through 1, revision 2) and one ungated
+  `/analyses` POST (`start:true`, receipt `started`), then the chapter-1
+  text pane with no dialog and no `Scope changed` announcement —
+  screenshots viewed.
+- **One authorized live question:** `Who is Watson?` posted without a
+  passcode (202), SSE completed at revision 6 with the honest answer
+  “I couldn’t find enough evidence in the visible text to answer that.”
+  and **2 rejected citations** (quotes contained source italics markers,
+  so no verified citation was offered); verified server-side in
+  `questions`/`question_deltas`. No verified quote from the answer was
+  available, and the scoped atlas at chapter 2 offered no `Verified ·
+  Chapter` button either, so the passage-highlight step could not be
+  exercised on this edition — recorded as a gap, not a product failure.
+- **Ask limit:** the scoped index only lists chapters ≤ the current
+  limit, so at chapter 1 the Ask select offered only `0` and `1`;
+  reaching **through chapter 2** required selecting Whole book first,
+  then Through chapter 2. After the change: select `2`, Ask mode
+  `Through chapter 2`, 2 chapters in the atlas, no chapter-4 row in
+  Contents and no whole-book mode — screenshots viewed.
+- **Peek:** *Show everything* opened the warning
+  “Show the whole-book atlas? … only the atlas will change”; the decline
+  (*Keep to chapter 2*) left no peek banner and made no extra `/limit`
+  or provider call — screenshots viewed.
+- **Reading settings:** the `T` popover opened; Large and Sepia applied
+  (`data-text-size="large"`, `aria-pressed="true"`) — screenshots viewed.
+- **Phone:** the same landing → shelf → opening dialog → chapter pane →
+  Ask limit → peek decline → settings path plus the Read/Contents/Atlas/
+  Ask tabs and the Ask panel (input, limit select, no passcode prompt)
+  — screenshots viewed. The shelf reports the realistic estimate
+  “18 public editions · The King James Version of the Bible ≈ 1.4M
+  tokens (36% of the 4M context)”; `/works/public` confirms
+  `chapter_count: 66` for the Bible.
+
+**Charge ledger accounting (read-only SQLite on the volume):** baseline
+**73 rows** (16 that UTC day, 4 pending) before deploy and before any
+browser run. Final **79 rows** (4 pending at handoff), **Δ6** across four
+fresh-profile runs: the chapter-1 overview dispatch (Δ1), the single
+question (Δ1), and the fresh whole-book auto-start dispatch on each of
+three later opens (Δ1 each; the first whole-book stage key had not been
+cached at the then-current stage version). **Every browse/read/UI step
+was Δ0**: after each open, the `/limit` toggle, the atlas/source/continuity
+GETs, the peek decline and the settings popover all left the count
+unchanged. No passcode or credential was used in any step.
+
+### Rollback (T9.12)
+
+Compose still pins `image: sagabreaker:local` (no image env override).
+There is **no schema change in this batch**, so an image rollback is
+enough; restore the pre-deploy backup only if a later release migrates
+the schema. From `/srv/sagabreaker` as root:
+
+```sh
+docker tag sagabreaker:t9-rollback sagabreaker:local   # = 73f908727199 (pre-T9.12 t920)
+# or the older known-good: docker tag sagabreaker:t95-autostart sagabreaker:local
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.prod.yml \
+  up -d --force-recreate sagabreaker
+```
+
+Then re-check in-container `/healthz` (`configured`), `/` and the
+embedded asset, `docker ps` for the eight unchanged siblings, and — if
+the newer image had changed the schema — stop and
+`COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml ./restore.sh
+--force /srv/sagabreaker/deploy/sagabreaker-backup-pre-t912-20261214083127.tgz`
+from `deploy/` before rolling forward again. Roll forward by retagging
+`sagabreaker:t9-ship` (or the currently desired release tag) to `:local`
+and force-recreating the same way. As noted above, a later actor's
+`t922` release is the running image at handoff; rolling back should be
+a deliberate owner decision that accounts for that release too.
