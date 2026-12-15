@@ -201,6 +201,7 @@ func TestBoundaries(t *testing.T) {
 	for _, c := range []evidence.Candidate{
 		{Quote: "\xff"}, {Quote: " "}, {Quote: "wait."}, {Quote: "last Chapter II"}, {Quote: "SENTINEL"}, {Quote: "last", Chapter: -1},
 		{Quote: "text:"}, {Quote: ">>"}, {Quote: "text: SENTINEL"},
+		{Quote: `{"text":""}`}, {Quote: `{"text":"SENTINEL"}`}, {Quote: `{"chapter":1}`}, {Quote: `{not json}`},
 	} {
 		resolve(t, d, 1, c, evidence.Rejected)
 	}
@@ -210,6 +211,7 @@ func TestBoundaries(t *testing.T) {
 	for _, c := range []evidence.Candidate{
 		{Quote: "last", Before: "\n"}, {Quote: "last", Before: "  ", After: "\t"},
 		{Quote: "text: last"}, {Quote: "TEXT:last"}, {Quote: "> last"},
+		{Quote: `{"text":"last","chapter":1}`}, {Quote: `{"quote": "last"}`},
 	} {
 		got, err := evidence.Resolve(d, 1, c)
 		check(t, err)

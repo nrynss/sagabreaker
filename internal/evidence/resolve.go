@@ -3,6 +3,7 @@
 package evidence
 
 import (
+	"encoding/json"
 	"strings"
 	"unicode/utf8"
 
@@ -93,6 +94,14 @@ func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 		c.Quote = inner
 		return resolve(d, through, c)
 	}
+	// Models sometimes wrap the copied words in a small JSON object
+	// ({"text":"...","chapter":1}). Only when the quote as given is
+	// Rejected, the object's "text" (or "quote") string is resolved by
+	// the same rules.
+	if inner, ok := unwrapJSONQuote(c.Quote); ok {
+		c.Quote = inner
+		return resolve(d, through, c)
+	}
 	// Models sometimes put a label or a quote marker in front of the
 	// copied words ("text: ...", "> ..."). Only when the quote as
 	// given is Rejected, the words after that marker are resolved by
@@ -102,6 +111,26 @@ func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 		return resolve(d, through, c)
 	}
 	return res, nil
+}
+
+// unwrapJSONQuote returns the "text" or "quote" string of a quote that
+// is itself a JSON object. It reports false for anything else or an
+// empty string.
+func unwrapJSONQuote(q string) (string, bool) {
+	q = strings.TrimSpace(q)
+	if !strings.HasPrefix(q, "{") || !strings.HasSuffix(q, "}") {
+		return "", false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(q), &obj); err != nil {
+		return "", false
+	}
+	for _, k := range []string{"text", "quote"} {
+		if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v), true
+		}
+	}
+	return "", false
 }
 
 // stripQuoteMarker removes one leading "text:" label or run of ">"
