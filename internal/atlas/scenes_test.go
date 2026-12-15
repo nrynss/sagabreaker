@@ -1286,3 +1286,36 @@ func assertSafeScenes(t *testing.T, res ScenesResult, ov Overview, hi int, book 
 		}
 	}
 }
+
+func TestSurnameAliasesOnlyWhenUnique(t *testing.T) {
+	chars := []regChar{
+		{Name: "Sherlock Holmes"},
+		{Name: "Dr. Watson", Aliases: []string{"Watson"}},
+		{Name: "Charles McCarthy"},
+		{Name: "James McCarthy"},
+		{Name: "Irene Adler"},
+		{Name: "Mina"},
+		{Name: "Jo Li"},
+		{Name: "Hatty Doran", Aliases: []string{"Adler"}},
+	}
+	addSurnameAliases(chars)
+	got := map[string][]string{}
+	for _, c := range chars {
+		got[c.Name] = c.Aliases
+	}
+	want := map[string][]string{
+		"Sherlock Holmes":  {"Holmes"},
+		"Dr. Watson":       {"Watson"},
+		"Charles McCarthy": nil,
+		"James McCarthy":   nil,
+		"Irene Adler":      nil, // "Adler" is already someone's alias
+		"Mina":             nil,
+		"Jo Li":            nil, // too short to stand alone
+		"Hatty Doran":      {"Adler", "Doran"},
+	}
+	for name, w := range want {
+		if strings.Join(got[name], ",") != strings.Join(w, ",") {
+			t.Errorf("%s aliases = %v, want %v", name, got[name], w)
+		}
+	}
+}
