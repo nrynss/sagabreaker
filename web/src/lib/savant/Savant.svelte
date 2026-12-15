@@ -133,6 +133,8 @@
           which includes runs cut off when we restarted the server.
         </p>
       </div>
+      <!-- A scrolling table region must take keyboard focus so it can be scrolled. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="table-wrap" role="region" aria-label="Stage runs, scrollable" tabindex="0">
         <table>
           <caption class="sr-only">Stage runs that called Savant, by outcome</caption>
@@ -187,6 +189,8 @@
           later stages need the book read in parts.
         </p>
       </div>
+      <!-- A scrolling table region must take keyboard focus so it can be scrolled. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="table-wrap" role="region" aria-label="Atlas contents, scrollable" tabindex="0">
         <table class="books">
           <caption class="sr-only">Atlas contents per public book</caption>

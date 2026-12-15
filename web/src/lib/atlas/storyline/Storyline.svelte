@@ -273,7 +273,14 @@
   const range = $derived(visibleAxisRange(axis, PLOT_WIDTH))
   const inRange = (unit: number) => unit >= range.start - 1e-9 && unit <= range.end + 1e-9
   const visibleScenes = $derived(layout?.scenes.filter((s) => inRange(s.unit)) ?? [])
-  const svgHeight = $derived(TOP + Math.max(ROW, (layout?.maxGroupSize ?? 1) * ROW) + BOTTOM)
+  // Lane names sit in the left column. Several lanes often enter at the
+  // same height, so names are pushed apart to at least LABEL_GAP and
+  // each is drawn in its lane's colour; the chart grows to fit them.
+  const LABEL_GAP = 14
+  const LABEL_CHARS = 20
+  const shortName = (name: string) =>
+    name.length > LABEL_CHARS ? `${name.slice(0, LABEL_CHARS - 1).trimEnd()}…` : name
+  const plotHeight = $derived(Math.max(ROW, (layout?.maxGroupSize ?? 1) * ROW))
   const xForUnit = (unit: number) => LABEL_WIDTH + unitsToPixels(unit, axis)
   const yForRank = (rank: number) => TOP + rank * ROW + ROW / 2
 
@@ -300,6 +307,43 @@
       }
     }),
   )
+  const labelPlacements = $derived.by(() => {
+    const wanted = laneRenders
+      .map((lr, index) => ({ index, y: lr.labelY }))
+      .filter((w): w is { index: number; y: number } => w.y !== null)
+      .sort((a, b) => a.y - b.y || a.index - b.index)
+    const placed = new Map<number, number>()
+    let last = -Infinity
+    for (const w of wanted) {
+      const y = Math.max(w.y, last + LABEL_GAP)
+      placed.set(w.index, y)
+      last = y
+    }
+    return placed
+  })
+  const labelBottom = $derived(Math.max(0, ...labelPlacements.values()))
+  const svgHeight = $derived(
+    Math.max(TOP + plotHeight, labelBottom + ROW / 2) + BOTTOM,
+  )
+  // Chapter ticks: one label per chapter, and never closer than
+  // TICK_GAP to the last one drawn, so a chapter with many scenes reads
+  // once instead of as a smear of overlapping "Ch 1" labels.
+  const TICK_GAP = 34
+  const sceneTicks = $derived.by(() => {
+    const ticks: { x: number; label: string }[] = []
+    let lastChapter: number | undefined
+    let lastX = -Infinity
+    for (const scene of visibleScenes) {
+      const x = xForUnit(scene.unit)
+      const chapter = scene.chapter
+      if (chapter !== undefined && chapter === lastChapter) continue
+      if (x - lastX < TICK_GAP) continue
+      ticks.push({ x, label: chapter ? `Ch ${chapter}` : String(scene.index + 1) })
+      lastChapter = chapter
+      lastX = x
+    }
+    return ticks
+  })
   const colorByCharacter = $derived(
     new Map(laneRenders.map((lr) => [lr.lane.characterId, lr.color] as const)),
   )
@@ -630,13 +674,18 @@
               opacity={lr.opacity}
             />
           {/each}
-          {#if lr.labelY !== null}
-            <text x="8" y={lr.labelY + 4} class="lane-label" opacity={lr.opacity}>{lr.lane.name}</text>
+        {/each}
+        {#each laneRenders as lr, index}
+          {@const y = labelPlacements.get(index)}
+          {#if y !== undefined}
+            <text x="8" y={y + 4} class="lane-label" fill={lr.color} opacity={lr.opacity}>
+              {shortName(lr.lane.name)}
+            </text>
           {/if}
         {/each}
-        {#each visibleScenes as scene}
-          <text x={xForUnit(scene.unit)} y={svgHeight - 8} text-anchor="middle" class="scene-label">
-            {scene.chapter ? `Ch ${scene.chapter}` : scene.index + 1}
+        {#each sceneTicks as tick}
+          <text x={tick.x} y={svgHeight - 8} text-anchor="middle" class="scene-label">
+            {tick.label}
           </text>
         {/each}
       </svg>
@@ -771,7 +820,10 @@
   .beat-marker.marker-selected {
     fill: var(--accent);
   }
-  .lane-label,
+  .lane-label {
+    font-size: 11px;
+    font-weight: 600;
+  }
   .scene-label {
     font-size: 11px;
     fill: var(--dim);
