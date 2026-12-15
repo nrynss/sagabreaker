@@ -3671,7 +3671,7 @@ the upload limit on the landing page and removed em dashes from the site's text.
 stage parser now drops a faulty item on its own instead of rejecting the
 whole answer, and the quote matcher ignores blank anchors and removes a
 `text:` or `>` label or a `{"text": ...}` wrapper before matching. The
-kept passage is always the book's own text. t932 is the running release.
+kept passage is always the book's own text. t934 is now the running release (see below).
 
 | Release | Commit | Image | Down (UTC, 15 Dec) | Backup before |
 |---|---|---|---|---|
@@ -3696,6 +3696,27 @@ kept passage is always the book's own text. t932 is the running release.
   overview; its later stages need split reading.
 - To go back, use the commands above with `sagabreaker:t931`, or
   `sagabreaker:t929` to go back before #129.
+
+### Savant page, storyline and diagram fixes (t933–t934, 2026-12-15)
+
+| Release | Commit | Image | Down (UTC, 15 Dec) | Backup before |
+|---|---|---|---|---|
+| t933 | `6599551` (#131) | `sha256:d5dea26c911ec5ddc550b5c2efd13b2d06c30bb767f22fb96819c7c8cbdfcfa9` | 05:53:31–05:53:39 | `sagabreaker-backup-pre-t933-20261215055322.tgz` (29,508,138 bytes) |
+| t934 | `d159149` (#132) | `sha256:c26e45d4de1ab39fec0d3d12009dfd465558278e0f6f1cc2efc08188d86c2593` | 06:18:34–06:18:42 | `sagabreaker-backup-pre-t934-20261215061825.tgz` (31,484,753 bytes) |
+
+- t933 restored the scenes wording on the landing and architecture pages
+  and added `/savant`, a page of Savant usage figures written into the
+  page from the production database on 15 December.
+- t934 keeps storyline lane names apart and colours them by lane, labels
+  each chapter once on the storyline axis, draws the Mermaid relationship
+  preview at its natural width (scrolling sideways), and lists
+  *A Christmas Carol* last on the shelf.
+- Neither changed a prompt or cache key. After each deploy every eligible
+  book, opened as a fresh reader, showed 54 of 54 later stages committed,
+  and the charge count stayed at 193.
+- Backups are in `/srv/sagabreaker/backups/`, mode 0600. To go back, use
+  the commands above with `sagabreaker:t933`, or `sagabreaker:t932` to go
+  back before #131.
 
 ### Web checks run offline (2026-12-14)
 
