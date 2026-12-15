@@ -20,6 +20,7 @@
   } from '@lucide/svelte'
   import Landing from './lib/landing/Landing.svelte'
   import Architecture from './lib/architecture/Architecture.svelte'
+  import Savant from './lib/savant/Savant.svelte'
   import Atlas from './lib/Atlas.svelte'
   import {
     AtlasApiError,
@@ -160,11 +161,15 @@
   // the dev server answer that extensionless path with this shell, so a
   // direct visit lands here; it wins over a deep link, which means nothing
   // on that address.
+  // /savant is another such page.
   const architectureRoute = /^\/architecture\/?$/.test(location.pathname)
-  let view = $state<'landing' | 'reader' | 'architecture'>(
+  const savantRoute = /^\/savant\/?$/.test(location.pathname)
+  let view = $state<'landing' | 'reader' | 'architecture' | 'savant'>(
     architectureRoute
       ? 'architecture'
-      : deepLink.has('analysis_id') || deepLink.has('state')
+      : savantRoute
+        ? 'savant'
+        : deepLink.has('analysis_id') || deepLink.has('state')
         ? 'reader'
         : 'landing',
   )
@@ -1548,7 +1553,7 @@
     class="brand"
     aria-label="Sagabreaker home"
     title="Sagabreaker home"
-    onclick={() => (view === 'architecture' ? location.assign('/') : goLanding())}
+    onclick={() => (view === 'architecture' || view === 'savant' ? location.assign('/') : goLanding())}
   >
     <svg width="31" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
       <path d="M2 6q8 0 12 5v17Q8 24 2 24Zm28 0q-8 0-12 5v17q6-4 12-4Z" fill="currentColor" />
@@ -2053,6 +2058,8 @@
 </div>
 {:else if view === 'architecture'}
   <Architecture />
+{:else if view === 'savant'}
+  <Savant />
 {:else}
   <Landing
     bundledTitle={books[0]?.title ?? null}

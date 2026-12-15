@@ -44,6 +44,9 @@ func TestStaticServing(t *testing.T) {
 	if w := get("/architecture"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<title>") {
 		t.Fatalf("GET /architecture = %d", w.Code)
 	}
+	if w := get("/savant"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<title>") {
+		t.Fatalf("GET /savant = %d", w.Code)
+	}
 	// Missing file-like paths 404.
 	if w := get("/assets/does-not-exist.js"); w.Code != http.StatusNotFound {
 		t.Fatalf("GET missing asset = %d, want 404", w.Code)
