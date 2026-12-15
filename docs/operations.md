@@ -3655,7 +3655,7 @@ the upload limit on the landing page and removed em dashes from the site's text.
 
 ### Background beats and continuity stages (t929, 2026-12-14)
 
-The running release. #127 replaced the 15-minute wall-clock Savant cutoff with a 5-minute stream idle timeout (60-minute outer ceiling), enabled background `beats` and `continuity` stages for whole-book readings up to 2M estimated tokens with per-item quote filtering on beats, and removed scenes UI and claims for this release.
+#127 replaced the 15-minute wall-clock Savant cutoff with a 5-minute stream idle timeout (60-minute outer ceiling), enabled background `beats` and `continuity` stages for whole-book readings up to 2M estimated tokens with per-item quote filtering on beats, and removed scenes UI and claims for this release.
 
 - Commit `2eebc81`, image `sha256:71a30bcc3b11a73d3c0295b5a34b0d25aa5a7ff076525a7592b579f870097153`.
 - Down from 20:44:45 to 20:44:53 UTC on 14 December 2026. Healthy, other containers unchanged.
@@ -3663,6 +3663,39 @@ The running release. #127 replaced the 15-minute wall-clock Savant cutoff with a
 - Warmed all 19 public books shortest first after deploy: 19/19 `overview` committed, 18/18 eligible `continuity` committed, 11/18 eligible `beats` committed (7 failed quote/schema checks without blocking continuity), and the Mahabharata (>2M tokens) kept `overview` committed and skipped extra stages by design.
 - Verified live at 1440 px and 390 px: 19 public books on the landing page, `/architecture` and opened books free of scenes UI/claims, zero horizontal overflow or script errors, and instant second-reader cache replay on committed editions.
 - To go back, use the commands above with `sagabreaker:t928`.
+
+### Every atlas stage for every book (t930–t932, 2026-12-15)
+
+#129 runs `scenes` in the background again, before `beats` and
+`continuity`, for whole-book readings up to 2M estimated tokens. Each
+stage parser now drops a faulty item on its own instead of rejecting the
+whole answer, and the quote matcher ignores blank anchors and removes a
+`text:` or `>` label or a `{"text": ...}` wrapper before matching. The
+kept passage is always the book's own text. t932 is the running release.
+
+| Release | Commit | Image | Down (UTC, 15 Dec) | Backup before |
+|---|---|---|---|---|
+| t930 | `9cce05f` | `sha256:cf8a1d292b07658b381b4eb162a8d66f7047e28333c196a64d93cf1989ab284d` | 03:01:50–03:01:57 | `sagabreaker-backup-pre-t930-20261215030143.tgz` (19,192,178 bytes) |
+| t931 | `8ff81cc` | `sha256:58775ff10c9d4e706e7ed2bbd8a10cde4e2dfd00337c5ece07b29de5e6b61af0` | 04:27:09–04:27:17 | `sagabreaker-backup-pre-t931-20261215042701.tgz` (24,632,917 bytes) |
+| t932 | `ad70f7b` | `sha256:67a96d41e357096638ee13ac3ce5345c199dae0bcf5b154b9b0719bad289b682` | 05:19:04–05:19:12 | `sagabreaker-backup-pre-t932-20261215051855.tgz` (27,887,202 bytes) |
+
+- t931 added the `{"text": ...}` unwrapping; t932 added four CodeRabbit
+  parser fixes. Neither changed a prompt or cache key, so no stage ran
+  again after either deploy.
+- The daily `sagabreaker-backup.timer` stops the container at 03:15 UTC
+  (08:45 IST). On 15 December it canceled all 18 running stages;
+  reopening the books afterwards retried them. Do not deploy or warm
+  books across 03:15 UTC.
+- Savant sometimes returns unusable answers: every quote `,` or `:{`,
+  an empty scenes list, or more items than the cap. Failed stages are
+  not cached, so a fresh reader retries them. Three rounds of reopening
+  the failed books brought all 54 extra stages to committed.
+- After t932, every eligible book opened as a fresh reader showed all
+  four stages committed from the cache, with no new Savant calls
+  (charge count unchanged at 193). The Mahabharata keeps only its
+  overview; its later stages need split reading.
+- To go back, use the commands above with `sagabreaker:t931`, or
+  `sagabreaker:t929` to go back before #129.
 
 ### Web checks run offline (2026-12-14)
 
