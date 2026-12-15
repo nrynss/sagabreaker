@@ -14,7 +14,7 @@ it('lists each gap with what happens today and what comes next', () => {
   render(Future)
   expect(screen.getByRole('heading', { name: 'What Sagabreaker does not do yet' })).toBeTruthy()
   const items = document.querySelectorAll('.items li')
-  expect(items.length).toBe(7)
+  expect(items.length).toBe(8)
   for (const item of items) {
     expect(item.querySelector('h3')?.textContent?.trim()).toBeTruthy()
     expect(item.textContent).toContain('Today')

@@ -44,6 +44,11 @@
           next: 'Unconnected characters will be listed beneath the diagram, and you will be able to zoom in, zoom out and fit it to the screen.',
         },
         {
+          title: 'A 3D constellation worth opening',
+          now: 'The stars are grey and unnamed, placed at random on a disc, and the camera only follows a fixed flythrough. With a handful of relationships per book, it is mostly scattered dots.',
+          next: 'Each star will carry its character’s name, connected characters will sit near each other, and you will be able to turn, zoom and pick a star to follow that character in the storyline. If it still adds nothing a flat diagram cannot show, it will go.',
+        },
+        {
           title: 'More relationships, and a scene in every chapter',
           now: 'Most books show only a handful of relationship changes, and some chapters have no scene at all.',
           next: 'We will measure which chapters and relationships are missing on every book, and ask again where the coverage is thin.',
