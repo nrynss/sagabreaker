@@ -44,6 +44,9 @@ func TestStaticServing(t *testing.T) {
 	if w := get("/architecture"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<title>") {
 		t.Fatalf("GET /architecture = %d", w.Code)
 	}
+	if w := get("/future"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<title>") {
+		t.Fatalf("GET /future = %d", w.Code)
+	}
 	if w := get("/savant"); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<title>") {
 		t.Fatalf("GET /savant = %d", w.Code)
 	}

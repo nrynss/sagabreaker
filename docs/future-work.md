@@ -49,6 +49,19 @@ has 20 nodes but 4 edges, giving a 3,240 px diagram). Leave unconnected
 characters out of the drawing or list them beneath it, and add zoom in,
 zoom out and fit, as the storyline has.
 
+### The 3D constellation
+
+The three.js view is the weakest part of the atlas. Its spheres are all
+the same grey with no names (names appear only in the 2D fallback and the
+list beneath), nodes sit at seeded random points on a disc with depth by
+first chapter, so connected characters are not placed near each other, and
+the camera only follows a scripted flythrough: no drag, zoom or picking.
+With 0 to 6 relationships per book it is mostly unconnected dots among 320
+decorative stars. Either rebuild it (labels, a force layout over the
+relationship graph, orbit controls, picking that selects the character in
+the storyline) or remove it and put the effort into the 2D relationship
+diagram.
+
 ### Sparse relationships
 
 Books have between 0 and 6 relationship changes. Either the scenes prompt

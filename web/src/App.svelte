@@ -21,6 +21,7 @@
   import Landing from './lib/landing/Landing.svelte'
   import Architecture from './lib/architecture/Architecture.svelte'
   import Savant from './lib/savant/Savant.svelte'
+  import Future from './lib/future/Future.svelte'
   import Atlas from './lib/Atlas.svelte'
   import {
     AtlasApiError,
@@ -161,17 +162,20 @@
   // the dev server answer that extensionless path with this shell, so a
   // direct visit lands here; it wins over a deep link, which means nothing
   // on that address.
-  // /savant is another such page.
+  // /savant and /future are other such pages.
   const architectureRoute = /^\/architecture\/?$/.test(location.pathname)
   const savantRoute = /^\/savant\/?$/.test(location.pathname)
-  let view = $state<'landing' | 'reader' | 'architecture' | 'savant'>(
+  const futureRoute = /^\/future\/?$/.test(location.pathname)
+  let view = $state<'landing' | 'reader' | 'architecture' | 'savant' | 'future'>(
     architectureRoute
       ? 'architecture'
       : savantRoute
         ? 'savant'
-        : deepLink.has('analysis_id') || deepLink.has('state')
-        ? 'reader'
-        : 'landing',
+        : futureRoute
+          ? 'future'
+          : deepLink.has('analysis_id') || deepLink.has('state')
+            ? 'reader'
+            : 'landing',
   )
   let imported = $state<Work>()
   // True when the currently imported work arrived as an EPUB upload
@@ -1553,7 +1557,7 @@
     class="brand"
     aria-label="Sagabreaker home"
     title="Sagabreaker home"
-    onclick={() => (view === 'architecture' || view === 'savant' ? location.assign('/') : goLanding())}
+    onclick={() => (view === 'architecture' || view === 'savant' || view === 'future' ? location.assign('/') : goLanding())}
   >
     <svg width="31" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
       <path d="M2 6q8 0 12 5v17Q8 24 2 24Zm28 0q-8 0-12 5v17q6-4 12-4Z" fill="currentColor" />
@@ -2060,6 +2064,8 @@
   <Architecture />
 {:else if view === 'savant'}
   <Savant />
+{:else if view === 'future'}
+  <Future />
 {:else}
   <Landing
     bundledTitle={books[0]?.title ?? null}

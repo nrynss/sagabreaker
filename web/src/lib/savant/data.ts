@@ -1,40 +1,40 @@
 // A snapshot of what SubQ Savant did on sagabreaker.nryn.dev, read from
-// the production database on 15 December 2026 at 05:40 UTC. It is
+// the production database on 15 December 2026 at 06:38 UTC. It is
 // written down here, not fetched, so the page costs nothing to open and
 // says exactly what was true when it was taken.
 
-export const takenAt = '15 December 2026, 05:40 UTC'
+export const takenAt = '15 December 2026, 06:38 UTC'
 
 export const totals = {
-  calls: 193,
-  inputTokens: 41_850_579,
-  cachedTokens: 2_042_880,
-  outputTokens: 2_304_209,
-  reasoningTokens: 1_842_351,
+  calls: 197,
+  inputTokens: 42_187_366,
+  cachedTokens: 2_210_816,
+  outputTokens: 2_333_924,
+  reasoningTokens: 1_871_317,
   largestCall: 3_628_465,
   windowTokens: 4_000_000,
-  quotesSaved: 18_354,
-  stageResults: 526,
-  stageResultsCalled: 93,
-  readings: 275,
-  readers: 198,
+  quotesSaved: 23_521,
+  stageResults: 687,
+  stageResultsCalled: 94,
+  readings: 316,
+  readers: 236,
 }
 
 export const byDay = [
   { day: '13 Dec', calls: 57, inputTokens: 1_271_544 },
   { day: '14 Dec', calls: 98, inputTokens: 35_693_509 },
-  { day: '15 Dec', calls: 38, inputTokens: 4_885_526 },
+  { day: '15 Dec', calls: 42, inputTokens: 5_222_313 },
 ]
 
 // Runs of a stage that called Savant, by how they ended. "Refused" means
 // our checks rejected the answer; "unknown" means the stream ended before
 // an answer arrived, including runs cut off by our own restarts.
 export const stages = [
-  { stage: 'Overview', what: 'cast, beats and threads', runs: 56, committed: 34, refused: 5, unknown: 17 },
+  { stage: 'Overview', what: 'cast, beats and threads', runs: 57, committed: 34, refused: 6, unknown: 17 },
   { stage: 'Scenes', what: 'who was there, and relationships', runs: 34, committed: 18, refused: 13, unknown: 3 },
   { stage: 'Beats', what: 'what changed, in detail', runs: 35, committed: 19, refused: 14, unknown: 2 },
   { stage: 'Continuity', what: 'hypotheses to check', runs: 18, committed: 18, refused: 0, unknown: 0 },
-  { stage: 'Recap', what: 'previously on', runs: 6, committed: 4, refused: 2, unknown: 0 },
+  { stage: 'Recap', what: 'previously on', runs: 7, committed: 5, refused: 2, unknown: 0 },
 ]
 
 export type BookRow = {

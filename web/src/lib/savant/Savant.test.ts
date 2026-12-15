@@ -15,10 +15,10 @@ it('shows the totals, the stage runs and every public book', () => {
   render(Savant)
   expect(screen.getByRole('heading', { name: 'What Savant did on the live site' })).toBeTruthy()
   const tiles = screen.getByRole('list', { name: 'Totals' })
-  expect(within(tiles).getByText('193')).toBeTruthy()
+  expect(within(tiles).getByText('197')).toBeTruthy()
   expect(within(tiles).getByText('3.63M')).toBeTruthy()
-  expect(within(tiles).getByText('18,354')).toBeTruthy()
-  expect(within(tiles).getByText('82%')).toBeTruthy()
+  expect(within(tiles).getByText('23,521')).toBeTruthy()
+  expect(within(tiles).getByText('86%')).toBeTruthy()
 
   const stageTable = screen.getByRole('table', { name: /Stage runs that called Savant/ })
   expect(within(stageTable).getAllByRole('row')).toHaveLength(stages.length + 1)

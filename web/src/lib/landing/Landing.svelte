@@ -151,6 +151,7 @@
       <a href="#library">Library</a>
       <a href="/architecture">Architecture</a>
       <a href="/savant">Savant in numbers</a>
+      <a href="/future">What comes next</a>
     </nav>
     <section class="hero" aria-labelledby="landing-title">
       <div class="hero-copy">
@@ -401,7 +402,8 @@
         Built with SubQ Savant (<code>subq-savant-1.4</code>), on Keel for caching and Chaaya for
         the interface. <a href="https://github.com/nrynss/sagabreaker">Source on GitHub</a> &middot;
         <a href="/architecture">Architecture</a> &middot;
-        <a href="/savant">Savant in numbers</a>
+        <a href="/savant">Savant in numbers</a> &middot;
+        <a href="/future">What comes next</a>
       </p>
       <p>
         Stored atlases browse free, and public books are free to ask. Sign-in syncs your library
