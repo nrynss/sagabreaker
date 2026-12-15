@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/evidence"
@@ -192,7 +191,6 @@ func buildSceneRegistry(ov Overview, existing []store.StoredScene, existingRelat
 		chars = append(chars, rc)
 		reg.charNameByID[c.ID] = c.Name
 	}
-	addSurnameAliases(chars)
 	sort.SliceStable(chars, func(i, j int) bool {
 		a, b := chars[i], chars[j]
 		if a.Name != b.Name {
@@ -215,44 +213,6 @@ func buildSceneRegistry(ov Overview, existing []store.StoredScene, existingRelat
 	}
 	reg.chars = chars
 	return reg
-}
-
-// addSurnameAliases lets a character's surname stand for them in
-// scenes when no one else in the cast could be meant by it: books
-// mostly say "Holmes", not "Sherlock Holmes". The surname is the last
-// word of a name of two or more words; it is added only when it is
-// not the last word of another character's name and not already a
-// name or alias of anyone. "Vale" for two Vales is never added.
-func addSurnameAliases(chars []regChar) {
-	surname := func(name string) string {
-		words := strings.Fields(name)
-		if len(words) < 2 {
-			return ""
-		}
-		w := strings.Trim(words[len(words)-1], ".,;:'’\"")
-		if utf8.RuneCountInString(w) < 3 {
-			return ""
-		}
-		return w
-	}
-	lastCount := map[string]int{}
-	taken := map[string]bool{}
-	for _, c := range chars {
-		if w := surname(c.Name); w != "" {
-			lastCount[strings.ToLower(w)]++
-		}
-		taken[strings.ToLower(c.Name)] = true
-		for _, a := range c.Aliases {
-			taken[strings.ToLower(a)] = true
-		}
-	}
-	for i := range chars {
-		w := surname(chars[i].Name)
-		if w == "" || lastCount[strings.ToLower(w)] != 1 || taken[strings.ToLower(w)] {
-			continue
-		}
-		chars[i].Aliases = append(chars[i].Aliases, w)
-	}
 }
 
 // canonicalSceneRegistryBytes is the exact content hashed into the
