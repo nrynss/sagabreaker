@@ -137,17 +137,16 @@
   const STAGE_LABELS: Record<string, string> = {
     overview: 'Overview',
     beats: 'Beats',
+    scenes: 'Scenes',
     continuity: 'Continuity',
   }
   const stageRows = $derived(
-    (effectiveData.stages ?? [])
-      .filter((s) => s.stage !== 'scenes')
-      .map((s) => ({
-        stage: s.stage,
-        status: s.status,
-        label: STAGE_LABELS[s.stage] ?? s.stage,
-        missing: s.status !== 'committed',
-      })),
+    (effectiveData.stages ?? []).map((s) => ({
+      stage: s.stage,
+      status: s.status,
+      label: STAGE_LABELS[s.stage] ?? s.stage,
+      missing: s.status !== 'committed',
+    })),
   )
   function stageStatusLabel(status: string): string {
     switch (status) {

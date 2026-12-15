@@ -1920,7 +1920,6 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     expect(screen.queryByLabelText('Unlock passcode')).toBeNull()
     expect(screen.queryByText(/Scope changed\. Selection cleared\./)).toBeNull()
     expect(screen.getByText(/Continuity check hasn't run for this edition/)).toBeTruthy()
-    expect(screen.queryByText(/Scenes stage:/)).toBeNull()
     expect(screen.queryByText(/Scene extraction hasn't run/)).toBeNull()
     expect(screen.queryByText(/Relationship extraction hasn't run/)).toBeNull()
     expect(screen.queryByRole('slider', { name: 'Relationship time' })).toBeNull()
