@@ -3646,12 +3646,23 @@ the upload limit on the landing page and removed em dashes from the site's text.
 
 ### Mahabharata demo film (t928, 2026-12-14)
 
-The running release. #126 added the Mahabharata demo film on the landing page.
+#126 added the Mahabharata demo film on the landing page.
 
 - Commit `1aaba97`, image `sha256:255c6ede85df5f5b0b720fde1148f46460487e9c688576e8ad4faa58d5bd9126`.
 - Down from 18:34:28 to 18:34:35 UTC on 14 December 2026. Healthy, other containers unchanged.
 - Backup before: `sagabreaker-backup-pre-t928-20261214183421.tgz`.
 - To go back, use the commands above with `sagabreaker:t927`.
+
+### Background beats and continuity stages (t929, 2026-12-14)
+
+The running release. #127 replaced the 15-minute wall-clock Savant cutoff with a 5-minute stream idle timeout (60-minute outer ceiling), enabled background `beats` and `continuity` stages for whole-book readings up to 2M estimated tokens with per-item quote filtering on beats, and removed scenes UI and claims for this release.
+
+- Commit `2eebc81`, image `sha256:71a30bcc3b11a73d3c0295b5a34b0d25aa5a7ff076525a7592b579f870097153`.
+- Down from 20:44:45 to 20:44:53 UTC on 14 December 2026. Healthy, other containers unchanged.
+- Backup before: `sagabreaker-backup-pre-t929-20261214204411.tgz` (15,201,598 bytes, mode 0600).
+- Warmed all 19 public books shortest first after deploy: 19/19 `overview` committed, 18/18 eligible `continuity` committed, 11/18 eligible `beats` committed (7 failed quote/schema checks without blocking continuity), and the Mahabharata (>2M tokens) kept `overview` committed and skipped extra stages by design.
+- Verified live at 1440 px and 390 px: 19 public books on the landing page, `/architecture` and opened books free of scenes UI/claims, zero horizontal overflow or script errors, and instant second-reader cache replay on committed editions.
+- To go back, use the commands above with `sagabreaker:t928`.
 
 ### Web checks run offline (2026-12-14)
 
