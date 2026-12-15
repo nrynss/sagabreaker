@@ -479,9 +479,15 @@ func TestInvalidDetailCandidatesRejected(t *testing.T) {
 			}
 			parent := ovRes.Overview.Beats[2]
 
-			_, err = h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{
+			res, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{
 				ParentBeatID: parent.ID, RangeLo: 1, RangeHi: 3,
 			})
+			// A faulty item is dropped on its own; what remains must
+			// still be grounded, in range and free of invented refs.
+			if err == nil {
+				assertSafeDetail(t, res.Detail, ovRes.Overview, 3)
+				return
+			}
 			if !errors.Is(err, savant.ErrOutput) {
 				t.Fatalf("run err = %v, want savant.ErrOutput", err)
 			}
@@ -539,15 +545,18 @@ func TestUnrevealedResolutionAndHigherLimitRefRejected(t *testing.T) {
 			parent := ovRes.Overview.Beats[1]
 			threadID := ovRes.Overview.Threads[0].ID
 
-			_, err = h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{
+			res, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{
 				ParentBeatID: parent.ID, RangeLo: 1, RangeHi: 2,
 			})
 			if err == nil {
-				t.Fatal("cross-scope candidate was accepted")
-			}
-			projections, err := h.db.StageProjections(ctx, "alice", analysisID, BeatsStageName, 2)
-			if err != nil || len(projections) != 0 {
-				t.Fatalf("cross-scope candidate published a stage: %v %v", projections, err)
+				// The cross-scope item was dropped; nothing beyond
+				// limit 2 may be visible.
+				assertSafeDetail(t, res.Detail, ovRes.Overview, 2)
+			} else {
+				projections, perr := h.db.StageProjections(ctx, "alice", analysisID, BeatsStageName, 2)
+				if perr != nil || len(projections) != 0 {
+					t.Fatalf("cross-scope candidate published a stage: %v %v", projections, perr)
+				}
 			}
 			follow, err := h.svc.FollowThread(ctx, "alice", analysisID, 2, threadID)
 			if err != nil {
@@ -557,12 +566,29 @@ func TestUnrevealedResolutionAndHigherLimitRefRejected(t *testing.T) {
 				t.Fatalf("rejected resolution entered the projection: %+v", follow.Thread)
 			}
 			for _, e := range follow.Entries {
-				if e.Beat.Source == store.BeatSourceDetail {
-					t.Fatalf("rejected candidate left a detail beat: %+v", e.Beat)
+				if e.Beat.Source != store.BeatSourceDetail {
+					continue
+				}
+				if e.Beat.Chapter > 2 || e.Beat.RevealChapter > 2 {
+					t.Fatalf("thread entry beyond limit 2: %+v", e.Beat)
+				}
+				for _, id := range e.Beat.CharacterIDs {
+					if _, ok := findCharByID(ovRes.Overview, id); !ok {
+						t.Fatalf("thread entry names a character outside the limited cast: %+v", e.Beat)
+					}
 				}
 			}
 		})
 	}
+}
+
+func findCharByID(ov Overview, id string) (Character, bool) {
+	for _, c := range ov.Characters {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return Character{}, false
 }
 
 // Crash healing: if detail rows are lost between stage commit and
@@ -1517,4 +1543,128 @@ func (h *harness) workIDOf(t *testing.T, analysisID string) string {
 		t.Fatal(err)
 	}
 	return snap.WorkID
+}
+
+// assertSafeDetail checks that a published detail view holds only
+// grounded items inside 1..hi, with no character, beat or thread the
+// caller's overview does not know, and at most one event per beat.
+func assertSafeDetail(t *testing.T, d DetailView, ov Overview, hi int) {
+	t.Helper()
+	chars := map[string]bool{}
+	for _, c := range ov.Characters {
+		chars[c.ID] = true
+	}
+	threads := map[string]bool{}
+	for _, th := range ov.Threads {
+		threads[th.ID] = true
+	}
+	beats := map[string]bool{}
+	for _, b := range d.Beats {
+		beats[b.ID] = true
+		if b.Passage == nil || b.Passage.Chapter < 1 || b.Passage.Chapter > hi {
+			t.Fatalf("beat outside 1..%d or ungrounded: %+v", hi, b)
+		}
+		if b.RevealChapter < b.Passage.Chapter || b.RevealChapter > hi || b.ChronologyChapter > hi {
+			t.Fatalf("beat reveal or chronology out of bounds: %+v", b)
+		}
+		if strings.Contains(b.Quote, "Lúcia") || strings.Contains(b.Quote, "silver moon") {
+			t.Fatalf("beat carries a hidden or invented quote: %+v", b)
+		}
+		for _, id := range b.CharacterIDs {
+			if !chars[id] {
+				t.Fatalf("beat names a character outside the cast: %+v", b)
+			}
+		}
+		for _, id := range b.ThreadIDs {
+			if !threads[id] {
+				t.Fatalf("beat names an unknown thread: %+v", b)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, e := range d.Events {
+		if !beats[e.BeatID] || seen[e.BeatID] {
+			t.Fatalf("event for an unknown beat or a second event: %+v", e)
+		}
+		seen[e.BeatID] = true
+		if e.Passage == nil || e.Passage.Chapter > hi {
+			t.Fatalf("event outside 1..%d or ungrounded: %+v", hi, e)
+		}
+	}
+	for _, u := range d.ThreadUpdates {
+		if !threads[u.ThreadID] || u.ResolvedChapter > hi {
+			t.Fatalf("thread update out of bounds: %+v", u)
+		}
+		if u.Status == string(ThreadResolved) && (u.Passage == nil || u.ResolvedChapter < u.Passage.Chapter) {
+			t.Fatalf("resolution revealed before its evidence: %+v", u)
+		}
+	}
+}
+
+// A faulty first event or update must not take the slot a later valid
+// one for the same beat or thread would fill.
+func TestDetailFaultyFirstEventAndUpdateKeepLaterValidOnes(t *testing.T) {
+	cand := wholeDetailCandidate()
+	badEvent := cand.Events[0]
+	badEvent.Key = "e9"
+	badEvent.Quote = "There was a phantom ship at the quay."
+	cand.Events = append([]candDetailEvent{badEvent}, cand.Events...)
+	badUpdate := cand.ThreadUpdates[0]
+	badUpdate.Status = "resolved"
+	badUpdate.ResolvedChapter = 3
+	badUpdate.Quote = "The harbour ledger burned in the storm."
+	badUpdate.Chapter = 3
+	cand.ThreadUpdates = append([]candThreadUpdate{badUpdate}, cand.ThreadUpdates...)
+	raw := mustJSONDetail(t, cand)
+	h := newHarness(t, &fakeTransport{handler: combinedHandler(t, raw)})
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{RangeLo: 1, RangeHi: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Detail.Events) != 1 || res.Detail.Events[0].LocalKey != "e1" {
+		t.Fatalf("events = %+v, want the valid e1 kept", res.Detail.Events)
+	}
+	if len(res.Detail.ThreadUpdates) != 1 || res.Detail.ThreadUpdates[0].Status != store.ThreadOpen {
+		t.Fatalf("updates = %+v, want the valid open update kept", res.Detail.ThreadUpdates)
+	}
+}
+
+// Thread links written with untidy refs (".thread1", "#db2") count for
+// the identical-replay check exactly like clean ones.
+func TestDetailUntidyLinkRefsReplayCleanly(t *testing.T) {
+	cand := wholeDetailCandidate()
+	// db3 lists no thread itself, so only the link ties it to thread1.
+	cand.ThreadLinks = append(cand.ThreadLinks, candThreadLink{ThreadRef: "thread1", BeatRef: "db3"})
+	for i := range cand.ThreadLinks {
+		cand.ThreadLinks[i].ThreadRef = "." + cand.ThreadLinks[i].ThreadRef
+		cand.ThreadLinks[i].BeatRef = "#" + cand.ThreadLinks[i].BeatRef
+	}
+	raw := mustJSONDetail(t, cand)
+	h := newHarness(t, &fakeTransport{handler: combinedHandler(t, raw)})
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	ovRes, err := h.svc.Run(ctx, "alice", analysisID, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := h.db.Detail(ctx, "alice", analysisID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := h.db.Document(ctx, "alice", h.workIDOf(t, analysisID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := buildRegistry(ovRes.Overview, stored.Beats, stored.Events, nil)
+	if _, _, _, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, []byte(raw)); err != nil {
+		t.Fatalf("replay of untidy link refs failed: %v", err)
+	}
 }

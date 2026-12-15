@@ -199,9 +199,26 @@ func TestBoundaries(t *testing.T) {
 		t.Fatal(p)
 	}
 	for _, c := range []evidence.Candidate{
-		{Quote: "\xff"}, {Quote: " "}, {Quote: "wait."}, {Quote: "last Chapter II"}, {Quote: "SENTINEL"}, {Quote: "last", Chapter: -1}, {Quote: "last", Before: "\n"},
+		{Quote: "\xff"}, {Quote: " "}, {Quote: "wait."}, {Quote: "last Chapter II"}, {Quote: "SENTINEL"}, {Quote: "last", Chapter: -1},
+		{Quote: "text:"}, {Quote: ">>"}, {Quote: "text: SENTINEL"},
+		{Quote: `{"text":""}`}, {Quote: `{"text":"SENTINEL"}`}, {Quote: `{"chapter":1}`}, {Quote: `{not json}`},
 	} {
 		resolve(t, d, 1, c, evidence.Rejected)
+	}
+	// A blank anchor says nothing about place, so it is ignored rather
+	// than treated as a mismatch; so is a "text:" or ">" marker the
+	// model put before the copied words.
+	for _, c := range []evidence.Candidate{
+		{Quote: "last", Before: "\n"}, {Quote: "last", Before: "  ", After: "\t"},
+		{Quote: "text: last"}, {Quote: "TEXT:last"}, {Quote: "> last"},
+		{Quote: `{"text":"last","chapter":1}`}, {Quote: `{"quote": "last"}`},
+		{Quote: `"text: last"`}, {Quote: `"> last"`},
+	} {
+		got, err := evidence.Resolve(d, 1, c)
+		check(t, err)
+		if got.Status != evidence.Exact || got.Passage == nil || got.Passage.Highlight != "last" {
+			t.Fatalf("%+v: got %+v", c, got)
+		}
 	}
 	// An anchor across the chapter boundary never matches; the quote has one place.
 	resolve(t, d, 1, evidence.Candidate{Quote: "last", After: "Chapter II"}, evidence.Exact)

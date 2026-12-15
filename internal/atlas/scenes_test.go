@@ -608,14 +608,21 @@ func TestInvalidScenesCandidatesRejected(t *testing.T) {
 			h := newHarness(t, ft)
 			_, analysisID, session := h.book(t, "alice", bellSource(t))
 			ctx := t.Context()
-			if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+			ovRes, err := h.svc.Run(ctx, "alice", analysisID, session)
+			if err != nil {
 				t.Fatal(err)
 			}
 			hi := tc.rangeHi
 			if hi == 0 {
 				hi = 4
 			}
-			_, err := h.svc.RunScenes(ctx, "alice", analysisID, session, ScenesRequest{RangeLo: 1, RangeHi: hi})
+			res, err := h.svc.RunScenes(ctx, "alice", analysisID, session, ScenesRequest{RangeLo: 1, RangeHi: hi})
+			// A faulty scene, participant or relation is dropped on its
+			// own; what remains must still be grounded and in range.
+			if err == nil {
+				assertSafeScenes(t, res, ovRes.Overview, hi, string(bellSource(t)))
+				return
+			}
 			if !errors.Is(err, savant.ErrOutput) {
 				t.Fatalf("run err = %v, want savant.ErrOutput", err)
 			}
@@ -1212,7 +1219,70 @@ func TestLateSceneCandidateRejectedUnderRestriction(t *testing.T) {
 	if _, _, _, err := parseScenesCandidate("analysis-1", reg, doc, 4, 1, 4, []byte(whole)); err != nil {
 		t.Fatal("whole-work scenes candidate rejected", err)
 	}
-	if _, _, _, err := parseScenesCandidate("analysis-1", reg, doc, 2, 1, 2, []byte(whole)); !errors.Is(err, ErrInvalid) {
-		t.Fatal("late scenes candidate accepted under restriction", err)
+	// Under limit 2 the late scenes and relations are dropped (or the
+	// whole answer is refused); nothing from chapters 3-4 survives.
+	parsed, _, _, err := parseScenesCandidate("analysis-1", reg, doc, 2, 1, 2, []byte(whole))
+	if err != nil {
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatal(err)
+		}
+		return
+	}
+	for _, sc := range parsed.scenes {
+		if sc.startPassage.Chapter > 2 || sc.endPassage.Chapter > 2 {
+			t.Fatalf("late scene accepted under restriction: %+v", sc.cand)
+		}
+	}
+	for _, r := range parsed.relations {
+		if r.passage.Chapter > 2 || r.from.FirstChapter > 2 || r.to.FirstChapter > 2 {
+			t.Fatalf("late relation accepted under restriction: %+v", r.cand)
+		}
+	}
+}
+
+// assertSafeScenes checks that published scenes and relations are
+// grounded, ordered without overlap, inside 1..hi, and name only the
+// caller's cast; a stated location must occur in the book.
+func assertSafeScenes(t *testing.T, res ScenesResult, ov Overview, hi int, book string) {
+	t.Helper()
+	chars := map[string]bool{}
+	for _, c := range ov.Characters {
+		chars[c.ID] = true
+	}
+	ids := map[string]bool{}
+	prevEnd := -1
+	for _, sc := range res.Scenes {
+		ids[sc.ID] = true
+		if sc.StartPassage == nil || sc.EndPassage == nil || sc.StartPassage.Chapter < 1 || sc.EndPassage.Chapter > hi {
+			t.Fatalf("scene ungrounded or outside 1..%d: %+v", hi, sc)
+		}
+		if sc.EndPassage.Original.Start < sc.StartPassage.Original.Start || sc.StartPassage.Original.Start < prevEnd {
+			t.Fatalf("scene out of order or overlapping: %+v", sc)
+		}
+		prevEnd = sc.EndPassage.Original.End
+		if sc.Location != "" && !strings.Contains(book, sc.Location) {
+			t.Fatalf("scene location not in the book: %+v", sc)
+		}
+		if len(sc.Participants) == 0 {
+			t.Fatalf("scene without participants: %+v", sc)
+		}
+		seen := map[string]bool{}
+		for _, p := range sc.Participants {
+			if !chars[p.CharacterID] || seen[p.CharacterID] {
+				t.Fatalf("scene participant unknown or repeated: %+v", sc)
+			}
+			seen[p.CharacterID] = true
+		}
+	}
+	for _, r := range res.Relations {
+		if !chars[r.FromCharacterID] || !chars[r.ToCharacterID] || r.FromCharacterID == r.ToCharacterID {
+			t.Fatalf("relation names an unknown or same character: %+v", r)
+		}
+		if !store.ValidRelationKindDirection(r.Kind, r.Direction) {
+			t.Fatalf("relation kind or direction invalid: %+v", r)
+		}
+		if r.Passage == nil || r.Passage.Chapter > hi || (r.SceneID != "" && !ids[r.SceneID]) {
+			t.Fatalf("relation ungrounded, outside 1..%d or tied to an unknown scene: %+v", hi, r)
+		}
 	}
 }

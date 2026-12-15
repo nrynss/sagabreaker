@@ -3,6 +3,7 @@
 package evidence
 
 import (
+	"encoding/json"
 	"strings"
 	"unicode/utf8"
 
@@ -89,11 +90,74 @@ func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 	}
 	inner, opened := strings.CutPrefix(quote.Value, `"`)
 	inner, closed := strings.CutSuffix(inner, `"`)
-	if !opened || !closed || strings.TrimSpace(inner) == "" || strings.Contains(inner, `"`) {
+	if opened && closed && strings.TrimSpace(inner) != "" && !strings.Contains(inner, `"`) {
+		c.Quote = inner
+		res, err = resolve(d, through, c)
+		if err != nil || res.Status != Rejected {
+			return res, err
+		}
+		// A label inside the quotation marks ("text: ...") gets the
+		// same one-step clean-up as an unquoted one.
+		if stripped, ok := stripQuoteMarker(inner); ok {
+			c.Quote = stripped
+			return resolve(d, through, c)
+		}
 		return res, nil
 	}
-	c.Quote = inner
-	return resolve(d, through, c)
+	// Models sometimes wrap the copied words in a small JSON object
+	// ({"text":"...","chapter":1}). Only when the quote as given is
+	// Rejected, the object's "text" (or "quote") string is resolved by
+	// the same rules.
+	if inner, ok := unwrapJSONQuote(c.Quote); ok {
+		c.Quote = inner
+		return resolve(d, through, c)
+	}
+	// Models sometimes put a label or a quote marker in front of the
+	// copied words ("text: ...", "> ..."). Only when the quote as
+	// given is Rejected, the words after that marker are resolved by
+	// the same rules; the passage returned is still the book's text.
+	if stripped, ok := stripQuoteMarker(quote.Value); ok {
+		c.Quote = stripped
+		return resolve(d, through, c)
+	}
+	return res, nil
+}
+
+// unwrapJSONQuote returns the "text" or "quote" string of a quote that
+// is itself a JSON object. It reports false for anything else or an
+// empty string.
+func unwrapJSONQuote(q string) (string, bool) {
+	q = strings.TrimSpace(q)
+	if !strings.HasPrefix(q, "{") || !strings.HasSuffix(q, "}") {
+		return "", false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(q), &obj); err != nil {
+		return "", false
+	}
+	for _, k := range []string{"text", "quote"} {
+		if v, ok := obj[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v), true
+		}
+	}
+	return "", false
+}
+
+// stripQuoteMarker removes one leading "text:" label or run of ">"
+// quote markers. It reports false when there is no marker or nothing
+// is left after it.
+func stripQuoteMarker(q string) (string, bool) {
+	s := strings.TrimSpace(q)
+	switch {
+	case len(s) >= 5 && strings.EqualFold(s[:5], "text:"):
+		s = s[5:]
+	case strings.HasPrefix(s, ">"):
+		s = strings.TrimLeft(s, ">")
+	default:
+		return "", false
+	}
+	s = strings.TrimSpace(s)
+	return s, s != ""
 }
 
 func resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
@@ -104,6 +168,14 @@ func resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 		return Result{}, ingest.ErrRange
 	}
 	reject := Result{Status: Rejected}
+	// Anchors made only of whitespace say nothing about where the
+	// quote is: treat them as absent rather than as a mismatch.
+	if strings.TrimSpace(c.Before) == "" {
+		c.Before = ""
+	}
+	if strings.TrimSpace(c.After) == "" {
+		c.After = ""
+	}
 	if c.Chapter < 0 || c.Chapter > through {
 		return reject, nil
 	}

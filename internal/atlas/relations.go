@@ -152,41 +152,42 @@ func parseRelationsCandidate(analysisID string, reg sceneRegistry, sceneByKey ma
 	keys := make(map[string]bool, len(cands))
 	for _, r := range cands {
 		if !validKey(r.Key) || keys[r.Key] {
-			return nil, fieldErr("relation %q key", r.Key)
+			continue
 		}
 		keys[r.Key] = true
 		if !store.ValidRelationKindDirection(r.Kind, r.Direction) ||
 			len(r.Quote) > maxQuoteBytes || len(r.Before) > maxAnchorBytes || len(r.After) > maxAnchorBytes ||
 			r.SceneKey != "" && !validKey(r.SceneKey) {
-			return nil, fieldErr("relation %q fields", r.Key)
+			continue
 		}
+		r.FromRef, r.ToRef = cleanRef(r.FromRef), cleanRef(r.ToRef)
 		fromIdx, ok := reg.charByRef[r.FromRef]
 		if !ok {
-			return nil, fieldErr("relation %q references unknown from ref %q", r.Key, r.FromRef)
+			continue
 		}
 		toIdx, ok := reg.charByRef[r.ToRef]
 		if !ok {
-			return nil, fieldErr("relation %q references unknown to ref %q", r.Key, r.ToRef)
+			continue
 		}
 		from, to := reg.chars[fromIdx], reg.chars[toIdx]
 		if from.ID == to.ID {
-			return nil, fieldErr("relation %q relates a character to themselves", r.Key)
+			continue
 		}
 		passage, err := resolve(r.Quote, r.Chapter, r.Before, r.After)
 		if err != nil {
-			return nil, fmt.Errorf("relation %q: %w", r.Key, err)
+			continue
 		}
 		pr := parsedRelation{cand: r, passage: passage, from: from, to: to, effectiveChapter: passage.Chapter}
 		var linkedScene *parsedScene
 		if r.SceneKey != "" {
 			sc, ok := sceneByKey[r.SceneKey]
 			if !ok {
-				return nil, fieldErr("relation %q references unknown scene %q", r.Key, r.SceneKey)
+				continue
 			}
 			if passage.Original.Start < sc.startPassage.Original.Start ||
 				passage.Original.End > sc.endPassage.Original.End ||
 				passage.Chapter < sc.startPassage.Chapter || passage.Chapter > sc.endPassage.Chapter {
-				return nil, fieldErr("relation %q evidence lies outside its scene", r.Key)
+				continue
 			}
 			linkedScene = sc
 			pr.sceneLocal = r.SceneKey
@@ -194,21 +195,24 @@ func parseRelationsCandidate(analysisID string, reg sceneRegistry, sceneByKey ma
 			pr.effectiveChapter = sc.startPassage.Chapter
 		}
 		// Endpoint grounding: each party must be named (canonical
-		// name or alias, token-wise) in the evidence quote, or —
+		// name or alias, token-wise) in the book passage the quote
+		// resolved to (not the raw quote, which may carry a label
+		// the matcher removed), or —
 		// for a scene-linked transition — in the linked scene's
 		// span. An invented relationship between a named character
 		// and someone the passage never mentions is rejected.
-		for _, ep := range []struct {
-			ref  string
-			char regChar
-		}{{r.FromRef, from}, {r.ToRef, to}} {
-			if charGroundedIn(r.Quote, ep.char) {
+		grounded := true
+		for _, ch := range []regChar{from, to} {
+			if charGroundedIn(passage.Highlight, ch) {
 				continue
 			}
-			if linkedScene != nil && charGroundedIn(linkedScene.span, ep.char) {
+			if linkedScene != nil && charGroundedIn(linkedScene.span, ch) {
 				continue
 			}
-			return nil, fieldErr("relation %q endpoint %q is not named in its evidence", r.Key, ep.ref)
+			grounded = false
+		}
+		if !grounded {
+			continue
 		}
 		out = append(out, pr)
 	}

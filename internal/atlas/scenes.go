@@ -385,8 +385,15 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 	if cand.Scenes == nil || cand.Relations == nil {
 		return empty, emptyCand, counts, fieldErr("missing scenes arrays")
 	}
-	if len(cand.Scenes) == 0 || len(cand.Scenes) > MaxScenes || len(cand.Relations) > MaxRelations {
+	if len(cand.Scenes) == 0 {
 		return empty, emptyCand, counts, fieldErr("scenes size out of bounds")
+	}
+	// Items past a cap are cut off rather than failing the answer.
+	if len(cand.Scenes) > MaxScenes {
+		cand.Scenes = cand.Scenes[:MaxScenes]
+	}
+	if len(cand.Relations) > MaxRelations {
+		cand.Relations = cand.Relations[:MaxRelations]
 	}
 
 	resolve := func(quote string, chapter int, before, after string) (*evidence.Passage, error) {
@@ -418,32 +425,38 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 		return res.Passage, nil
 	}
 
+	// One faulty scene costs only that scene: a scene whose quotes do
+	// not resolve, whose anchors contradict each other, or that keeps
+	// no grounded participant is dropped, and so is any relation tied
+	// to it. A participant the registry does not know, or who is not
+	// named inside the scene, is left out; an unstated location is
+	// recorded as "". Nothing enters without its quotes resolving.
 	sceneKeys := make(map[string]int, len(cand.Scenes))
 	var scenes []parsedScene
 	for i := range cand.Scenes {
 		s := &cand.Scenes[i]
 		if !validKey(s.Key) {
-			return empty, emptyCand, counts, fieldErr("scene %d key", i)
+			continue
 		}
 		if _, dup := sceneKeys[s.Key]; dup {
-			return empty, emptyCand, counts, fieldErr("duplicate scene key %q", s.Key)
+			continue
 		}
 		sceneKeys[s.Key] = i
 		location := strings.TrimSpace(s.Location)
 		if len(s.Location) > maxNameBytes ||
 			len(s.StartQuote) > maxQuoteBytes || len(s.StartBefore) > maxAnchorBytes || len(s.StartAfter) > maxAnchorBytes ||
 			len(s.EndQuote) > maxQuoteBytes || len(s.EndBefore) > maxAnchorBytes || len(s.EndAfter) > maxAnchorBytes ||
-			s.Participants == nil || len(s.Participants) == 0 || len(s.Participants) > len(reg.chars) {
-			return empty, emptyCand, counts, fieldErr("scene %q fields", s.Key)
+			len(s.Participants) == 0 {
+			continue
 		}
 		s.Location = location
 		startP, err := resolve(s.StartQuote, s.StartChapter, s.StartBefore, s.StartAfter)
 		if err != nil {
-			return empty, emptyCand, counts, fmt.Errorf("scene %q start: %w", s.Key, err)
+			continue
 		}
 		endP, err := resolve(s.EndQuote, s.EndChapter, s.EndBefore, s.EndAfter)
 		if err != nil {
-			return empty, emptyCand, counts, fmt.Errorf("scene %q end: %w", s.Key, err)
+			continue
 		}
 		// The range must not contradict itself: the end anchor may
 		// not precede the start anchor, the span must be
@@ -452,15 +465,15 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 		// one-quote scene, documented as allowed).
 		if endP.Chapter < startP.Chapter || endP.Original.Start < startP.Original.Start ||
 			!(startP.Original.Start < endP.Original.End) {
-			return empty, emptyCand, counts, fieldErr("scene %q anchors are out of order", s.Key)
+			continue
 		}
 		if anchorOf(startP) != anchorOf(endP) &&
 			startP.Original.Start < endP.Original.End && endP.Original.Start < startP.Original.End {
-			return empty, emptyCand, counts, fieldErr("scene %q anchor passages overlap", s.Key)
+			continue
 		}
 		span, err := sceneSpanText(doc, startP, endP)
 		if err != nil {
-			return empty, emptyCand, counts, fmt.Errorf("scene %q: %w", s.Key, err)
+			continue
 		}
 		// Location grounding: a stated location must occur
 		// (word-boundary tokens) inside the scene span itself.
@@ -470,21 +483,17 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 		if location != "" {
 			ok, _, err := containsWords(span, location)
 			if err != nil || !ok {
-				return empty, emptyCand, counts, fieldErr("scene %q location is not in the scene text", s.Key)
+				s.Location = ""
 			}
 		}
 		ps := parsedScene{cand: *s, startPassage: startP, endPassage: endP, span: span}
 		seen := make(map[string]bool, len(s.Participants))
+		keptParts := s.Participants[:0:0]
 		for _, part := range s.Participants {
+			part.CharacterRef = cleanRef(part.CharacterRef)
 			idx, ok := reg.charByRef[part.CharacterRef]
-			if !ok {
-				return empty, emptyCand, counts, fieldErr("scene %q references unknown character ref %q", s.Key, part.CharacterRef)
-			}
-			if !sceneRoles[part.Role] {
-				return empty, emptyCand, counts, fieldErr("scene %q participant %q role %q", s.Key, part.CharacterRef, part.Role)
-			}
-			if seen[part.CharacterRef] {
-				return empty, emptyCand, counts, fieldErr("scene %q duplicates character ref %q", s.Key, part.CharacterRef)
+			if !ok || !sceneRoles[part.Role] || seen[part.CharacterRef] {
+				continue
 			}
 			seen[part.CharacterRef] = true
 			// Participant grounding (all roles): the character's
@@ -496,10 +505,16 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 			// instead of mention cannot be detected in Go; roles
 			// remain cited readings of the passage.
 			if !charGroundedIn(span, reg.chars[idx]) {
-				return empty, emptyCand, counts, fieldErr("scene %q participant %q is not named in the scene text", s.Key, part.CharacterRef)
+				continue
 			}
+			keptParts = append(keptParts, part)
 			ps.participants = append(ps.participants, parsedParticipant{char: reg.chars[idx], role: part.Role})
 		}
+		if len(ps.participants) == 0 {
+			continue
+		}
+		s.Participants = keptParts
+		ps.cand = *s
 		scenes = append(scenes, ps)
 	}
 
@@ -523,14 +538,41 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 		}
 		return x.cand.Key < y.cand.Key
 	})
-	for rank, idx := range order {
-		scenes[idx].ordinal = rank
-		if rank > 0 {
-			prev := scenes[order[rank-1]]
-			if scenes[idx].startPassage.Original.Start < prev.endPassage.Original.End {
-				return empty, emptyCand, counts, fieldErr("scene %q overlaps scene %q", scenes[idx].cand.Key, prev.cand.Key)
+	// A scene starting before the previous kept scene ends, or
+	// overlapping a scene already recorded at this limit, is dropped.
+	kept := make([]parsedScene, 0, len(scenes))
+	for _, idx := range order {
+		sc := scenes[idx]
+		if n := len(kept); n > 0 && sc.startPassage.Original.Start < kept[n-1].endPassage.Original.End {
+			continue
+		}
+		clash := false
+		for _, ex := range reg.existing {
+			if ex.StartPassage == nil || ex.EndPassage == nil {
+				continue
+			}
+			if anchorOf(ex.StartPassage) == anchorOf(sc.startPassage) && anchorOf(ex.EndPassage) == anchorOf(sc.endPassage) {
+				continue
+			}
+			if sc.startPassage.Original.Start < ex.EndPassage.Original.End &&
+				ex.StartPassage.Original.Start < sc.endPassage.Original.End {
+				clash = true
+				break
 			}
 		}
+		if clash {
+			continue
+		}
+		sc.ordinal = len(kept)
+		kept = append(kept, sc)
+	}
+	scenes = kept
+	if len(scenes) == 0 {
+		return empty, emptyCand, counts, fieldErr("no scene in the answer could be grounded")
+	}
+	order = make([]int, len(scenes))
+	for i := range order {
+		order[i] = i
 	}
 
 	// Mint scene IDs in telling order from the start anchor.
