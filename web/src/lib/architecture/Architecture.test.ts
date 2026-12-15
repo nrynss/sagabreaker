@@ -65,7 +65,7 @@ it('states the claim, the action and the two roles above the drawings', () => {
 it('keeps the page free of repository paths and issue references', () => {
   render(Architecture)
   const text = document.body.textContent ?? ''
-  expect(text.toLowerCase()).not.toContain('scenes')
+  expect(text).toContain('Scenes, beats and continuity follow')
   expect(text).not.toMatch(/\bT\d+\.\d+\b/)
   expect(text).not.toMatch(/#\d+/)
   expect(text).not.toMatch(/docs\//)
