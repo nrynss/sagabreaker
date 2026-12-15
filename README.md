@@ -122,29 +122,10 @@ Runtime credit goes to [Keel v0.10.0](https://github.com/nrynss/keel/tree/v0.10.
 
 Sagabreaker is licensed under the [Apache License 2.0](LICENSE). Dependencies keep their own licences, and the Project Gutenberg texts in the library are not covered by this one; both are listed in [submission](docs/submission.md).
 
-## Status and limitations (honest)
+## Status and limitations
 
 - Fixture results measure plumbing (scope enforcement, grounding, evidence classification, cache/replay, caps) under a programmed provider; they do **not** measure live model recall, live latency or live cost ([evaluation](docs/evaluation.md)).
 - HTTP analysis provisioning exists (`POST …/analyses` with `start:true`, passcode-gated on the production deployment since the T8.7 fix) and HTTP atlas reads need a caller-owned analysis; a clean deployment’s precomputed public stages are shared and replayed with no provider call once an analysis exists ([operations](docs/operations.md), [atlas API](docs/atlas-api.md)). The Mahabharata is too long for the later stages in one call, so it has its overview only; reading those stages in parts is [future work](docs/future-work.md).
 - Fixture precompute covers only `the-bell-book`; other editions need live precompute or a real stage run. One process owns the data directory at a time (single SQLite service).
 - Erasure (`DELETE /works/{id}`) removes everything the service itself stored or cached for a private book (or the caller’s footprint on a public edition); provider-side retention is out of scope ([privacy/erasure](docs/privacy-erase.md)).
 - Competition posting/submission is **not** done: the live reader URL above is published, but the demo **video** has no public link of its own yet (see [demo](docs/demo.md) and [submission](docs/submission.md)), the X post is a draft with a video-URL placeholder, and the entry form is field drafts; see the owner checklist in [submission](docs/submission.md). Deadline in the owner brief: **16 December 2026, 13:29 IST**.
-
-## Working from the board
-
-Use Ready for work with no open prerequisites. Check the linked issues before starting a task. Claim it in the project, move it to In progress and link the pull request to the issue. Close it when its acceptance checks pass. Review newly unblocked tasks for Ready. The live board holds current status.
-
-Size describes the scope of the change. Tier suggests the level of reasoning required. Each task identifies its files, required inputs and verification steps. Use the implementation plan for shared contracts. Keep credentials and unapproved private data out of source control and tests.
-
-## Phases
-
-| Milestone | Tasks | Outcome |
-|---|---:|---|
-| [P1 Foundation and corpus](https://github.com/nrynss/sagabreaker/milestone/1) | 4 | Set up the embedded reader, source fixtures, persistence and stable evidence coordinates. |
-| [P2 Ingest and evidence](https://github.com/nrynss/sagabreaker/milestone/2) | 4 | Normalize and index books locally, verify quotes and enforce reading boundaries. |
-| [P3 Savant and interactive reading](https://github.com/nrynss/sagabreaker/milestone/3) | 5 | Answer questions before atlas extraction, recover streams and bound paid inference. |
-| [P4 Atlas extraction](https://github.com/nrynss/sagabreaker/milestone/4) | 5 | Produce a scoped overview, cast, threads, scenes and relationship changes from a whole work. |
-| [P5 Reader experience](https://github.com/nrynss/sagabreaker/milestone/5) | 3 | Connect a navigable storyline, answer panel, evidence drawer and chapter-safe recaps. |
-| [P6 Scale and release](https://github.com/nrynss/sagabreaker/milestone/6) | 4 | Measure long-context quality, test private deletion, package the service and prepare the entry. |
-| [P7 Optional extensions](https://github.com/nrynss/sagabreaker/milestone/7) | 4 | Extend the atlas with additional formats, continuity analysis, chronology and exports independently of the core release. |
-| [P8 Production deployment](https://github.com/nrynss/sagabreaker/milestone/8) | 9 | Deploy the public reader, verify live inference and recovery, and record the production demo. |
