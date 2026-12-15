@@ -3715,8 +3715,9 @@ kept passage is always the book's own text. t934 is now the running release (see
   book, opened as a fresh reader, showed 54 of 54 later stages committed,
   and the charge count stayed at 193. A Pride and Prejudice recap through
   chapter 30, made afterwards from the live site, took four more calls:
-  three chapter-30 overviews refused by the quote checks, then the recap,
-  which committed. The total is 197, all at 0 nanos.
+  one chapter-30 overview, refused because a character's anchor was not
+  in its earliest evidence, then three calls for the recap, which
+  committed. The total is 197, all at 0 nanos.
 - Backups are in `/srv/sagabreaker/backups/`, mode 0600. To go back, use
   the commands above with `sagabreaker:t933`, or `sagabreaker:t932` to go
   back before #131.
