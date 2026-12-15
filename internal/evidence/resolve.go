@@ -89,11 +89,36 @@ func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 	}
 	inner, opened := strings.CutPrefix(quote.Value, `"`)
 	inner, closed := strings.CutSuffix(inner, `"`)
-	if !opened || !closed || strings.TrimSpace(inner) == "" || strings.Contains(inner, `"`) {
-		return res, nil
+	if opened && closed && strings.TrimSpace(inner) != "" && !strings.Contains(inner, `"`) {
+		c.Quote = inner
+		return resolve(d, through, c)
 	}
-	c.Quote = inner
-	return resolve(d, through, c)
+	// Models sometimes put a label or a quote marker in front of the
+	// copied words ("text: ...", "> ..."). Only when the quote as
+	// given is Rejected, the words after that marker are resolved by
+	// the same rules; the passage returned is still the book's text.
+	if stripped, ok := stripQuoteMarker(quote.Value); ok {
+		c.Quote = stripped
+		return resolve(d, through, c)
+	}
+	return res, nil
+}
+
+// stripQuoteMarker removes one leading "text:" label or run of ">"
+// quote markers. It reports false when there is no marker or nothing
+// is left after it.
+func stripQuoteMarker(q string) (string, bool) {
+	s := strings.TrimSpace(q)
+	switch {
+	case len(s) >= 5 && strings.EqualFold(s[:5], "text:"):
+		s = s[5:]
+	case strings.HasPrefix(s, ">"):
+		s = strings.TrimLeft(s, ">")
+	default:
+		return "", false
+	}
+	s = strings.TrimSpace(s)
+	return s, s != ""
 }
 
 func resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
@@ -104,6 +129,14 @@ func resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 		return Result{}, ingest.ErrRange
 	}
 	reject := Result{Status: Rejected}
+	// Anchors made only of whitespace say nothing about where the
+	// quote is: treat them as absent rather than as a mismatch.
+	if strings.TrimSpace(c.Before) == "" {
+		c.Before = ""
+	}
+	if strings.TrimSpace(c.After) == "" {
+		c.After = ""
+	}
 	if c.Chapter < 0 || c.Chapter > through {
 		return reject, nil
 	}

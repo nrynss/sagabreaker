@@ -585,6 +585,12 @@ type candDetail struct {
 	ThreadUpdates []candThreadUpdate `json:"thread_updates"`
 }
 
+// cleanRef trims whitespace and stray leading punctuation a model
+// sometimes puts before a registry ref (".char18" for "char18").
+func cleanRef(ref string) string {
+	return strings.TrimLeft(strings.TrimSpace(ref), ".#@")
+}
+
 // --- Parsed (validated, ID-resolved) detail ---
 
 type parsedBeat struct {
@@ -693,9 +699,24 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 	if cand.Beats == nil || cand.Events == nil || cand.ThreadLinks == nil || cand.ThreadUpdates == nil {
 		return empty, emptyCand, counts, fieldErr("missing detail arrays")
 	}
-	if len(cand.Beats) > MaxDetailBeats || len(cand.Events) > MaxDetailEvents ||
-		len(cand.ThreadLinks) > MaxThreadLinks || len(cand.ThreadUpdates) > MaxThreadUpdates {
-		return empty, emptyCand, counts, fieldErr("detail size out of bounds")
+	// Items past a cap are cut off rather than failing the whole
+	// answer. Events, links and updates that name a cut beat are
+	// dropped below like those naming a beat whose quote failed.
+	overflowBeats := make(map[string]bool)
+	if len(cand.Beats) > MaxDetailBeats {
+		for _, b := range cand.Beats[MaxDetailBeats:] {
+			overflowBeats[b.Key] = true
+		}
+		cand.Beats = cand.Beats[:MaxDetailBeats]
+	}
+	if len(cand.Events) > MaxDetailEvents {
+		cand.Events = cand.Events[:MaxDetailEvents]
+	}
+	if len(cand.ThreadLinks) > MaxThreadLinks {
+		cand.ThreadLinks = cand.ThreadLinks[:MaxThreadLinks]
+	}
+	if len(cand.ThreadUpdates) > MaxThreadUpdates {
+		cand.ThreadUpdates = cand.ThreadUpdates[:MaxThreadUpdates]
 	}
 	// A candidate contributing no beats, events or thread updates
 	// records nothing. When no detail has been recorded at this
@@ -742,61 +763,66 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 		return res.Passage, false, nil
 	}
 
-	allBeatKeys := make(map[string]bool, len(cand.Beats))
+	// One faulty item costs only that item: a beat with bad fields is
+	// dropped (with anything that names it), and a reference to a
+	// character or thread the registry does not know is left out of
+	// the beat. Nothing enters without its quote resolving in the book.
+	allBeatKeys := make(map[string]bool, len(cand.Beats)+len(overflowBeats))
 	droppedBeats := make(map[string]bool)
+	for k := range overflowBeats {
+		allBeatKeys[k] = true
+		droppedBeats[k] = true
+	}
 	beatKeys := make(map[string]int, len(cand.Beats))
 	var beats []parsedBeat
 	var keptBeats []candDetailBeat
 	for i := range cand.Beats {
 		b := &cand.Beats[i]
-		if !validKey(b.Key) {
-			return empty, emptyCand, counts, fieldErr("detail beat %d key", i)
-		}
-		if allBeatKeys[b.Key] {
-			return empty, emptyCand, counts, fieldErr("duplicate detail beat key %q", b.Key)
+		if !validKey(b.Key) || allBeatKeys[b.Key] {
+			continue
 		}
 		allBeatKeys[b.Key] = true
 		title := strings.TrimSpace(b.Title)
 		if title == "" || len(b.Title) > maxNameBytes || !beatKinds[b.Kind] || !detailImportances[b.Importance] ||
 			len(b.Quote) > maxQuoteBytes || len(b.Before) > maxAnchorBytes || len(b.After) > maxAnchorBytes ||
-			b.CharacterRefs == nil || b.ThreadRefs == nil ||
-			len(b.CharacterRefs) > len(reg.chars) || len(b.ThreadRefs) > len(reg.threads) ||
 			b.RevealChapter < 0 || b.RevealChapter > through ||
 			b.ChronologyChapter < 0 || b.ChronologyChapter > hi {
-			return empty, emptyCand, counts, fieldErr("detail beat %q fields", b.Key)
+			droppedBeats[b.Key] = true
+			continue
 		}
 		b.Title = title
-		// Validate references before dropping on evidence so invented refs stay fatal.
 		seenChars := make(map[string]bool, len(b.CharacterRefs))
 		var resolvedChars []regChar
 		var resolvedCharIDs []string
+		cleanChars := []string{}
 		for _, ref := range b.CharacterRefs {
+			ref = cleanRef(ref)
 			idx, ok := reg.charByRef[ref]
-			if !ok {
-				return empty, emptyCand, counts, fieldErr("detail beat %q references unknown character ref %q", b.Key, ref)
-			}
-			if seenChars[ref] {
-				return empty, emptyCand, counts, fieldErr("detail beat %q duplicates character ref %q", b.Key, ref)
+			if !ok || seenChars[ref] {
+				continue
 			}
 			seenChars[ref] = true
+			cleanChars = append(cleanChars, ref)
 			resolvedChars = append(resolvedChars, reg.chars[idx])
 			resolvedCharIDs = append(resolvedCharIDs, reg.chars[idx].ID)
 		}
+		b.CharacterRefs = cleanChars
 		seenThreads := make(map[string]bool, len(b.ThreadRefs))
 		var resolvedThreads []regThread
 		var resolvedThreadIDs []string
+		cleanThreads := []string{}
 		for _, ref := range b.ThreadRefs {
+			ref = cleanRef(ref)
 			idx, ok := reg.threadByRef[ref]
-			if !ok {
-				return empty, emptyCand, counts, fieldErr("detail beat %q references unknown thread ref %q", b.Key, ref)
-			}
-			if seenThreads[ref] {
-				return empty, emptyCand, counts, fieldErr("detail beat %q duplicates thread ref %q", b.Key, ref)
+			if !ok || seenThreads[ref] {
+				continue
 			}
 			seenThreads[ref] = true
+			cleanThreads = append(cleanThreads, ref)
 			resolvedThreads = append(resolvedThreads, reg.threads[idx])
 			resolvedThreadIDs = append(resolvedThreadIDs, reg.threads[idx].ID)
 		}
+		b.ThreadRefs = cleanThreads
 		if resolvedCharIDs == nil {
 			resolvedCharIDs = []string{}
 		}
@@ -804,10 +830,7 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 			resolvedThreadIDs = []string{}
 		}
 		passage, drop, err := resolve(b.Quote, b.Chapter, b.Before, b.After)
-		if err != nil {
-			return empty, emptyCand, counts, fmt.Errorf("detail beat %q: %w", b.Key, err)
-		}
-		if drop {
+		if err != nil || drop {
 			droppedBeats[b.Key] = true
 			continue
 		}
@@ -815,11 +838,15 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 		if reveal == 0 {
 			reveal = passage.Chapter
 		}
+		// A beat cannot be revealed before the passage that shows
+		// it: the reveal moves to the evidence's chapter.
 		if reveal < passage.Chapter {
-			return empty, emptyCand, counts, fieldErr("detail beat %q reveal precedes its evidence", b.Key)
+			reveal = passage.Chapter
+			b.RevealChapter = reveal
 		}
 		if reveal > hi {
-			return empty, emptyCand, counts, fieldErr("detail beat %q reveal beyond the requested range", b.Key)
+			droppedBeats[b.Key] = true
+			continue
 		}
 		pb := parsedBeat{
 			cand: *b, passage: passage, reveal: reveal,
@@ -837,34 +864,27 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 	eventKeys := make(map[string]bool, len(cand.Events))
 	for i := range cand.Events {
 		e := &cand.Events[i]
-		if !validKey(e.Key) {
-			return empty, emptyCand, counts, fieldErr("detail event %d key", i)
-		}
-		if eventKeys[e.Key] {
-			return empty, emptyCand, counts, fieldErr("duplicate detail event key %q", e.Key)
+		if !validKey(e.Key) || eventKeys[e.Key] {
+			continue
 		}
 		eventKeys[e.Key] = true
 		title := strings.TrimSpace(e.Title)
 		if title == "" || len(e.Title) > maxNameBytes || len(e.Quote) > maxQuoteBytes ||
 			len(e.Before) > maxAnchorBytes || len(e.After) > maxAnchorBytes {
-			return empty, emptyCand, counts, fieldErr("detail event %q fields", e.Key)
+			continue
 		}
 		e.Title = title
-		if !allBeatKeys[e.BeatKey] {
-			return empty, emptyCand, counts, fieldErr("detail event %q references unknown beat %q", e.Key, e.BeatKey)
-		}
-		if eventBeats[e.BeatKey] {
-			return empty, emptyCand, counts, fieldErr("detail event %q second event for beat %q", e.Key, e.BeatKey)
+		// An event naming no known beat, or a beat that already has
+		// its event, is dropped on its own.
+		if !allBeatKeys[e.BeatKey] || eventBeats[e.BeatKey] {
+			continue
 		}
 		eventBeats[e.BeatKey] = true
 		if droppedBeats[e.BeatKey] {
 			continue
 		}
 		passage, drop, err := resolve(e.Quote, e.Chapter, e.Before, e.After)
-		if err != nil {
-			return empty, emptyCand, counts, fmt.Errorf("detail event %q: %w", e.Key, err)
-		}
-		if drop {
+		if err != nil || drop {
 			continue
 		}
 		events = append(events, parsedEvent{cand: *e, passage: passage})
@@ -997,9 +1017,10 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 	var keptLinks []candThreadLink
 	for i := range cand.ThreadLinks {
 		l := &cand.ThreadLinks[i]
+		l.ThreadRef, l.BeatRef = cleanRef(l.ThreadRef), cleanRef(l.BeatRef)
 		thIdx, ok := reg.threadByRef[l.ThreadRef]
 		if !ok {
-			return empty, emptyCand, counts, fieldErr("thread link %d references unknown thread ref %q", i, l.ThreadRef)
+			continue
 		}
 		th := reg.threads[thIdx]
 		if droppedBeats[l.BeatRef] {
@@ -1019,7 +1040,7 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 				chapter: ob.Chapter, normStart: ob.Anchor.NormalizedStart,
 			})
 		} else {
-			return empty, emptyCand, counts, fieldErr("thread link %d references unknown beat ref %q", i, l.BeatRef)
+			continue
 		}
 		keptLinks = append(keptLinks, *l)
 	}
@@ -1032,17 +1053,15 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 	updateThreads := make(map[string]bool, len(cand.ThreadUpdates))
 	for i := range cand.ThreadUpdates {
 		u := &cand.ThreadUpdates[i]
+		u.ThreadRef = cleanRef(u.ThreadRef)
 		thIdx, ok := reg.threadByRef[u.ThreadRef]
-		if !ok {
-			return empty, emptyCand, counts, fieldErr("thread update %d references unknown thread ref %q", i, u.ThreadRef)
-		}
-		if updateThreads[u.ThreadRef] {
-			return empty, emptyCand, counts, fieldErr("duplicate thread update for %q", u.ThreadRef)
+		if !ok || updateThreads[u.ThreadRef] {
+			continue
 		}
 		updateThreads[u.ThreadRef] = true
 		th := reg.threads[thIdx]
 		if u.Status != store.ThreadOpen && u.Status != store.ThreadResolved {
-			return empty, emptyCand, counts, fieldErr("thread update %q status", u.ThreadRef)
+			continue
 		}
 		// Every chapter hint is bounded unconditionally, including an
 		// evidence-free open update (a 999 hint must not slip through
@@ -1050,18 +1069,15 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 		if len(u.Quote) > maxQuoteBytes || len(u.Before) > maxAnchorBytes || len(u.After) > maxAnchorBytes ||
 			u.Chapter < 0 || u.Chapter > through ||
 			u.ResolvedChapter < 0 || u.ResolvedChapter > through {
-			return empty, emptyCand, counts, fieldErr("thread update %q fields", u.ThreadRef)
+			continue
 		}
 		pu := parsedUpdate{cand: *u, thread: th}
 		if u.Status == store.ThreadResolved {
 			if strings.TrimSpace(u.Quote) == "" {
-				return empty, emptyCand, counts, fieldErr("thread update %q resolved without evidence", u.ThreadRef)
+				continue
 			}
 			passage, drop, err := resolve(u.Quote, u.Chapter, u.Before, u.After)
-			if err != nil {
-				return empty, emptyCand, counts, fmt.Errorf("thread update %q: %w", u.ThreadRef, err)
-			}
-			if drop {
+			if err != nil || drop {
 				continue
 			}
 			pu.passage = passage
@@ -1073,19 +1089,16 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 			// the reveal must lie within the limit and the range,
 			// after its evidence, and after the thread opened.
 			if rc > through || rc > hi || rc < passage.Chapter || rc < th.Chapter {
-				return empty, emptyCand, counts, fieldErr("thread update %q resolution reveal out of bounds", u.ThreadRef)
+				continue
 			}
 			pu.resolvedChapter = rc
 		} else {
 			if u.ResolvedChapter != 0 {
-				return empty, emptyCand, counts, fieldErr("thread update %q open with a resolved chapter", u.ThreadRef)
+				continue
 			}
 			if strings.TrimSpace(u.Quote) != "" {
 				passage, drop, err := resolve(u.Quote, u.Chapter, u.Before, u.After)
-				if err != nil {
-					return empty, emptyCand, counts, fmt.Errorf("thread update %q: %w", u.ThreadRef, err)
-				}
-				if drop {
+				if err != nil || drop {
 					continue
 				}
 				pu.passage = passage
