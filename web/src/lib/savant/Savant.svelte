@@ -111,7 +111,7 @@
                 <span class="bar-row">
                   <span
                     class="bar"
-                    style={`width: ${Math.max(2, (day.inputTokens / maxDayTokens) * 100)}%`}
+                    style={`width: ${Math.max(1, (day.inputTokens / maxDayTokens) * 60)}%`}
                     aria-hidden="true"
                   ></span>
                   <span class="num">{n(day.inputTokens)}</span>
@@ -420,7 +420,6 @@
     border-radius: 3px;
     background: var(--accent);
     flex: none;
-    max-width: 60%;
   }
   .books th,
   .books td {
