@@ -92,7 +92,17 @@ func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
 	inner, closed := strings.CutSuffix(inner, `"`)
 	if opened && closed && strings.TrimSpace(inner) != "" && !strings.Contains(inner, `"`) {
 		c.Quote = inner
-		return resolve(d, through, c)
+		res, err = resolve(d, through, c)
+		if err != nil || res.Status != Rejected {
+			return res, err
+		}
+		// A label inside the quotation marks ("text: ...") gets the
+		// same one-step clean-up as an unquoted one.
+		if stripped, ok := stripQuoteMarker(inner); ok {
+			c.Quote = stripped
+			return resolve(d, through, c)
+		}
+		return res, nil
 	}
 	// Models sometimes wrap the copied words in a small JSON object
 	// ({"text":"...","chapter":1}). Only when the quote as given is

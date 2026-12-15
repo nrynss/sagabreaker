@@ -108,9 +108,9 @@ type detailBlocker struct {
 }
 
 type atlasFakeTransport struct {
-	mu            sync.Mutex
-	calls         int
-	handler       func([]byte) string
+	mu              sync.Mutex
+	calls           int
+	handler         func([]byte) string
 	block           *detailBlocker
 	blockOverview   *detailBlocker
 	blockContinuity *detailBlocker

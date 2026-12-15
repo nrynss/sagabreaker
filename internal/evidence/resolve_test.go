@@ -212,6 +212,7 @@ func TestBoundaries(t *testing.T) {
 		{Quote: "last", Before: "\n"}, {Quote: "last", Before: "  ", After: "\t"},
 		{Quote: "text: last"}, {Quote: "TEXT:last"}, {Quote: "> last"},
 		{Quote: `{"text":"last","chapter":1}`}, {Quote: `{"quote": "last"}`},
+		{Quote: `"text: last"`}, {Quote: `"> last"`},
 	} {
 		got, err := evidence.Resolve(d, 1, c)
 		check(t, err)

@@ -879,7 +879,6 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 		if !allBeatKeys[e.BeatKey] || eventBeats[e.BeatKey] {
 			continue
 		}
-		eventBeats[e.BeatKey] = true
 		if droppedBeats[e.BeatKey] {
 			continue
 		}
@@ -887,6 +886,10 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 		if err != nil || drop {
 			continue
 		}
+		// The beat's one event slot is taken only by an event that
+		// passed every check, so a faulty first event does not
+		// crowd out a valid second one.
+		eventBeats[e.BeatKey] = true
 		events = append(events, parsedEvent{cand: *e, passage: passage})
 		keptEvents = append(keptEvents, *e)
 	}
@@ -915,9 +918,10 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 	// the same union.
 	extraThreads := make(map[string][]string)
 	for _, l := range cand.ThreadLinks {
-		if _, isNew := beatKeys[l.BeatRef]; isNew {
-			if idx, ok := reg.threadByRef[l.ThreadRef]; ok {
-				extraThreads[l.BeatRef] = append(extraThreads[l.BeatRef], reg.threads[idx].ID)
+		beatRef, threadRef := cleanRef(l.BeatRef), cleanRef(l.ThreadRef)
+		if _, isNew := beatKeys[beatRef]; isNew {
+			if idx, ok := reg.threadByRef[threadRef]; ok {
+				extraThreads[beatRef] = append(extraThreads[beatRef], reg.threads[idx].ID)
 			}
 		}
 	}
@@ -1058,7 +1062,6 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 		if !ok || updateThreads[u.ThreadRef] {
 			continue
 		}
-		updateThreads[u.ThreadRef] = true
 		th := reg.threads[thIdx]
 		if u.Status != store.ThreadOpen && u.Status != store.ThreadResolved {
 			continue
@@ -1104,6 +1107,9 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 				pu.passage = passage
 			}
 		}
+		// The thread's one update slot is taken only by an update
+		// that passed every check.
+		updateThreads[u.ThreadRef] = true
 		updates = append(updates, pu)
 		keptUpdates = append(keptUpdates, *u)
 	}

@@ -1600,3 +1600,71 @@ func assertSafeDetail(t *testing.T, d DetailView, ov Overview, hi int) {
 		}
 	}
 }
+
+// A faulty first event or update must not take the slot a later valid
+// one for the same beat or thread would fill.
+func TestDetailFaultyFirstEventAndUpdateKeepLaterValidOnes(t *testing.T) {
+	cand := wholeDetailCandidate()
+	badEvent := cand.Events[0]
+	badEvent.Key = "e9"
+	badEvent.Quote = "There was a phantom ship at the quay."
+	cand.Events = append([]candDetailEvent{badEvent}, cand.Events...)
+	badUpdate := cand.ThreadUpdates[0]
+	badUpdate.Status = "resolved"
+	badUpdate.ResolvedChapter = 3
+	badUpdate.Quote = "The harbour ledger burned in the storm."
+	badUpdate.Chapter = 3
+	cand.ThreadUpdates = append([]candThreadUpdate{badUpdate}, cand.ThreadUpdates...)
+	raw := mustJSONDetail(t, cand)
+	h := newHarness(t, &fakeTransport{handler: combinedHandler(t, raw)})
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{RangeLo: 1, RangeHi: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Detail.Events) != 1 || res.Detail.Events[0].LocalKey != "e1" {
+		t.Fatalf("events = %+v, want the valid e1 kept", res.Detail.Events)
+	}
+	if len(res.Detail.ThreadUpdates) != 1 || res.Detail.ThreadUpdates[0].Status != store.ThreadOpen {
+		t.Fatalf("updates = %+v, want the valid open update kept", res.Detail.ThreadUpdates)
+	}
+}
+
+// Thread links written with untidy refs (".thread1", "#db2") count for
+// the identical-replay check exactly like clean ones.
+func TestDetailUntidyLinkRefsReplayCleanly(t *testing.T) {
+	cand := wholeDetailCandidate()
+	// db3 lists no thread itself, so only the link ties it to thread1.
+	cand.ThreadLinks = append(cand.ThreadLinks, candThreadLink{ThreadRef: "thread1", BeatRef: "db3"})
+	for i := range cand.ThreadLinks {
+		cand.ThreadLinks[i].ThreadRef = "." + cand.ThreadLinks[i].ThreadRef
+		cand.ThreadLinks[i].BeatRef = "#" + cand.ThreadLinks[i].BeatRef
+	}
+	raw := mustJSONDetail(t, cand)
+	h := newHarness(t, &fakeTransport{handler: combinedHandler(t, raw)})
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	ovRes, err := h.svc.Run(ctx, "alice", analysisID, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := h.db.Detail(ctx, "alice", analysisID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := h.db.Document(ctx, "alice", h.workIDOf(t, analysisID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := buildRegistry(ovRes.Overview, stored.Beats, stored.Events, nil)
+	if _, _, _, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, []byte(raw)); err != nil {
+		t.Fatalf("replay of untidy link refs failed: %v", err)
+	}
+}

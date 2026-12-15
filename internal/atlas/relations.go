@@ -195,13 +195,15 @@ func parseRelationsCandidate(analysisID string, reg sceneRegistry, sceneByKey ma
 			pr.effectiveChapter = sc.startPassage.Chapter
 		}
 		// Endpoint grounding: each party must be named (canonical
-		// name or alias, token-wise) in the evidence quote, or —
+		// name or alias, token-wise) in the book passage the quote
+		// resolved to (not the raw quote, which may carry a label
+		// the matcher removed), or —
 		// for a scene-linked transition — in the linked scene's
 		// span. An invented relationship between a named character
 		// and someone the passage never mentions is rejected.
 		grounded := true
 		for _, ch := range []regChar{from, to} {
-			if charGroundedIn(r.Quote, ch) {
+			if charGroundedIn(passage.Highlight, ch) {
 				continue
 			}
 			if linkedScene != nil && charGroundedIn(linkedScene.span, ch) {
