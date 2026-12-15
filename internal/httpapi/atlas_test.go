@@ -69,6 +69,12 @@ const wholeDetailJSON = `{"beats":[{"key":"db1","title":"Mina reads the six-pass
 
 const restrictedDetailJSON = `{"beats":[{"key":"db1","title":"Mina reads the six-passenger entry aloud","kind":"discovery","importance":"major","chapter":2,"reveal_chapter":2,"chronology_chapter":0,"character_refs":["char2"],"thread_refs":["thread1"],"quote":"On the final crossing of the Heron, exactly six passengers came home.","before":"","after":""}],"events":[],"thread_links":[],"thread_updates":[]}`
 
+// Scenes answers: whole-work refs char1=Ana Ruiz, char3=Mina;
+// restricted refs char1=Ana Ruiz, char2=Mina.
+const wholeScenesJSON = `{"scenes":[{"key":"s1","location":"harbour office","start_quote":"Captain Ana Ruiz locked the harbour office at dawn.","start_chapter":1,"start_before":"","start_after":"","end_quote":"Mina opened the ferry office for the first time in eleven years.","end_chapter":1,"end_before":"","end_after":"","participants":[{"character_ref":"char1","role":"present"},{"character_ref":"char3","role":"present"}]}],"relations":[]}`
+
+const restrictedScenesJSON = `{"scenes":[{"key":"s1","location":"harbour office","start_quote":"Captain Ana Ruiz locked the harbour office at dawn.","start_chapter":1,"start_before":"","start_after":"","end_quote":"Mina opened the ferry office for the first time in eleven years.","end_chapter":1,"end_before":"","end_after":"","participants":[{"character_ref":"char1","role":"present"},{"character_ref":"char2","role":"present"}]}],"relations":[]}`
+
 const wholeContinuityJSON = `{"findings":[{"key":"k1","kind":"object","claim":"Captain Ana Ruiz locked the harbour office at dawn. On the final crossing of the Heron, exactly six passengers came home.","character_refs":["char1"],"quote_a":"Captain Ana Ruiz locked the harbour office at dawn.","chapter_a":1,"before_a":"","after_a":"","quote_b":"On the final crossing of the Heron, exactly six passengers came home.","chapter_b":2,"before_b":"","after_b":"","alternative":"","alt_quote":"","alt_chapter":0,"alt_before":"","alt_after":""}]}`
 
 func atlasFixtureHandler(body []byte) string {
@@ -83,6 +89,11 @@ func atlasFixtureHandler(body []byte) string {
 			return wholeDetailJSON
 		}
 		return restrictedDetailJSON
+	case bytes.Contains(body, []byte("Extract ordered scenes")):
+		if bytes.Contains(body, []byte("Lúcia")) {
+			return wholeScenesJSON
+		}
+		return restrictedScenesJSON
 	case bytes.Contains(body, []byte("Lúcia")):
 		return wholeOverviewJSON
 	default:

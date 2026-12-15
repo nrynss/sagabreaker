@@ -332,7 +332,7 @@ func (a *AtlasAPI) kickOverview(ctx context.Context, owner string, scope store.R
 		runCtx, cancel := context.WithCancel(a.pctx)
 		defer cancel()
 		if _, ok, err := a.atlas.ExtraStagesEligible(runCtx, owner, scope.ID); err == nil && ok {
-			a.setLiveStage(key, atlas.StageName, atlas.BeatsStageName)
+			a.setLiveStage(key, atlas.StageName, atlas.ScenesStageName)
 		}
 		if _, err := a.atlas.Run(runCtx, owner, analysisID, scope.ID); err != nil {
 			return
@@ -377,57 +377,65 @@ func (a *AtlasAPI) stageNeedsWholeRun(ctx context.Context, owner, analysisID, st
 	return true, nil
 }
 
-func (a *AtlasAPI) planExtraStages(ctx context.Context, owner, analysisID string, scope store.ReadingScope) (totalChapters int, needBeats, needContinuity bool) {
+// extraStageOrder is the order whole-book stages run in after the
+// overview: scenes first, because continuity reads the stored scenes.
+var extraStageOrder = []string{atlas.ScenesStageName, atlas.BeatsStageName, atlas.ContinuityStageName}
+
+// planExtraStages lists, in run order, the whole-book stages this
+// reading still needs. Only whole-book readings within the size limit
+// run them.
+func (a *AtlasAPI) planExtraStages(ctx context.Context, owner, analysisID string, scope store.ReadingScope) (totalChapters int, need []string) {
 	chapters, ok, err := a.atlas.ExtraStagesEligible(ctx, owner, scope.ID)
 	if err != nil || !ok {
-		return 0, false, false
+		return 0, nil
 	}
-	needBeats, berr := a.stageNeedsWholeRun(ctx, owner, analysisID, atlas.BeatsStageName, chapters)
-	if berr != nil {
-		needBeats = false
+	for _, stage := range extraStageOrder {
+		if yes, err := a.stageNeedsWholeRun(ctx, owner, analysisID, stage, chapters); err == nil && yes {
+			need = append(need, stage)
+		}
 	}
-	needContinuity, cerr := a.stageNeedsWholeRun(ctx, owner, analysisID, atlas.ContinuityStageName, chapters)
-	if cerr != nil {
-		needContinuity = false
-	}
-	return chapters, needBeats, needContinuity
+	return chapters, need
 }
 
 func (a *AtlasAPI) runExtraStages(ctx context.Context, key, owner string, scope store.ReadingScope, analysisID string) {
-	chapters, needBeats, needContinuity := a.planExtraStages(ctx, owner, analysisID, scope)
-	if chapters == 0 || (!needBeats && !needContinuity) {
+	chapters, need := a.planExtraStages(ctx, owner, analysisID, scope)
+	if chapters == 0 {
 		return
 	}
-	if needBeats {
-		next := ""
-		if needContinuity {
-			next = atlas.ContinuityStageName
+	for i, stage := range need {
+		if ctx.Err() != nil {
+			return
 		}
-		a.setLiveStage(key, atlas.BeatsStageName, next)
-		_, _ = a.atlas.RunDetail(ctx, owner, analysisID, scope.ID, atlas.DetailRequest{
-			RangeLo: 1, RangeHi: chapters, Task: analysis.Extraction,
-		})
-	}
-	if needContinuity && ctx.Err() == nil {
-		a.setLiveStage(key, atlas.ContinuityStageName, "")
-		_, _ = a.atlas.RunContinuity(ctx, owner, analysisID, scope.ID, atlas.ContinuityRequest{
-			RangeLo: 1, RangeHi: chapters,
-		})
+		next := ""
+		if i+1 < len(need) {
+			next = need[i+1]
+		}
+		a.setLiveStage(key, stage, next)
+		// A failed stage does not stop the others: each is
+		// committed or failed on its own.
+		switch stage {
+		case atlas.ScenesStageName:
+			_, _ = a.atlas.RunScenes(ctx, owner, analysisID, scope.ID, atlas.ScenesRequest{RangeLo: 1, RangeHi: chapters})
+		case atlas.BeatsStageName:
+			_, _ = a.atlas.RunDetail(ctx, owner, analysisID, scope.ID, atlas.DetailRequest{
+				RangeLo: 1, RangeHi: chapters, Task: analysis.Extraction,
+			})
+		case atlas.ContinuityStageName:
+			_, _ = a.atlas.RunContinuity(ctx, owner, analysisID, scope.ID, atlas.ContinuityRequest{
+				RangeLo: 1, RangeHi: chapters,
+			})
+		}
 	}
 }
 
 func (a *AtlasAPI) kickExtraStages(ctx context.Context, owner string, scope store.ReadingScope, analysisID string) {
-	chapters, needBeats, needContinuity := a.planExtraStages(ctx, owner, analysisID, scope)
-	if chapters == 0 || (!needBeats && !needContinuity) {
+	chapters, need := a.planExtraStages(ctx, owner, analysisID, scope)
+	if chapters == 0 || len(need) == 0 {
 		return
 	}
-	first := atlas.ContinuityStageName
-	next := ""
-	if needBeats {
-		first = atlas.BeatsStageName
-		if needContinuity {
-			next = atlas.ContinuityStageName
-		}
+	first, next := need[0], ""
+	if len(need) > 1 {
+		next = need[1]
 	}
 	key := analysisID + "\x00" + scope.ID + "\x00" + scopeCacheSuffix(scope)
 	a.pmu.Lock()
