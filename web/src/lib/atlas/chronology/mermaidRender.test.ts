@@ -7,6 +7,7 @@ import {
   mermaidTheme,
   sanitizeMermaidSvg,
   type MermaidModuleLike,
+  mermaidAtNaturalSize,
 } from './mermaidRender'
 import { exportMermaid } from './mermaid'
 
@@ -221,3 +222,19 @@ it('renders dangerous-name labels faithfully through real mermaid', async () => 
     expect(text).not.toContain('#quot;')
   }
 }, 20000)
+
+describe('mermaidAtNaturalSize', () => {
+  it('sets the root width to the viewBox width and drops the 100% sizing', () => {
+    const out = mermaidAtNaturalSize(
+      '<svg id="m" width="100%" style="max-width: 900px;" viewBox="-8 -8 900.4 300"><g/></svg>',
+    )
+    expect(out.startsWith('<svg width="900" id="m"')).toBe(true)
+    expect(out).not.toContain('width="100%"')
+    expect(out).toContain('<g/></svg>')
+  })
+  it('leaves an svg without a usable viewBox unchanged', () => {
+    for (const svg of ['<svg width="100%"><g/></svg>', '<svg viewBox="0 0 0 10"/>', 'not svg']) {
+      expect(mermaidAtNaturalSize(svg)).toBe(svg)
+    }
+  })
+})

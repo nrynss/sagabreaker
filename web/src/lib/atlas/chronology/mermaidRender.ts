@@ -301,3 +301,22 @@ export function mermaidPreviewKey(text: string, theme: string): string {
   }
   return `mermaid-preview-${(hash >>> 0).toString(16).padStart(8, '0')}`
 }
+
+/**
+ * Give a rendered diagram its natural width. Mermaid sizes the SVG to
+ * 100% of its container, so a wide graph is shrunk until its labels
+ * are unreadable; at the viewBox width the text stays at its drawn
+ * size and the preview scrolls instead. Returns the input unchanged
+ * when the root has no usable viewBox.
+ */
+export function mermaidAtNaturalSize(svg: string): string {
+  const open = svg.match(/^\s*<svg\b[^>]*>/)
+  if (!open) return svg
+  const box = open[0].match(/\bviewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*"/)
+  if (!box) return svg
+  const width = Math.round(Number(box[1]))
+  if (!Number.isFinite(width) || width <= 0) return svg
+  let tag = open[0].replace(/\s(width|height)="[^"]*"/g, '')
+  tag = tag.replace(/^(\s*<svg\b)/, `$1 width="${width}"`)
+  return svg.replace(open[0], tag)
+}

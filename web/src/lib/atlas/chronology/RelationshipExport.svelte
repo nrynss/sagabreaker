@@ -13,6 +13,7 @@
     mermaidRenderText,
     mermaidTheme,
     sanitizeMermaidSvg,
+    mermaidAtNaturalSize,
     type MermaidLoader,
     type MermaidModuleLike,
   } from './mermaidRender'
@@ -154,7 +155,7 @@
       if (generation !== renderGeneration) return
       const clean = sanitizeMermaidSvg(decodeMermaidRenderedSvg(svg))
       if (!clean) throw new Error('unusable rendered svg')
-      previewSvg = clean
+      previewSvg = mermaidAtNaturalSize(clean)
       previewState = 'ready'
     } catch {
       if (generation !== renderGeneration) return
@@ -350,13 +351,18 @@
   }
   .preview-svg {
     overflow: auto;
+    max-height: 70vh;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--surface);
     padding: 8px 10px;
   }
+  /* Natural size, never shrunk to the panel: a wide graph scrolls
+     sideways so its labels stay readable; a small one fills the width. */
   .preview-svg :global(svg) {
-    max-width: 100%;
+    display: block;
+    max-width: none !important;
+    min-width: 100%;
     height: auto;
   }
   .preview-status {

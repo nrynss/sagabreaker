@@ -272,10 +272,10 @@ it('slices to the mapped chapters when partial', async () => {
   expect(screen.queryByRole('option', { name: /The crossing turns/ })).toBeNull()
   expect(screen.queryByRole('option', { name: /Rue/ })).toBeNull()
   expect(view.container.querySelectorAll('.group-line')).toHaveLength(4)
-  // Fit uses the sliced count (4): labels span the plot width rather
+  // Fit uses the sliced count (4): scenes span the plot width rather
   // than huddling in its left portion at the unsliced fit density.
-  const labelXs = [...view.container.querySelectorAll('text.scene-label')].map((el) =>
-    Number(el.getAttribute('x')),
+  const labelXs = [...view.container.querySelectorAll('.group-line')].map((el) =>
+    Number(el.getAttribute('x1')),
   )
   expect(labelXs[0]).toBeGreaterThan(150)
   expect(labelXs.at(-1)).toBeGreaterThan(600)
@@ -340,4 +340,22 @@ it('recomputes ready/empty when partial toggles, both directions', async () => {
   expect(screen.queryByRole('listbox', { name: 'Characters' })).toBeNull()
   await view.rerender({ partial: false })
   expect(await screen.findByText(/2 scenes/)).toBeTruthy()
+})
+
+it('keeps lane names apart and labels each chapter once', async () => {
+  const view = render(Storyline, { data: denseStorylineData(30, 6) })
+  expect(await screen.findByText(/16 of 30 characters shown/)).toBeTruthy()
+  const ys = [...view.container.querySelectorAll('text.lane-label')]
+    .map((el) => Number(el.getAttribute('y')))
+    .sort((a, b) => a - b)
+  expect(ys.length).toBeGreaterThan(1)
+  for (let i = 1; i < ys.length; i++) expect(ys[i] - ys[i - 1]).toBeGreaterThanOrEqual(14)
+  const svg = view.container.querySelector('svg')!
+  const height = Number(svg.getAttribute('viewBox')!.split(' ')[3])
+  expect(ys.at(-1)!).toBeLessThan(height)
+  const ticks = [...view.container.querySelectorAll('text.scene-label')]
+  const labels = ticks.map((el) => el.textContent?.trim())
+  expect(new Set(labels).size).toBe(labels.length)
+  const xs = ticks.map((el) => Number(el.getAttribute('x')))
+  for (let i = 1; i < xs.length; i++) expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(34)
 })
