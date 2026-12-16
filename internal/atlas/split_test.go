@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -81,7 +83,8 @@ func partReply(t *testing.T, source string) string {
 	person("wren", "Wren", "“Call me Wren,” she said.", 1)
 	person("teo", "Teo", "“Teo is still in Reykjavík,” Mina said.", 2)
 	person("girl", "The girl", "The girl ahead of her wore a school blazer with a torn pocket.", 3)
-	person("lucia", "Lúcia Vale", "“My name is Lúcia Vale.", 4)
+	person("lucia", "Lúcia Vale", "“My name is Lúcia Vale.", 4,
+		candAlias{Name: "Wren", Context: "the name Mina knew her by", Quote: "Wren nodded.", Chapter: 4})
 	beat := func(key, title, quote string, chapter int, who ...string) {
 		if has(quote) {
 			c.Beats = append(c.Beats, candBeat{Key: key, Title: title, Kind: "discovery", Chapter: chapter, RevealChapter: chapter,
@@ -194,7 +197,7 @@ func checkOpens(t *testing.T, ov Overview) {
 
 func TestSplitOverview(t *testing.T) {
 	for parts, tokens := range map[int]int{2: 400, 3: 314, 4: 1} {
-		ft := &fakeTransport{handler: splitHandler(t, []string{"Lúcia Vale", "Wren", "The girl"})}
+		ft := &fakeTransport{handler: splitHandler(t, []string{"Lúcia Vale", "Wren"})}
 		h := newSplitHarness(t, ft, analysis.SplitPolicy{CallTokens: 1, PartTokens: tokens})
 		_, id, session := h.book(t, "reader", bellSource(t))
 		if _, err := h.svc.Run(t.Context(), "reader", id, session); err != nil {
@@ -209,14 +212,15 @@ func TestSplitOverview(t *testing.T) {
 		}
 		checkOpens(t, ov)
 		lucia, ok := findChar(ov, "Lúcia Vale")
-		if !ok || len(ov.Characters) != 3 {
+		// "The girl" is a description, not a name, so she stays separate.
+		if !ok || len(ov.Characters) != 4 {
 			t.Fatalf("%d parts: characters %+v", parts, ov.Characters)
 		}
 		var aliases []string
 		for _, a := range lucia.Aliases {
 			aliases = append(aliases, a.Name)
 		}
-		if lucia.FirstPassage.Chapter != 1 || !slices.Contains(aliases, "Wren") || !slices.Contains(aliases, "The girl") {
+		if lucia.FirstPassage.Chapter != 1 || !slices.Contains(aliases, "Wren") {
 			t.Fatalf("%d parts: %+v aliases %v", parts, lucia, aliases)
 		}
 		if len(ov.Beats) != 3 || len(ov.Threads) != 1 {
@@ -376,14 +380,195 @@ func TestCombineShowsOnlyRecordedNames(t *testing.T) {
 	}
 }
 
+// A shared title is not a shared identity: two captains stay two people.
+func TestCombineRejectsSharedTitleOnly(t *testing.T) {
+	records := []partRecord{
+		{candidate: candidate{Characters: []candCharacter{{
+			Key: "p1c1", Name: "Ana Ruiz", FirstChapter: 1,
+			FirstQuote: "Captain Ana Ruiz locked the harbour office at dawn.",
+			Aliases:    []candAlias{{Name: "Captain", Quote: "Captain Ana Ruiz locked the harbour office at dawn.", Chapter: 1}},
+		}}}},
+		{candidate: candidate{Characters: []candCharacter{{
+			Key: "p2c1", Name: "Tomas Vale", FirstChapter: 2,
+			FirstQuote: "Captain Tomas Vale mended the harbour nets by the pier.",
+			Aliases:    []candAlias{{Name: "Captain", Quote: "Captain Tomas Vale mended the harbour nets by the pier.", Chapter: 2}},
+		}}}},
+	}
+	raw, err := combine(records, false, []byte(`{"characters":[{"keys":["p1c1","p2c1"],"name":"Captain"}],"beats":[],"threads":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out candidate
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Characters) != 2 || out.Characters[0].Name != "Ana Ruiz" || out.Characters[1].Name != "Tomas Vale" {
+		t.Fatalf("a shared title merged two people: %+v", out.Characters)
+	}
+}
+
+// The whole work being open does not make a shared title a shared identity.
+func TestCombineWholeWorkStillRejectsSharedTitle(t *testing.T) {
+	records := []partRecord{
+		{candidate: candidate{Characters: []candCharacter{{
+			Key: "p1c1", Name: "Ana Ruiz", FirstChapter: 1, FirstQuote: "Captain Ana Ruiz locked the office.",
+			Aliases: []candAlias{{Name: "Captain", Quote: "Captain Ana Ruiz locked the office.", Chapter: 1}},
+		}}}},
+		{candidate: candidate{Characters: []candCharacter{{
+			Key: "p2c1", Name: "Tomas Vale", FirstChapter: 2, FirstQuote: "Captain Tomas Vale mended the nets.",
+			Aliases: []candAlias{{Name: "Captain", Quote: "Captain Tomas Vale mended the nets.", Chapter: 2}},
+		}}}},
+	}
+	raw, err := combine(records, true, []byte(`{"characters":[{"keys":["p1c1","p2c1"],"name":"Captain"}],"beats":[],"threads":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out candidate
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Characters) != 2 {
+		t.Fatalf("whole-work combine merged two captains: %+v", out.Characters)
+	}
+}
+
+// Two entries that already resolved to the same stable cast ID are one person,
+// even when their recorded names share nothing.
+func TestCombineSameCastRefJoinsAcrossParts(t *testing.T) {
+	records := []partRecord{
+		{candidate: candidate{Characters: []candCharacter{{Key: "p1c1", Name: "Captain", FirstChapter: 1, FirstQuote: "Captain spoke."}}},
+			cast: map[string]string{"p1c1": "char_stable"}},
+		{candidate: candidate{Characters: []candCharacter{{Key: "p2c1", Name: "Skipper", FirstChapter: 2, FirstQuote: "Skipper spoke."}}},
+			cast: map[string]string{"p2c1": "char_stable"}},
+	}
+	raw, err := combine(records, true, []byte(`{"characters":[{"keys":["p1c1","p2c1"],"name":"Captain"}],"beats":[],"threads":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out candidate
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Characters) != 1 {
+		t.Fatalf("same cast ID stayed apart: %+v", out.Characters)
+	}
+	// Without the shared cast ID the same pair stays apart.
+	delete(records[1].cast, "p2c1")
+	raw, err = combine(records, true, []byte(`{"characters":[{"keys":["p1c1","p2c1"],"name":"Captain"}],"beats":[],"threads":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Characters) != 2 {
+		t.Fatalf("no shared name or cast ID merged: %+v", out.Characters)
+	}
+}
+
+// A character whose only recorded name is a title is displayed under a
+// personal name from its aliases.
+func TestCombineShowsNameNotTitle(t *testing.T) {
+	records := []partRecord{{candidate: candidate{Characters: []candCharacter{{
+		Key: "p1c1", Name: "Captain", FirstChapter: 1, FirstQuote: "Captain Ana Ruiz locked the office.",
+		Aliases: []candAlias{{Name: "Ana Ruiz", Quote: "Captain Ana Ruiz locked the office.", Chapter: 1}},
+	}}}}}
+	raw, err := combine(records, false, []byte(`{"characters":[{"keys":["p1c1"],"name":"Captain"}],"beats":[],"threads":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out candidate
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Characters) != 1 || out.Characters[0].Name != "Ana Ruiz" {
+		t.Fatalf("title shown as the character's name: %+v", out.Characters)
+	}
+}
+
+// A name recorded as an alias in one part and as the name in another is one
+// person; the merge is made through the alias, not the display name.
+func TestCombineJoinsAliasAcrossParts(t *testing.T) {
+	records := []partRecord{
+		{candidate: candidate{Characters: []candCharacter{{
+			Key: "p1c1", Name: "Wren", FirstChapter: 1, FirstQuote: "“Call me Wren,” she said.",
+		}}}},
+		{candidate: candidate{Characters: []candCharacter{{
+			Key: "p2c1", Name: "Lúcia Vale", FirstChapter: 4, FirstQuote: "“My name is Lúcia Vale.",
+			Aliases: []candAlias{{Name: "Wren", Quote: "“Call me Wren,” she said.", Chapter: 1}},
+		}}}},
+	}
+	raw, err := combine(records, false, []byte(`{"characters":[{"keys":["p1c1","p2c1"],"name":"Lúcia Vale"}],"beats":[],"threads":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out candidate
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Characters) != 1 || out.Characters[0].Name != "Lúcia Vale" {
+		t.Fatalf("alias across parts not joined: %+v", out.Characters)
+	}
+	found := false
+	for _, a := range out.Characters[0].Aliases {
+		if a.Name == "Wren" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("joined character lost the alias: %+v", out.Characters[0])
+	}
+}
+
+// A chain of names (Wren, Wren Vale, Vale) must not merge its ends.
+func TestCombineDoesNotChainNames(t *testing.T) {
+	records := []partRecord{
+		{candidate: candidate{Characters: []candCharacter{{Key: "p1c1", Name: "Wren", FirstChapter: 1, FirstQuote: "“Call me Wren,” she said."}}}},
+		{candidate: candidate{Characters: []candCharacter{{Key: "p2c1", Name: "Wren Vale", FirstChapter: 2, FirstQuote: "Wren Vale nodded.",
+			Aliases: []candAlias{{Name: "Wren", Quote: "Wren Vale nodded.", Chapter: 2}, {Name: "Vale", Quote: "Wren Vale nodded.", Chapter: 2}}}}}},
+		{candidate: candidate{Characters: []candCharacter{{Key: "p3c1", Name: "Vale", FirstChapter: 3, FirstQuote: "Vale turned away."}}}},
+	}
+	raw, err := combine(records, false, []byte(`{"characters":[{"keys":["p1c1","p2c1","p3c1"],"name":"Wren Vale"}],"beats":[],"threads":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out candidate
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Characters) != 2 {
+		t.Fatalf("a chain of names merged its ends: %+v", out.Characters)
+	}
+}
+
 // Detail about chosen chapters of a long text sends the part holding them.
 func TestDetailSendsOnePartOfLongText(t *testing.T) {
-	overview := splitHandler(t, []string{"Lúcia Vale", "Wren", "The girl"})
+	overview := splitHandler(t, []string{"Lúcia Vale", "Wren"})
+	quotes := map[int]string{
+		1: "At low tide, Mina opened the ferry office for the first time in eleven years.",
+		2: "Wren lifted the book to the light.",
+		3: "Eleven years earlier, Mina had been small enough to sit on the ferryman’s tool chest.",
+		4: "Back in the office, Mina rubbed the token clean on her sleeve.",
+	}
+	rangeIn := regexp.MustCompile(`chapters (\d+)-(\d+) only`)
 	ft := &fakeTransport{handler: func(n int, body []byte) string {
-		if bytes.Contains(body, []byte("Extract finer story detail")) {
-			return `{"beats":[],"events":[],"thread_links":[],"thread_updates":[]}`
+		if !bytes.Contains(body, []byte("Extract finer story detail")) {
+			return overview(n, body)
 		}
-		return overview(n, body)
+		m := rangeIn.FindSubmatch(body)
+		if m == nil {
+			t.Error("detail request has no range")
+			return "not json"
+		}
+		lo, _ := strconv.Atoi(string(m[1]))
+		return mustJSONDetail(t, candDetail{
+			Beats: []candDetailBeat{{
+				Key: "db" + strconv.Itoa(lo), Title: "Detail of chapter " + strconv.Itoa(lo), Kind: "discovery",
+				Importance: "major", Chapter: lo, RevealChapter: lo, ChronologyChapter: 0,
+				CharacterRefs: []string{}, ThreadRefs: []string{}, Quote: quotes[lo],
+			}},
+			Events: []candDetailEvent{}, ThreadLinks: []candThreadLink{}, ThreadUpdates: []candThreadUpdate{},
+		})
 	}}
 	h := newSplitHarness(t, ft, analysis.SplitPolicy{CallTokens: 1, PartTokens: 400})
 	_, id, session := h.book(t, "reader", bellSource(t))
@@ -399,9 +584,419 @@ func TestDetailSendsOnePartOfLongText(t *testing.T) {
 	if strings.Contains(source, "green coat") || !strings.Contains(source, "exactly seven") {
 		t.Fatal("wrong part sent")
 	}
-	// Chapters of different parts cannot be sent together.
-	if _, err := h.svc.RunDetail(t.Context(), "reader", id, session, DetailRequest{RangeLo: 2, RangeHi: 3}); !errors.Is(err, savant.ErrOversize) || ft.count() != before+1 {
+	// A range across parts is read in parts, one call each.
+	before = ft.count()
+	if _, err := h.svc.RunDetail(t.Context(), "reader", id, session, DetailRequest{RangeLo: 2, RangeHi: 3}); err != nil {
 		t.Fatalf("range across parts: %v", err)
+	}
+	if n := ft.count() - before; n != 2 {
+		t.Fatalf("range across parts made %d calls, want 2", n)
+	}
+}
+
+// scenesPartHandler answers one scenes call with the scenes and relations of
+// that part only, as a faithful reader limited to it would.
+func scenesPartHandler(t *testing.T) func(int, []byte) string {
+	t.Helper()
+	whole := wholeScenesCandidate()
+	rangeIn := regexp.MustCompile(`chapters (\d+)-(\d+) only`)
+	overview := splitHandler(t)
+	return func(call int, body []byte) string {
+		if !bytes.Contains(body, []byte("Extract ordered scenes")) {
+			return overview(call, body)
+		}
+		m := rangeIn.FindSubmatch(body)
+		if m == nil {
+			t.Error("scenes request has no range")
+			return "not json"
+		}
+		lo, _ := strconv.Atoi(string(m[1]))
+		hi, _ := strconv.Atoi(string(m[2]))
+		out := candScenes{Scenes: []candScene{}, Relations: []candRelation{}}
+		kept := map[string]bool{}
+		for _, sc := range whole.Scenes {
+			if sc.StartChapter >= lo && sc.EndChapter <= hi {
+				out.Scenes = append(out.Scenes, sc)
+				kept[sc.Key] = true
+			}
+		}
+		for _, r := range whole.Relations {
+			if kept[r.SceneKey] {
+				out.Relations = append(out.Relations, r)
+			}
+		}
+		return mustJSONScenes(t, out)
+	}
+}
+
+func TestScenesReadInParts(t *testing.T) {
+	for parts, tokens := range map[int]int{2: 400, 3: 314, 4: 1} {
+		ft := &fakeTransport{handler: scenesPartHandler(t)}
+		h := newSplitHarness(t, ft, analysis.SplitPolicy{CallTokens: 1, PartTokens: tokens})
+		_, id, session := h.book(t, "reader", bellSource(t))
+		if _, err := h.svc.Run(t.Context(), "reader", id, session); err != nil {
+			t.Fatalf("%d parts: overview: %v", parts, err)
+		}
+		before := ft.count()
+		if _, err := h.svc.RunScenes(t.Context(), "reader", id, session, ScenesRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+			t.Fatalf("%d parts: %v", parts, err)
+		}
+		if n := ft.count() - before; n != parts {
+			t.Fatalf("%d parts took %d calls", parts, n)
+		}
+		list, err := h.svc.ListScenes(t.Context(), "reader", id, 0)
+		if err != nil || len(list) != 4 {
+			t.Fatalf("%d parts: scenes = %d %v", parts, len(list), err)
+		}
+		for i, sc := range list {
+			if sc.Ordinal != i {
+				t.Fatalf("%d parts: scene %d ordinal %d", parts, i, sc.Ordinal)
+			}
+		}
+		// Opening it again is free.
+		if _, err := h.svc.RunScenes(t.Context(), "reader", id, session, ScenesRequest{RangeLo: 1, RangeHi: 4}); err != nil || ft.count() != before+parts {
+			t.Fatalf("%d parts: second run: %v after %d calls", parts, err, ft.count()-before)
+		}
+		// Parts are folded under their stage, never listed as stages of their own.
+		scope, err := h.db.Scope(t.Context(), "reader", session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stages, err := analysis.NewDetailService(h.db, nil).StageStatuses(t.Context(), "reader", id, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, st := range stages {
+			if st.Stage == ScenesPartStage {
+				t.Fatalf("%d parts: part stage listed: %+v", parts, st)
+			}
+			if st.Stage == ScenesStageName && len(st.Parts) != parts {
+				t.Fatalf("%d parts: scenes status %+v", parts, st)
+			}
+		}
+	}
+}
+
+// Part reading adds stage names; it never edits the ones already committed on
+// other books. A change here would move every stored cache key.
+func TestPartStagesDoNotChangeBaseKeys(t *testing.T) {
+	for _, tt := range []struct{ name, version, part string }{
+		{StageName, StageVersion, analysis.OverviewPartStage},
+		{ScenesStageName, ScenesStageVersion, ScenesPartStage},
+		{BeatsStageName, BeatsStageVersion, BeatsPartStage},
+		{ContinuityStageName, ContinuityStageVersion, ContinuityPartStage},
+	} {
+		if tt.part == tt.name || !strings.HasSuffix(tt.part, "_part") {
+			t.Fatalf("%s part stage %q", tt.name, tt.part)
+		}
+		if got := PartVersion(tt.version); got != tt.version+analysis.PartsSuffix {
+			t.Fatalf("%s part version %q", tt.name, got)
+		}
+	}
+	if StageName != "overview" || StageVersion != "v3" ||
+		ScenesStageName != "scenes" || ScenesStageVersion != "v1" ||
+		BeatsStageName != "beats" || BeatsStageVersion != "v1" ||
+		ContinuityStageName != "continuity" || ContinuityStageVersion != "v1" {
+		t.Fatal("a base stage name or version moved")
+	}
+}
+
+// A text that fits keeps the base stage name and version: its committed key
+// must not move when part reading exists.
+func TestFittingScenesKeepsBaseStage(t *testing.T) {
+	ft := &fakeTransport{handler: scenesHandler(t, mustJSONScenes(t, wholeScenesCandidate()))}
+	h := newHarness(t, ft)
+	_, id, session := h.book(t, "reader", bellSource(t))
+	if _, err := h.svc.Run(t.Context(), "reader", id, session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.RunScenes(t.Context(), "reader", id, session, ScenesRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h.db.StageJobs(t.Context(), "reader", id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var base, part int
+	for _, row := range rows {
+		switch row.Stage {
+		case ScenesStageName:
+			base++
+			if row.StageVersion != ScenesStageVersion || row.RangeLo != 1 || row.RangeHi != 4 {
+				t.Fatalf("base row moved: %+v", row)
+			}
+		case ScenesPartStage:
+			part++
+		}
+	}
+	if base != 1 || part != 0 {
+		t.Fatalf("fitting text made %d base and %d part rows", base, part)
+	}
+}
+
+func beatsPartHandler(t *testing.T) func(int, []byte) string {
+	t.Helper()
+	quotes := map[int]string{
+		1: "At low tide, Mina opened the ferry office for the first time in eleven years.",
+		2: "Wren lifted the book to the light.",
+		3: "Eleven years earlier, Mina had been small enough to sit on the ferryman’s tool chest.",
+		4: "Back in the office, Mina rubbed the token clean on her sleeve.",
+	}
+	rangeIn := regexp.MustCompile(`chapters (\d+)-(\d+) only`)
+	overview := splitHandler(t)
+	return func(n int, body []byte) string {
+		if !bytes.Contains(body, []byte("Extract finer story detail")) {
+			return overview(n, body)
+		}
+		m := rangeIn.FindSubmatch(body)
+		if m == nil {
+			t.Error("detail request has no range")
+			return "not json"
+		}
+		lo, _ := strconv.Atoi(string(m[1]))
+		return mustJSONDetail(t, candDetail{
+			Beats: []candDetailBeat{{
+				Key: "db" + strconv.Itoa(lo), Title: "Detail of chapter " + strconv.Itoa(lo), Kind: "discovery",
+				Importance: "major", Chapter: lo, RevealChapter: lo, ChronologyChapter: 0,
+				CharacterRefs: []string{}, ThreadRefs: []string{}, Quote: quotes[lo],
+			}},
+			Events: []candDetailEvent{}, ThreadLinks: []candThreadLink{}, ThreadUpdates: []candThreadUpdate{},
+		})
+	}
+}
+
+func TestBeatsReadInParts(t *testing.T) {
+	for parts, tokens := range map[int]int{2: 400, 3: 314, 4: 1} {
+		ft := &fakeTransport{handler: beatsPartHandler(t)}
+		h := newSplitHarness(t, ft, analysis.SplitPolicy{CallTokens: 1, PartTokens: tokens})
+		_, id, session := h.book(t, "reader", bellSource(t))
+		if _, err := h.svc.Run(t.Context(), "reader", id, session); err != nil {
+			t.Fatalf("%d parts: overview: %v", parts, err)
+		}
+		before := ft.count()
+		if _, err := h.svc.RunDetail(t.Context(), "reader", id, session, DetailRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+			t.Fatalf("%d parts: %v", parts, err)
+		}
+		if n := ft.count() - before; n != parts {
+			t.Fatalf("%d parts took %d calls", parts, n)
+		}
+		list, err := h.svc.ListDetail(t.Context(), "reader", id, 0)
+		if err != nil || len(list) != parts {
+			t.Fatalf("%d parts: detail = %d %v", parts, len(list), err)
+		}
+		if _, err := h.svc.RunDetail(t.Context(), "reader", id, session, DetailRequest{RangeLo: 1, RangeHi: 4}); err != nil || ft.count() != before+parts {
+			t.Fatalf("%d parts: second run: %v after %d calls", parts, err, ft.count()-before)
+		}
+	}
+}
+
+func continuityPartHandler(t *testing.T) func(int, []byte) string {
+	t.Helper()
+	pairs := map[int][2]string{
+		1: {"At low tide, Mina opened the ferry office for the first time in eleven years.", "Mina caught the woman’s elbow just before the rotten board gave way."},
+		2: {"Wren lifted the book to the light.", "Mina read the last entry aloud."},
+		3: {"Eleven years earlier, Mina had been small enough to sit on the ferryman’s tool chest.", "The girl reached back to help her."},
+		4: {"Back in the office, Mina rubbed the token clean on her sleeve.", "My name is Lúcia Vale."},
+	}
+	rangeIn := regexp.MustCompile(`chapters (\d+)-(\d+) only`)
+	overview := splitHandler(t)
+	return func(n int, body []byte) string {
+		if !bytes.Contains(body, []byte("Audit the supplied source only")) {
+			return overview(n, body)
+		}
+		m := rangeIn.FindSubmatch(body)
+		if m == nil {
+			t.Error("continuity request has no range")
+			return "not json"
+		}
+		lo, _ := strconv.Atoi(string(m[1]))
+		p := pairs[lo]
+		return mustJSONContinuity(t, candContinuity{Findings: []candFinding{{
+			Key: "k" + strconv.Itoa(lo), Kind: "timeline", Claim: p[0],
+			CharacterRefs: []string{},
+			QuoteA:        p[0], ChapterA: lo,
+			QuoteB: p[1], ChapterB: lo,
+		}}})
+	}
+}
+
+func TestContinuityReadInParts(t *testing.T) {
+	for parts, tokens := range map[int]int{2: 400, 3: 314, 4: 1} {
+		ft := &fakeTransport{handler: continuityPartHandler(t)}
+		h := newSplitHarness(t, ft, analysis.SplitPolicy{CallTokens: 1, PartTokens: tokens})
+		_, id, session := h.book(t, "reader", bellSource(t))
+		if _, err := h.svc.Run(t.Context(), "reader", id, session); err != nil {
+			t.Fatalf("%d parts: overview: %v", parts, err)
+		}
+		before := ft.count()
+		if _, err := h.svc.RunContinuity(t.Context(), "reader", id, session, ContinuityRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+			t.Fatalf("%d parts: %v", parts, err)
+		}
+		if n := ft.count() - before; n != parts {
+			t.Fatalf("%d parts took %d calls", parts, n)
+		}
+		list, err := h.svc.ListContinuity(t.Context(), "reader", id, 0)
+		if err != nil || len(list) != parts {
+			t.Fatalf("%d parts: continuity = %d %v", parts, len(list), err)
+		}
+		for i := 1; i < len(list); i++ {
+			if list[i].EvidenceA.Chapter < list[i-1].EvidenceA.Chapter {
+				t.Fatalf("%d parts: continuity out of telling order: %+v", parts, list)
+			}
+		}
+		if _, err := h.svc.RunContinuity(t.Context(), "reader", id, session, ContinuityRequest{RangeLo: 1, RangeHi: 4}); err != nil || ft.count() != before+parts {
+			t.Fatalf("%d parts: second run: %v after %d calls", parts, err, ft.count()-before)
+		}
+	}
+}
+
+// A failed part is not cached: the retry dispatches only that part.
+func TestScenesPartsRetryOnlyFailedPart(t *testing.T) {
+	var broken atomic.Bool
+	broken.Store(true)
+	good := scenesPartHandler(t)
+	ft := &fakeTransport{handler: func(call int, body []byte) string {
+		if broken.Load() && bytes.Contains(body, []byte("Extract ordered scenes")) &&
+			bytes.Contains(body, []byte("Wren lifted the book")) {
+			return "not json"
+		}
+		return good(call, body)
+	}}
+	h := newSplitHarness(t, ft, analysis.SplitPolicy{CallTokens: 1, PartTokens: 1})
+	_, id, session := h.book(t, "reader", bellSource(t))
+	if _, err := h.svc.Run(t.Context(), "reader", id, session); err != nil {
+		t.Fatal(err)
+	}
+	before := ft.count()
+	_, err := h.svc.RunScenes(t.Context(), "reader", id, session, ScenesRequest{RangeLo: 1, RangeHi: 4})
+	if err == nil || !strings.Contains(err.Error(), "chapters 2 to 2") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := ft.count() - before; n != 4 {
+		t.Fatalf("first run made %d calls, want every part tried", n)
+	}
+	before = ft.count()
+	broken.Store(false)
+	if _, err := h.svc.RunScenes(t.Context(), "reader", id, session, ScenesRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if n := ft.count() - before; n != 1 {
+		t.Fatalf("retry made %d calls, want only the failed part", n)
+	}
+}
+
+// Parts run one at a time, so the input gate never sees more than one of them
+// in flight.
+func TestScenesPartsRunOneAtATime(t *testing.T) {
+	var inFlight, peak atomic.Int32
+	good := scenesPartHandler(t)
+	ft := &fakeTransport{handler: func(call int, body []byte) string {
+		if bytes.Contains(body, []byte("Extract ordered scenes")) {
+			n := inFlight.Add(1)
+			for {
+				p := peak.Load()
+				if n <= p || peak.CompareAndSwap(p, n) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+		}
+		return good(call, body)
+	}}
+	h := newSplitHarness(t, ft, analysis.SplitPolicy{CallTokens: 1, PartTokens: 314})
+	_, id, session := h.book(t, "reader", bellSource(t))
+	if _, err := h.svc.Run(t.Context(), "reader", id, session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.RunScenes(t.Context(), "reader", id, session, ScenesRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if got := peak.Load(); got != 1 {
+		t.Fatalf("%d scenes calls ran together", got)
+	}
+}
+
+// A crash between a part's commit and its recording is healed from the part
+// projections themselves, with no provider call.
+func TestScenesHealsFromPartProjections(t *testing.T) {
+	ft := &fakeTransport{handler: scenesPartHandler(t)}
+	h := newSplitHarness(t, ft, analysis.SplitPolicy{CallTokens: 1, PartTokens: 314})
+	_, id, session := h.book(t, "reader", bellSource(t))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "reader", id, session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.RunScenes(ctx, "reader", id, session, ScenesRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+		t.Fatal(err)
+	}
+	calls := ft.count()
+	for _, stmt := range []string{
+		`DELETE FROM scenes WHERE analysis_id=?`,
+		`DELETE FROM relationship_changes WHERE analysis_id=?`,
+	} {
+		if _, err := h.db.DB().Writer().ExecContext(ctx, stmt, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if stored, err := h.db.Scenes(ctx, "reader", id, 0); err != nil || len(stored.Scenes) != 0 {
+		t.Fatalf("setup: rows not lost: %+v %v", stored, err)
+	}
+	list, err := h.svc.ListScenes(ctx, "reader", id, 0)
+	if err != nil || len(list) != 4 {
+		t.Fatalf("healed %d scenes: %v", len(list), err)
+	}
+	if ft.count() != calls {
+		t.Fatalf("healing made %d provider calls", ft.count()-calls)
+	}
+}
+
+func TestBeatsHealFromPartProjections(t *testing.T) {
+	ft := &fakeTransport{handler: beatsPartHandler(t)}
+	h := newSplitHarness(t, ft, analysis.SplitPolicy{CallTokens: 1, PartTokens: 314})
+	_, id, session := h.book(t, "reader", bellSource(t))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "reader", id, session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.RunDetail(ctx, "reader", id, session, DetailRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+		t.Fatal(err)
+	}
+	calls := ft.count()
+	for _, table := range []string{"detail_beats", "detail_events", "beat_children", "thread_beats", "thread_status"} {
+		if _, err := h.db.DB().Writer().ExecContext(ctx, `DELETE FROM `+table+` WHERE analysis_id=?`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := h.svc.ListDetail(ctx, "reader", id, 0)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("healed %d beats: %v", len(list), err)
+	}
+	if ft.count() != calls {
+		t.Fatalf("healing made %d provider calls", ft.count()-calls)
+	}
+}
+
+func TestContinuityHealsFromPartProjections(t *testing.T) {
+	ft := &fakeTransport{handler: continuityPartHandler(t)}
+	h := newSplitHarness(t, ft, analysis.SplitPolicy{CallTokens: 1, PartTokens: 314})
+	_, id, session := h.book(t, "reader", bellSource(t))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "reader", id, session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.RunContinuity(ctx, "reader", id, session, ContinuityRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+		t.Fatal(err)
+	}
+	calls := ft.count()
+	if _, err := h.db.DB().Writer().ExecContext(ctx, `DELETE FROM continuity_findings WHERE analysis_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	list, err := h.svc.ListContinuity(ctx, "reader", id, 0)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("healed %d findings: %v", len(list), err)
+	}
+	if ft.count() != calls {
+		t.Fatalf("healing made %d provider calls", ft.count()-calls)
 	}
 }
 

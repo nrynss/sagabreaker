@@ -64,18 +64,20 @@ its scene) is too strict. Measure which before changing either.
 
 ### The Mahabharata's later stages
 
-The Mahabharata (3.63M tokens) has only its overview. Scenes, beats and
-continuity run only on readings under about 2M tokens, because each stage
-sends the whole book. They need the same part-by-part reading that
-questions and the overview already use, plus a combine step for each stage.
+Built in T9.18: scenes, beats and continuity now read a long book in 2 parts
+(chapters 1–1223 and 1224–2108 for the Mahabharata), one at a time behind the
+input gate, and combine the checked results. Six calls are planned, about
+10.9M input tokens. What remains is the live run: open the deployed book as
+two fresh readers and record output tokens, time and the unchanged charge
+count.
 
 ### Spoiler-safe merging of parts
 
-From the CodeRabbit review of #119. When a split atlas is combined under a
-reading limit, two characters can be merged through a chain of names (Wren
-with Wren-and-Vale, then with Vale) or through a shared title alone
-("Captain"). Either can reveal an identity the reader has not reached.
-Require every pair in a merged group to share a recorded personal name.
+Built in T9.18: a merge now requires every pair in the group to share a
+recorded personal name (or an already-resolved cast ID), even when the whole
+book is open, so a chain of names cannot join its ends and a shared title
+alone ("Captain", "the King") never merges two people. What remains is the
+live check on the Mahabharata's combined cast.
 
 ### Scene coverage
 

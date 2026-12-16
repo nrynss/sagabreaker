@@ -225,12 +225,29 @@ func (spec Spec) request() (savant.Request, error) {
 // nothing and are left out; when all do, nothing is held. The returned hold is
 // for the final stage. Call release when the work ends.
 func (s *Stages) HoldStages(ctx context.Context, specs []Spec, finalOutput int) (final string, release func(), err error) {
+	finalBudget := FinalBudget(finalOutput)
+	final, _, release, err = s.hold(ctx, specs, &finalBudget)
+	return final, release, err
+}
+
+// HoldParts reserves the cost of the given stages in one step, with no final
+// call, and reports how many of them still needed work. Stages that already
+// have a stored result cost nothing and are left out. Call release when the
+// work ends.
+func (s *Stages) HoldParts(ctx context.Context, specs []Spec) (waiting int, release func(), err error) {
+	_, waiting, release, err = s.hold(ctx, specs, nil)
+	return waiting, release, err
+}
+
+// hold is the shared reservation: one hold per stage that still needs work,
+// plus the final call's hold when final is not nil.
+func (s *Stages) hold(ctx context.Context, specs []Spec, final *savant.Budget) (finalRef string, waiting int, release func(), err error) {
 	release = func() {}
 	if s.admission == nil || len(specs) == 0 {
-		return "", release, nil
+		return "", 0, release, nil
 	}
 	var bounds []savant.Budget
-	var waiting []int
+	var at []int
 	var rows []string
 	first := specs[0]
 	// A part that cannot start is recorded as failed, like any refused stage,
@@ -243,16 +260,16 @@ func (s *Stages) HoldStages(ctx context.Context, specs []Spec, finalOutput int) 
 	for i := range specs {
 		p, err := s.prepare(ctx, specs[i])
 		if err != nil {
-			return "", release, err
+			return "", 0, release, err
 		}
 		row, err := s.db.StageJobByID(ctx, p.spec.Scope.Owner, p.job.ID)
 		if err != nil {
-			return "", release, err
+			return "", 0, release, err
 		}
 		done := row.Revision > 0 || len(row.Validated) > 0
 		if !done {
 			if done, err = s.db.StageKeyCommitted(ctx, p.key); err != nil {
-				return "", release, err
+				return "", 0, release, err
 			}
 		}
 		if done {
@@ -263,27 +280,32 @@ func (s *Stages) HoldStages(ctx context.Context, specs []Spec, finalOutput int) 
 		}
 		req, err := specs[i].request()
 		if err != nil {
-			return "", release, err
+			return "", 0, release, err
 		}
 		bound, err := savant.Estimate(req)
 		if err != nil {
 			refuse(err)
-			return "", release, err
+			return "", 0, release, err
 		}
-		waiting = append(waiting, i)
+		at = append(at, i)
 		bounds = append(bounds, bound)
 	}
-	if len(waiting) == 0 {
-		return "", release, nil
+	if len(at) == 0 {
+		return "", 0, release, nil
 	}
-	refs, err := s.admission.Hold(ctx, store.Billing{Reader: first.Scope.Owner, Work: first.Scope.WorkID, Admin: first.Admin},
-		append(bounds, FinalBudget(finalOutput)))
+	if final != nil {
+		bounds = append(bounds, *final)
+	}
+	refs, err := s.admission.Hold(ctx, store.Billing{Reader: first.Scope.Owner, Work: first.Scope.WorkID, Admin: first.Admin}, bounds)
 	if err != nil {
 		refuse(err)
-		return "", release, err
+		return "", 0, release, err
 	}
-	for i, at := range waiting {
-		specs[at].Hold = refs[i]
+	for i, n := range at {
+		specs[n].Hold = refs[i]
 	}
-	return refs[len(refs)-1], func() { s.admission.Release(ctx, refs) }, nil
+	if final != nil {
+		finalRef = refs[len(refs)-1]
+	}
+	return finalRef, len(at), func() { s.admission.Release(ctx, refs) }, nil
 }

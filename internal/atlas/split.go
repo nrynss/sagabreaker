@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/nrynss/sagabreaker/internal/ingest"
 	"github.com/nrynss/sagabreaker/internal/reader"
 	"github.com/nrynss/sagabreaker/internal/savant"
+	"github.com/nrynss/sagabreaker/internal/store"
 	"github.com/nrynss/sagabreaker/prompts"
 )
 
@@ -58,10 +60,13 @@ func combineSchema() *savant.Schema {
 }
 
 // partRecord holds one part's checked overview in whole-book coordinates.
-// Keys carry the part number, so they are unique across parts.
+// Keys carry the part number, so they are unique across parts. cast maps a
+// character key to the stable cast ID it resolved to, when the part ran
+// against an existing cast registry.
 type partRecord struct {
 	candidate
-	at map[string]int // beat key -> original byte offset, for telling order
+	at   map[string]int    // beat key -> original byte offset, for telling order
+	cast map[string]string // character key -> stable cast ID
 }
 
 // partsSpec runs the stage of every part and returns the overview stage that
@@ -212,7 +217,7 @@ func (c *candidate) renumber(f func(int) int) {
 // in its part can repeat elsewhere, so each is pinned to the passage already
 // found for it.
 func wholeBookRecord(doc *ingest.Document, through, part, from int, ov Overview, cand candidate) (partRecord, error) {
-	rec := partRecord{at: make(map[string]int)}
+	rec := partRecord{at: make(map[string]int), cast: make(map[string]string)}
 	key := func(k string) string { return fmt.Sprintf("p%d%s", part, k) }
 	keys := func(in []string) []string {
 		out := make([]string, len(in))
@@ -243,6 +248,7 @@ func wholeBookRecord(doc *ingest.Document, through, part, from int, ov Overview,
 		}
 		nc := candCharacter{Key: key(short["c"+c.Key]), Name: c.Name, Unresolved: c.Unresolved, Aliases: []candAlias{},
 			FirstQuote: pin.Quote, FirstChapter: pin.Chapter, FirstBefore: pin.Before, FirstAfter: pin.After}
+		rec.cast[nc.Key] = ov.Characters[i].ID
 		for j, a := range c.Aliases {
 			pin, err := pinQuote(doc, through, from, a.Quote, a.Before, a.After, ov.Characters[i].Aliases[j].Passage)
 			if err != nil {
@@ -375,10 +381,12 @@ func recordSource(records []partRecord, spans []analysis.Span) (string, error) {
 // title and quote comes from the records.
 //
 // Joining two names for one person can itself be a spoiler, and the model may
-// know the answer from outside the book. Under a reading limit (whole false)
-// entries are therefore joined only when they share a recorded name. With the
-// whole work open the model may also join entries of different parts.
-func combine(records []partRecord, whole bool, raw []byte) ([]byte, error) {
+// know the answer from outside the book. Entries are therefore joined only when
+// they share a recorded personal name, or when both already resolved to the
+// same stable cast ID in the shared registry. The whole-work flag no longer
+// relaxes this: a model's word that two entries are one person is not evidence,
+// whatever the reader has open.
+func combine(records []partRecord, _ bool, raw []byte) ([]byte, error) {
 	var choice struct {
 		Characters []struct {
 			Keys []string `json:"keys"`
@@ -396,13 +404,14 @@ func combine(records []partRecord, whole bool, raw []byte) ([]byte, error) {
 	}
 	type person struct {
 		candCharacter
-		part int
+		part   int
+		castID string
 	}
 	people, beats, threads := map[string]person{}, map[string]candBeat{}, map[string]candThread{}
 	at := map[string]int{}
 	for i, r := range records {
 		for _, c := range r.Characters {
-			people[c.Key] = person{c, i}
+			people[c.Key] = person{candCharacter: c, part: i, castID: r.cast[c.Key]}
 		}
 		for _, b := range r.Beats {
 			beats[b.Key], at[b.Key] = b, r.at[b.Key]
@@ -428,15 +437,24 @@ func combine(records []partRecord, whole bool, raw []byte) ([]byte, error) {
 		}
 		for len(members) > 0 {
 			// Grow one person from the first entry; whatever has no link to it
-			// stays a separate person.
+			// stays a separate person. Every entry in the person must share a
+			// personal name (or an already-resolved cast ID) with every other,
+			// so a chain of names (Wren -> Wren-and-Vale -> Vale) cannot merge
+			// two people who never share one, and a shared title never merges
+			// anyone, even when the whole work is open.
 			same, rest := members[:1:1], members[1:]
 			for grown := true; grown; {
 				grown = false
 				var left []person
 				for _, p := range rest {
-					if slices.ContainsFunc(same, func(m person) bool {
-						return whole && m.part != p.part || sharedName(m.candCharacter, p.candCharacter)
-					}) {
+					linked := true
+					for _, m := range same {
+						if (m.castID == "" || m.castID != p.castID) && !sharedName(m.candCharacter, p.candCharacter) {
+							linked = false
+							break
+						}
+					}
+					if linked {
 						same, grown = append(same, p), true
 					} else {
 						left = append(left, p)
@@ -520,7 +538,59 @@ func combine(records []partRecord, whole bool, raw []byte) ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// sharedName reports whether two entries record the same name or alias.
+// titleWords are ranks, roles and descriptions that can stand where a name
+// does without identifying a person. Two entries that share only these are
+// never joined: "Captain" may be two different captains, and joining them
+// would hand the reader an identity the text has not given.
+var titleWords = map[string]bool{
+	"king": true, "queen": true, "prince": true, "princess": true,
+	"captain": true, "lord": true, "lady": true, "sir": true,
+	"madam": true, "madame": true, "mister": true, "mr": true,
+	"missus": true, "mrs": true, "miss": true, "ms": true,
+	"doctor": true, "dr": true, "general": true, "colonel": true,
+	"major": true, "sergeant": true, "lieutenant": true, "commander": true,
+	"admiral": true, "emperor": true, "empress": true, "duke": true,
+	"duchess": true, "count": true, "countess": true, "baron": true,
+	"baroness": true, "earl": true, "priest": true, "priestess": true,
+	"prophet": true, "prophetess": true, "sage": true, "saint": true,
+	"father": true, "mother": true, "brother": true, "sister": true,
+	"son": true, "daughter": true, "uncle": true, "aunt": true,
+	"nephew": true, "niece": true, "cousin": true, "husband": true,
+	"wife": true, "master": true, "mistress": true, "servant": true,
+	"slave": true, "soldier": true, "guard": true, "sailor": true,
+	"merchant": true, "thief": true, "beggar": true, "stranger": true,
+	"child": true, "boy": true, "girl": true, "man": true, "woman": true,
+}
+
+// personalName reports whether a recorded name identifies a person rather
+// than only a title or role. A leading article is ignored, so "the King" is
+// a title while "King Arthur" is a name.
+func personalName(s string) bool {
+	toks, err := tokensOf(s)
+	if err != nil || len(toks) == 0 {
+		return false
+	}
+	words := make([]string, len(toks))
+	for i, t := range toks {
+		words[i] = t.text
+	}
+	switch words[0] {
+	case "the", "a", "an":
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return false
+	}
+	for _, w := range words {
+		if !titleWords[w] {
+			return true
+		}
+	}
+	return false
+}
+
+// sharedName reports whether two entries record the same personal name or
+// alias. A shared title alone is not a link.
 func sharedName(a, b candCharacter) bool {
 	names := make(map[string]bool)
 	add := func(c candCharacter, f func(string)) {
@@ -530,12 +600,18 @@ func sharedName(a, b candCharacter) bool {
 		}
 	}
 	add(a, func(s string) {
+		if !personalName(s) {
+			return
+		}
 		if toks, err := tokensOf(s); err == nil && len(toks) > 0 {
 			names[tokenText(toks)] = true
 		}
 	})
 	found := false
 	add(b, func(s string) {
+		if !personalName(s) {
+			return
+		}
 		if toks, err := tokensOf(s); err == nil && len(toks) > 0 && names[tokenText(toks)] {
 			found = true
 		}
@@ -557,11 +633,38 @@ func joinCharacters(entries []candCharacter, wanted string) candCharacter {
 		y, errY := normalizedMatch(b)
 		return errX == nil && errY == nil && x == y
 	}
-	// Only a name recorded for one of the entries may be shown.
+	// Only a personal name recorded for one of the entries may be shown;
+	// a shared title is never promoted to a character's name.
 	for _, e := range entries {
 		for _, n := range append([]string{e.Name}, aliasNames(e)...) {
-			if same(n, wanted) {
+			if personalName(n) && same(n, wanted) {
 				out.Name = n
+			}
+		}
+	}
+	// The earliest entry may itself be known only by a title ("Captain")
+	// while an alias carries the name ("Ana Ruiz"). Show a name, never the
+	// title: canonical names first, then aliases, in part order.
+	if !personalName(out.Name) {
+		for _, e := range entries {
+			if personalName(e.Name) {
+				out.Name = e.Name
+				break
+			}
+		}
+	}
+	if !personalName(out.Name) {
+		for _, e := range entries {
+			found := ""
+			for _, a := range e.Aliases {
+				if personalName(a.Name) {
+					found = a.Name
+					break
+				}
+			}
+			if found != "" {
+				out.Name = found
+				break
 			}
 		}
 	}
@@ -600,6 +703,116 @@ func aliasNames(c candCharacter) []string {
 		out[i] = a.Name
 	}
 	return out
+}
+
+// PartStage names the stage that stores one part of a stage read in several
+// calls. It is a new stage name, never a version of an existing one, so the
+// cache keys of stages already committed for other books cannot move.
+func PartStage(stage string) string { return stage + "_part" }
+
+// PartVersion versions a part stage. The suffix marks it as a part in stage
+// status folding.
+func PartVersion(version string) string { return version + analysis.PartsSuffix }
+
+// stageProjections returns the committed projections of a stage and of its
+// parts at one limit, in chapter order, for crash healing. A base projection
+// heals first, then each part at its own range. Replayed records keep their
+// stable IDs, so the stores' identical-replay paths dedupe what overlaps.
+func (s *Service) stageProjections(ctx context.Context, owner, analysisID, stage string, through int) ([]store.CommittedStage, error) {
+	base, err := s.db.StageProjections(ctx, owner, analysisID, stage, through)
+	if err != nil {
+		return nil, err
+	}
+	parts, err := s.db.StageProjections(ctx, owner, analysisID, PartStage(stage), through)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	out := append(base, parts...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].RangeLo != out[j].RangeLo {
+			return out[i].RangeLo < out[j].RangeLo
+		}
+		if out[i].RangeHi != out[j].RangeHi {
+			return out[i].RangeHi < out[j].RangeHi
+		}
+		return out[i].Revision < out[j].Revision
+	})
+	return out, nil
+}
+
+// stagePart is one part of a stage that needed several calls: the source
+// chapters it holds and the requested chapters inside them.
+type stagePart struct {
+	reader.Part
+	Range analysis.Span
+}
+
+// partsFor returns the parts of the permitted text that hold chapters lo-hi.
+// It is called only when one call cannot carry the request. A text that cannot
+// be split returns savant.ErrOversize from Parts; the caller then keeps its
+// one-call path (and its refusal). One returned part means the range sits in
+// one part, which can be sent alone.
+func (s *Service) partsFor(v *reader.View, lo, hi int) ([]stagePart, error) {
+	parts, err := v.Parts(s.stages.Split())
+	if err != nil {
+		return nil, err
+	}
+	var out []stagePart
+	for _, p := range parts {
+		from, to := max(p.From, lo), min(p.To, hi)
+		if from > to {
+			continue
+		}
+		out = append(out, stagePart{Part: p, Range: analysis.Span{From: from, To: to}})
+	}
+	return out, nil
+}
+
+// needsParts reports whether the request is too long for one call: it does
+// not fit the provider window, or it is past the size where detail stages are
+// trusted in one answer.
+func (s *Service) needsParts(spec analysis.Spec) (bool, error) {
+	fits, err := s.stages.Fits(spec)
+	if err != nil {
+		return false, err
+	}
+	if !fits {
+		return true, nil
+	}
+	return savant.EstimateText(spec.Edition, spec.Source) > longTextTokens, nil
+}
+
+// partNote tells the model which part of the book its source holds.
+func partNote(i, n int, source analysis.Span) string {
+	return fmt.Sprintf("The source is part %d of %d of a longer text: chapters %d to %d. Number chapters as in "+
+		"the whole text, so the first chapter in this source is chapter %d.\n", i+1, n, source.From, source.To, source.From)
+}
+
+// runParts runs one spec per part, one at a time, and hands each finished part
+// to consume. The cost of every part still missing is held before the first
+// call. A failed part does not stop the others: their work is kept for the
+// retry, which dispatches only what is missing. waiting is how many parts
+// needed work (zero means everything replayed).
+func (s *Service) runParts(ctx context.Context, specs []analysis.Spec, consume func(int, analysis.Outcome) error) (waiting int, failures []error, err error) {
+	waiting, release, err := s.stages.HoldParts(ctx, specs)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer release()
+	for i := range specs {
+		if err := ctx.Err(); err != nil {
+			return waiting, failures, err
+		}
+		out, err := s.stages.Run(ctx, specs[i])
+		if err != nil {
+			failures = append(failures, fmt.Errorf("chapters %d to %d: %w", specs[i].RangeLo, specs[i].RangeHi, err))
+			continue
+		}
+		if err := consume(i, out); err != nil {
+			failures = append(failures, fmt.Errorf("chapters %d to %d: %w", specs[i].RangeLo, specs[i].RangeHi, err))
+		}
+	}
+	return waiting, failures, nil
 }
 
 // sourceFor returns what a stage about chapters lo to hi can be sent: the

@@ -22,11 +22,6 @@
           now: 'Some books arrive as one long chapter, because their headings are not ones we recognise. The storyline then puts every scene in chapter 1, and a spoiler limit has nothing to step through.',
           next: 'When you upload a book, you will see the chapters we found and can choose how to split it: by Stave, Act, Scene, Book or numbered heading, or by marking the breaks yourself, with a preview before anything is saved.',
         },
-        {
-          title: 'The full atlas for the Mahabharata',
-          now: 'The Mahabharata is too long for one call, so it has its cast and main beats, but not yet scenes, detailed beats or continuity checks.',
-          next: 'Those stages will read it in parts, as questions about it already do, and combine what each part found.',
-        },
       ],
     },
     {
@@ -54,14 +49,25 @@
           next: 'We will measure which chapters and relationships are missing on every book, and ask again where the coverage is thin.',
         },
         {
-          title: 'No spoilers when long books are combined',
-          now: 'When a very long book is read in parts, two entries can be joined into one character because they share a title such as "Captain", which could reveal an identity before you reach it.',
-          next: 'Two entries will only become one character when they share a real name inside the part of the book you have read.',
-        },
-        {
           title: 'An atlas that finishes on its own',
           now: 'If a stage of the atlas fails, it is tried again only when someone next opens the book.',
           next: 'The server will retry a failed stage by itself, a few times, so every book is complete without anyone waiting.',
+        },
+      ],
+    },
+    {
+      id: 'landed',
+      title: 'Just landed',
+      items: [
+        {
+          title: 'The Mahabharata’s full atlas (T9.18)',
+          now: 'Scenes, detailed beats and continuity read the Mahabharata in 2 parts at a volume boundary (chapters 1–1223 and 1224–2108), one call at a time behind the 5M input gate. That is 6 calls in all and about 10.9M input tokens, the whole book once per stage. Output tokens and time: pending live run.',
+          next: 'A live run on the site will fill in output tokens and wall time, and confirm that a fresh reader replays the atlas with no Savant call. A failed part is retried alone; finished parts are kept.',
+        },
+        {
+          title: 'No spoilers when long books are combined',
+          now: 'Two entries become one character only when they share a personal name, checked pairwise across the merged group. A shared title such as "Captain" is never enough, even when the whole book is open, and a chain of names cannot join its ends.',
+          next: 'The live Mahabharata run will show the combined cast and storyline.',
         },
       ],
     },

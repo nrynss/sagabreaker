@@ -351,30 +351,55 @@ func (a *AtlasAPI) setLiveStage(key, current, next string) {
 	}
 }
 
-// stageNeedsWholeRun reports whether stage still needs a whole-book (1..totalChapters)
-// background run at effective == 0. Already committed, failed, or uncertain
-// whole-range rows (including pending attempts) are not automatically re-run.
+// stageNeedsWholeRun reports whether stage still needs background work at
+// effective == 0. A whole-range row settles it as before: already committed,
+// failed, or uncertain rows (including pending attempts) are not automatically
+// re-run. A stage read in parts is done when committed part rows cover every
+// chapter; a missing or failed part is retried (committed parts replay free),
+// while an uncertain part waits for reconciliation.
 func (a *AtlasAPI) stageNeedsWholeRun(ctx context.Context, owner, analysisID, stage string, totalChapters int) (bool, error) {
 	rows, err := a.db.StageJobs(ctx, owner, analysisID, 0)
 	if err != nil {
 		return false, err
 	}
+	covered := make(map[[2]int]bool)
 	for _, row := range rows {
-		if row.Stage != stage || row.RangeLo != 1 || row.RangeHi != totalChapters {
-			continue
-		}
-		if row.Revision > 0 || row.Status == store.StageUncertain || row.Status == store.StageFailed {
-			return false, nil
-		}
-		pending, perr := a.db.HasPendingAttempt(ctx, owner, row.ID)
-		if perr != nil {
-			return false, perr
-		}
-		if pending {
-			return false, nil
+		switch row.Stage {
+		case stage:
+			if row.RangeLo != 1 || row.RangeHi != totalChapters {
+				continue
+			}
+			if row.Revision > 0 || row.Status == store.StageUncertain || row.Status == store.StageFailed {
+				return false, nil
+			}
+			pending, perr := a.db.HasPendingAttempt(ctx, owner, row.ID)
+			if perr != nil {
+				return false, perr
+			}
+			if pending {
+				return false, nil
+			}
+		case atlas.PartStage(stage):
+			if row.Revision > 0 {
+				covered[[2]int{row.RangeLo, row.RangeHi}] = true
+			} else if row.Status == store.StageUncertain {
+				return false, nil
+			}
 		}
 	}
-	return true, nil
+	for at := 1; at <= totalChapters; {
+		next := at
+		for span := range covered {
+			if span[0] <= at && at <= span[1] && span[1]+1 > next {
+				next = span[1] + 1
+			}
+		}
+		if next == at {
+			return true, nil
+		}
+		at = next
+	}
+	return false, nil
 }
 
 // extraStageOrder is the order whole-book stages run in after the
@@ -382,8 +407,8 @@ func (a *AtlasAPI) stageNeedsWholeRun(ctx context.Context, owner, analysisID, st
 var extraStageOrder = []string{atlas.ScenesStageName, atlas.BeatsStageName, atlas.ContinuityStageName}
 
 // planExtraStages lists, in run order, the whole-book stages this
-// reading still needs. Only whole-book readings within the size limit
-// run them.
+// reading still needs. Only whole-book readings run them; a text too
+// long for one call is read in parts by each stage.
 func (a *AtlasAPI) planExtraStages(ctx context.Context, owner, analysisID string, scope store.ReadingScope) (totalChapters int, need []string) {
 	chapters, ok, err := a.atlas.ExtraStagesEligible(ctx, owner, scope.ID)
 	if err != nil || !ok {

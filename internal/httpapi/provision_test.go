@@ -109,7 +109,9 @@ func (f *atlasFixture) waitOverview(t *testing.T, cookie *http.Cookie, workID, s
 // waitStages polls the stored atlas until every named stage reaches a terminal state.
 func (f *atlasFixture) waitStages(t *testing.T, cookie *http.Cookie, workID, sessionID, analysisID string, stages ...string) atlasOverview {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	// Generous: a long text's continuity grounding takes tens of seconds
+	// under the race detector.
+	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		w := f.req(t, cookie, "GET", fmt.Sprintf("/works/%s/sessions/%s/atlas?analysis_id=%s", workID, sessionID, analysisID), "", 200, nil)
 		out := read[atlasOverview](t, w)
@@ -1543,8 +1545,11 @@ func TestProvisionReadingLimitRespected(t *testing.T) {
 	}
 }
 
-// Step 3 (6): texts over 2M estimated tokens skip whole-book extra stages.
-func TestProvisionSkipsExtraStagesForVeryLongText(t *testing.T) {
+// Step 3 (6) for T9.18: texts over 2M estimated tokens are no longer skipped
+// for whole-book extra stages. They are attempted (read in parts where the
+// text can be split); here the one-chapter fixture cannot be split, so each
+// stage makes its one refused call and stays terminal.
+func TestProvisionAttemptsExtraStagesForVeryLongText(t *testing.T) {
 	f := setupAtlas(t)
 	// >2M estimated tokens via non-Latin script (1 byte/token) while staying well under 4M context.
 	longText := "Chapter 1. Long\n\n" + strings.Repeat("अ ", 1_050_000) + "Karna walked.\n"
@@ -1560,23 +1565,27 @@ func TestProvisionSkipsExtraStagesForVeryLongText(t *testing.T) {
 
 	baseline := f.ft.count()
 	prov := f.provision(t, f.cookie, book.ID, book.Session, `{"start":true}`, 201)
-	out := f.waitOverview(t, f.cookie, book.ID, book.Session, prov.AnalysisID)
-	time.Sleep(50 * time.Millisecond)
-	if delta := f.ft.count() - baseline; delta != 1 {
-		t.Fatalf(">2M text spent %d calls, want 1 (overview_long only)", delta)
+	f.waitOverview(t, f.cookie, book.ID, book.Session, prov.AnalysisID)
+	out := f.waitStages(t, f.cookie, book.ID, book.Session, prov.AnalysisID,
+		"scenes", "beats", "continuity")
+	if delta := f.ft.count() - baseline; delta < 2 {
+		t.Fatalf(">2M text spent %d calls, want the extra stages attempted", delta)
 	}
 	by := stagesByName(out.Stages)
-	if by["beats"].Status != store.StagePending || by["continuity"].Status != store.StagePending {
-		t.Fatalf(">2M text ran extra stages: %+v", out.Stages)
+	for _, name := range []string{"scenes", "beats", "continuity"} {
+		if by[name].Status == store.StagePending {
+			t.Fatalf(">2M text skipped %s: %+v", name, out.Stages)
+		}
 	}
 
-	// Already-saved >2M overview re-provisioned later must also skip extra stages.
+	// Already-terminal stages are not dispatched again by a later provision.
+	before := f.ft.count()
 	reprov := f.provision(t, f.cookie, book.ID, book.Session, `{"start":true}`, 200)
 	if reprov.AnalysisID != prov.AnalysisID {
 		t.Fatalf("reprovision = %+v", reprov)
 	}
 	time.Sleep(50 * time.Millisecond)
-	if delta := f.ft.count() - baseline; delta != 1 {
-		t.Fatalf(">2M already-saved overview dispatched extra calls: total=%d, want 1", delta)
+	if delta := f.ft.count() - before; delta != 0 {
+		t.Fatalf(">2M already-saved overview dispatched %d extra calls", delta)
 	}
 }

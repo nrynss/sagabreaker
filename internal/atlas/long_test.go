@@ -113,7 +113,9 @@ func TestVeryLongTextGetsSmallerRequest(t *testing.T) {
 	if err != nil || !again.CacheHit {
 		t.Fatal("stored overview not reused", err)
 	}
-	if _, eligible, err := h.svc.ExtraStagesEligible(t.Context(), "reader", session); err != nil || eligible {
-		t.Fatalf("ExtraStagesEligible = %v, %v; want false for >2M text", eligible, err)
+	// A whole-book text past the one-call size is still eligible: the
+	// detail stages read it in parts.
+	if _, eligible, err := h.svc.ExtraStagesEligible(t.Context(), "reader", session); err != nil || !eligible {
+		t.Fatalf("ExtraStagesEligible = %v, %v; want true for >2M text read in parts", eligible, err)
 	}
 }

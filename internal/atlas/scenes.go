@@ -13,6 +13,7 @@ import (
 	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/evidence"
 	"github.com/nrynss/sagabreaker/internal/ingest"
+	"github.com/nrynss/sagabreaker/internal/reader"
 	"github.com/nrynss/sagabreaker/internal/savant"
 	"github.com/nrynss/sagabreaker/internal/store"
 	"github.com/nrynss/sagabreaker/prompts"
@@ -57,6 +58,12 @@ const (
 	ScenesStageName    = "scenes"
 	ScenesStageVersion = "v1"
 	ScenesSchemaName   = "scenes"
+
+	// ScenesPartStage stores one part of a long text read in several calls.
+	// It is a stage name of its own, so keys already committed for other
+	// books cannot move.
+	ScenesPartStage   = ScenesStageName + "_part"
+	ScenesPartVersion = ScenesStageVersion + analysis.PartsSuffix
 
 	MaxScenes    = store.MaxScenes
 	MaxRelations = store.MaxRelations
@@ -1264,26 +1271,24 @@ func (s *Service) RunScenes(ctx context.Context, owner, analysisID, sessionID st
 	}
 
 	reg := buildSceneRegistry(ov, storedScenes.Scenes, storedScenes.Relations)
-	registryHash := analysis.RegistryHashOf(canonicalSceneRegistryBytes(reg, lo, hi))
-	schema := ScenesSchema()
-	spec := analysis.Spec{
-		AnalysisID: analysisID, Scope: scope, Task: analysis.Extraction,
-		Stage: ScenesStageName, StageVersion: ScenesStageVersion, PromptVersion: prompts.ScenesVersion,
-		Schema: schema, Model: savant.Model, RangeLo: lo, RangeHi: hi,
-		RegistryHash:     registryHash,
-		EffectiveThrough: &effective,
-		Instructions:     prompts.Scenes, Edition: scope.EditionHash, Source: prompt.Source,
-		TaskText: sceneTaskText(reg, lo, hi),
-		Transform: func(raw json.RawMessage) (json.RawMessage, error) {
-			return transformScenes(analysisID, reg, doc, throughResolved, lo, hi, effective, raw)
-		},
-		Validate: func(raw json.RawMessage) error {
-			_, _, _, err := parsePublishedScenes(analysisID, reg, doc, throughResolved, effective, lo, hi, raw)
-			return err
-		},
+	spec := s.scenesSpec(analysisID, scope, reg, doc, throughResolved, effective, lo, hi, prompt.Source,
+		ScenesStageName, ScenesStageVersion)
+	if need, err := s.needsParts(spec); err != nil {
+		return ScenesResult{}, err
+	} else if need {
+		parts, err := s.partsFor(v, lo, hi)
+		switch {
+		case err == nil && len(parts) > 1:
+			return s.runScenesParts(v, owner, analysisID, reg, doc, ov, effective, throughResolved, parts)
+		case err == nil && len(parts) == 1:
+			spec.Source = parts[0].Source
+			spec.TaskText = partNote(1, 1, parts[0].Span) + spec.TaskText
+		case err != nil && !errors.Is(err, savant.ErrOversize):
+			return ScenesResult{}, err
+		}
 	}
 
-	measureJobID, callsBefore, measureOK := s.measureScenes(ctx, owner, scope, spec, prompt.Source)
+	measureJobID, callsBefore, measureOK := s.measureScenes(ctx, owner, scope, spec, spec.Source)
 	out, err := s.stages.Run(v.Context(), spec)
 	if err != nil {
 		return ScenesResult{}, err
@@ -1340,6 +1345,85 @@ func (s *Service) RunScenes(ctx context.Context, owner, analysisID, sessionID st
 		}
 	}
 	return res, nil
+}
+
+// scenesSpec builds one scenes stage over chapters lo-hi from source, stored
+// under stage/version. reg is the same-limit cast registry; doc and through
+// bound evidence verification.
+func (s *Service) scenesSpec(analysisID string, scope store.ReadingScope, reg sceneRegistry, doc *ingest.Document, throughResolved, effective, lo, hi int, source, stage, version string) analysis.Spec {
+	return analysis.Spec{
+		AnalysisID: analysisID, Scope: scope, Task: analysis.Extraction,
+		Stage: stage, StageVersion: version, PromptVersion: prompts.ScenesVersion,
+		Schema: ScenesSchema(), Model: savant.Model, RangeLo: lo, RangeHi: hi,
+		RegistryHash:     analysis.RegistryHashOf(canonicalSceneRegistryBytes(reg, lo, hi)),
+		EffectiveThrough: &effective,
+		Instructions:     prompts.Scenes, Edition: scope.EditionHash, Source: source,
+		TaskText: sceneTaskText(reg, lo, hi),
+		Transform: func(raw json.RawMessage) (json.RawMessage, error) {
+			return transformScenes(analysisID, reg, doc, throughResolved, lo, hi, effective, raw)
+		},
+		Validate: func(raw json.RawMessage) error {
+			_, _, _, err := parsePublishedScenes(analysisID, reg, doc, throughResolved, effective, lo, hi, raw)
+			return err
+		},
+	}
+}
+
+// runScenesParts reads a long text one part at a time, checking and recording
+// each part against its own chapters. Finished parts are stored, so a retry
+// pays only for what is missing.
+func (s *Service) runScenesParts(v *reader.View, owner, analysisID string, reg sceneRegistry, doc *ingest.Document, ov Overview, effective, throughResolved int, parts []stagePart) (ScenesResult, error) {
+	specs := make([]analysis.Spec, len(parts))
+	for i, p := range parts {
+		specs[i] = s.scenesSpec(analysisID, v.Scope(), reg, doc, throughResolved, effective,
+			p.Range.From, p.Range.To, p.Source, ScenesPartStage, ScenesPartVersion)
+		specs[i].TaskText = partNote(i+1, len(parts), p.Span) + specs[i].TaskText
+	}
+	var all parsedScenes
+	var counts evidence.Counts
+	var last analysis.Outcome
+	waiting, failures, err := s.runParts(v.Context(), specs, func(i int, out analysis.Outcome) error {
+		parsed, _, c, err := parsePublishedScenes(analysisID, reg, doc, throughResolved, effective,
+			specs[i].RangeLo, specs[i].RangeHi, out.Projection)
+		if err != nil {
+			return err
+		}
+		counts.Exact += c.Exact
+		counts.Ambiguous += c.Ambiguous
+		counts.Rejected += c.Rejected
+		rec := recordFromParsedScenes(parsed, out.Revision)
+		if len(rec.Scenes)+len(rec.Relations) > 0 {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(v.Context()), 5*time.Second)
+			_, err = s.db.UpsertScenes(writeCtx, owner, analysisID, effective, throughResolved, rec)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
+		all.scenes = append(all.scenes, parsed.scenes...)
+		all.relations = append(all.relations, parsed.relations...)
+		last = out
+		return nil
+	})
+	if err != nil {
+		return ScenesResult{}, err
+	}
+	if err := errors.Join(failures...); err != nil {
+		return ScenesResult{}, err
+	}
+	stored, err := s.db.Scenes(v.Context(), owner, analysisID, effective)
+	if err != nil {
+		return ScenesResult{}, err
+	}
+	return ScenesResult{
+		Scenes:         scenesBatchView(stored, all, ov),
+		Relations:      relationsBatchView(stored, all, ov),
+		JobID:          last.JobID,
+		ChargeRef:      last.ChargeRef,
+		Revision:       last.Revision,
+		CacheHit:       waiting == 0,
+		EvidenceCounts: counts,
+	}, nil
 }
 
 func scenesBatchView(stored store.StoredScenes, parsed parsedScenes, ov Overview) []SceneView {
@@ -1427,7 +1511,7 @@ func (s *Service) measureScenes(ctx context.Context, owner string, scope store.R
 // and recording. It is best effort per projection: a projection
 // that no longer re-validates records nothing.
 func (s *Service) healScenes(ctx context.Context, owner, analysisID string, rawThrough, effective, throughResolved int, workID string) error {
-	projections, err := s.db.StageProjections(ctx, owner, analysisID, ScenesStageName, effective)
+	projections, err := s.stageProjections(ctx, owner, analysisID, ScenesStageName, effective)
 	if err != nil || len(projections) == 0 {
 		return err
 	}
