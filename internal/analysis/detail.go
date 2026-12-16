@@ -726,7 +726,7 @@ type StageStatus struct {
 	RangeHi   int    `json:"range_hi"`
 	Through   int    `json:"through_chapter"`
 	KeelJobID string `json:"keel_job_id,omitempty"`
-	// Parts is set on an overview that needed several calls, in book order.
+	// Parts is set on a stage that needed several calls, in book order.
 	Parts []PartStatus `json:"parts,omitempty"`
 }
 
@@ -737,31 +737,62 @@ type PartStatus struct {
 	Status  string `json:"status"`
 }
 
-// foldParts reports the parts of a split overview on the overview itself.
-// Until the combined overview has a row, its status is that of its parts:
-// uncertain, then running, then failed, as any of them is.
-func (s *DetailService) foldParts(ctx context.Context, owner string, st *StageStatus, overview, rows []store.StageJob) {
-	if len(rows) == 0 || st.Revision > 0 && !strings.HasSuffix(overview[len(overview)-1].StageVersion, PartsSuffix) {
+// foldParts reports the parts of a split stage on the stage itself, for any
+// stage whose rows were written under "<stage>_part". Precedence:
+//   - a committed base row is authoritative;
+//   - for stages finished by their parts alone (scenes, beats, continuity),
+//     every part committed and covering the whole limit makes the stage
+//     committed, even over an older failed base row;
+//   - otherwise uncertain, running, failed, as any part is.
+//
+// The overview is not finished by its parts: it still needs the combine call,
+// so its parts never make it committed on their own.
+func (s *DetailService) foldParts(ctx context.Context, owner string, st *StageStatus, base, rows []store.StageJob, total int) {
+	if len(rows) == 0 {
 		return
 	}
-	// Rows of an earlier way of cutting the text carry another plan hash.
-	plan := rows[len(rows)-1].RegistryHash
-	seen := make(map[string]int)
+	// An earlier way of cutting the text may have left rows for the same
+	// ranges; the latest row for a range wins.
+	latest := make(map[[2]int]store.StageJob, len(rows))
 	for _, row := range rows {
-		if row.RegistryHash != plan {
-			continue
-		}
+		latest[[2]int{row.RangeLo, row.RangeHi}] = row
+	}
+	seen := make(map[string]int)
+	var committed [][2]int
+	var maxRevision int64
+	maxJob := ""
+	for _, row := range latest {
 		part := PartStatus{RangeLo: row.RangeLo, RangeHi: row.RangeHi, Status: row.Status}
 		if row.Revision > 0 {
 			part.Status = store.StageCommitted
+			committed = append(committed, [2]int{row.RangeLo, row.RangeHi})
+			if row.Revision > maxRevision {
+				maxRevision, maxJob = row.Revision, row.ID
+			}
 		} else if pending, err := s.db.HasPendingAttempt(ctx, owner, row.ID); err == nil && pending {
 			part.Status = store.StageUncertain
 		}
 		seen[part.Status]++
 		st.Parts = append(st.Parts, part)
 	}
-	sort.SliceStable(st.Parts, func(i, j int) bool { return st.Parts[i].RangeLo < st.Parts[j].RangeLo })
-	if len(overview) > 0 {
+	sort.SliceStable(st.Parts, func(i, j int) bool {
+		if st.Parts[i].RangeLo != st.Parts[j].RangeLo {
+			return st.Parts[i].RangeLo < st.Parts[j].RangeLo
+		}
+		return st.Parts[i].RangeHi < st.Parts[j].RangeHi
+	})
+	// A committed base row is authoritative, but its parts are still shown.
+	for _, row := range base {
+		if row.Revision > 0 {
+			return
+		}
+	}
+	if st.Stage != overviewStageName && coversAll(committed, total) {
+		st.Status = store.StageCommitted
+		st.Revision = maxRevision
+		if maxJob != "" {
+			st.JobID = maxJob
+		}
 		return
 	}
 	switch {
@@ -772,6 +803,28 @@ func (s *DetailService) foldParts(ctx context.Context, owner string, st *StageSt
 	case seen[store.StageFailed] > 0:
 		st.Status = store.StageFailed
 	}
+}
+
+const overviewStageName = "overview"
+
+// coversAll reports whether the ranges cover every chapter from 1 to total.
+func coversAll(ranges [][2]int, total int) bool {
+	if total < 1 || len(ranges) == 0 {
+		return false
+	}
+	for at := 1; at <= total; {
+		next := at
+		for _, r := range ranges {
+			if r[0] <= at && at <= r[1] && r[1]+1 > next {
+				next = r[1] + 1
+			}
+		}
+		if next == at {
+			return false
+		}
+		at = next
+	}
+	return true
 }
 
 // knownAtlasStages are reported, in this order, even when no row
@@ -802,7 +855,7 @@ func (s *DetailService) StageStatuses(ctx context.Context, owner, analysisID str
 	if snap.WorkID != scope.WorkID {
 		return nil, store.ErrInvalid
 	}
-	effective, _, err := effectiveAndResolved(ctx, s.db, owner, scope)
+	effective, resolved, err := effectiveAndResolved(ctx, s.db, owner, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -814,8 +867,13 @@ func (s *DetailService) StageStatuses(ctx context.Context, owner, analysisID str
 	for _, row := range rows {
 		byStage[row.Stage] = append(byStage[row.Stage], row)
 	}
-	partRows := byStage[OverviewPartStage]
-	delete(byStage, OverviewPartStage)
+	partRows := make(map[string][]store.StageJob)
+	for stage, rows := range byStage {
+		if base, ok := strings.CutSuffix(stage, "_part"); ok {
+			partRows[base] = append(partRows[base], rows...)
+			delete(byStage, stage)
+		}
+	}
 	order := append([]string{}, knownAtlasStages...)
 	extra := make([]string, 0)
 	for stage := range byStage {
@@ -879,8 +937,8 @@ func (s *DetailService) StageStatuses(ctx context.Context, owner, analysisID str
 				st.Status = store.StagePending
 			}
 		}
-		if stage == "overview" {
-			s.foldParts(ctx, owner, &st, group, partRows)
+		if parts := partRows[stage]; len(parts) > 0 {
+			s.foldParts(ctx, owner, &st, group, parts, resolved)
 		}
 		out = append(out, st)
 	}

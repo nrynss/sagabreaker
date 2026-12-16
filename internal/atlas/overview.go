@@ -303,8 +303,9 @@ func (s *Service) Run(ctx context.Context, owner, analysisID, sessionID string) 
 }
 
 // ExtraStagesEligible reports whether this session should run whole-book
-// extra stages (beats and continuity): whole-book scope (effective == 0)
-// and estimated source size within longTextTokens.
+// extra stages (scenes, beats and continuity): whole-book scope
+// (effective == 0). A text too long for one call is read in parts, so size
+// no longer rules a stage out.
 func (s *Service) ExtraStagesEligible(ctx context.Context, owner, sessionID string) (int, bool, error) {
 	if s == nil || s.db == nil || s.reader == nil ||
 		strings.TrimSpace(owner) == "" || strings.TrimSpace(sessionID) == "" {
@@ -328,11 +329,7 @@ func (s *Service) ExtraStagesEligible(ctx context.Context, owner, sessionID stri
 	if effective != 0 || totalChapters == 0 {
 		return totalChapters, false, nil
 	}
-	prompt, err := v.Prompt(nil)
-	if err != nil {
-		return 0, false, err
-	}
-	return totalChapters, savant.EstimateText(scope.EditionHash, prompt.Source) <= longTextTokens, nil
+	return totalChapters, true, nil
 }
 
 // measure resolves the durable stage row for spec exactly as

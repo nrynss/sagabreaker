@@ -549,9 +549,10 @@ it failed twice:
 The stopped calls were still streaming. The cause is not known, and the calls
 stopped at 8 minutes might have finished later. The finished part in the second
 run used 18,456 output tokens, 15,787 of them reasoning. The call that joins the
-parts was never reached, so it has only offline tests. Atlases in parts are
-therefore switched off: a text too long for one call gets no atlas, and no book
-in the library is that long.
+parts was never reached, so it has only offline tests. Atlases in parts were
+therefore switched off at the time: a text too long for one call got no atlas.
+T9.18 later reads the detail stages of such a text in parts (see
+[below](#the-mahabharatas-later-stages-in-parts-t918)).
 
 ## The full Mahabharata, live (T9.16)
 
@@ -628,6 +629,39 @@ Known limits: a first mention is where the name first occurs, which for this epi
 is often a summary in chapter 1. An event is placed at the chapter of its quote, so
 two deaths told in the opening summary stand at chapter 2. A quote in the book
 does not prove that the event's title describes it well.
+
+## The Mahabharata's later stages in parts (T9.18)
+
+Scenes, detailed beats and continuity used to run only on whole-book readings
+under about 2M estimated tokens, so the Mahabharata (3,627,709 tokens) had only
+its overview. They now read a long book in the same parts questions use, one
+part at a time behind the 5M in-flight input gate, verify every quote against
+its own part, and combine the checked results.
+
+Offline plan for the Mahabharata (default 2M part size, volume boundaries
+preferred):
+
+| | Value |
+|---|---|
+| Parts | 2 (offline plan at the default 2M part size): chapters 1–1223 and 1224–2108 |
+| Calls | 6 planned: 2 each for scenes, detailed beats and continuity |
+| Input tokens | about 10.9M across the six calls (the whole book once per stage), estimated; output **pending live run** |
+| Time | **pending live run** |
+
+Each part is its own stage (`scenes_part`, `beats_part`, `continuity_part`)
+with a key built from its own source, range and the same-limit cast, so a text
+that fits keeps its old stage name and key. Finished parts are stored: a retry
+after a failed part dispatches only the missing part, and a fresh reader
+replays every committed part with no call.
+
+Merging is spoiler-safe at every limit, whole work included: entries join only
+when they share a personal name (or already resolved to the same cast ID),
+checked pairwise across the merged group, and a shared title such as "Captain"
+or "the King" never joins two people. A chain of names (Wren, then
+Wren-and-Vale, then Vale) cannot merge its ends.
+
+The live run is still to do: build once, open as two fresh readers, and confirm
+the charge count does not move.
 
 ## Limitations
 

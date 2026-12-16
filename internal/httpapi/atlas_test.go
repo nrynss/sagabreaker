@@ -937,6 +937,30 @@ func TestAtlasDetailCrossSessionRecovery(t *testing.T) {
 	}
 }
 
+// A stage finished in parts reads committed, so the atlas is no longer
+// partial once every stage is committed.
+func TestAtlasPartialOnlyWhenSomethingIsMissing(t *testing.T) {
+	ov := &atlas.Overview{}
+	committed := []analysis.StageStatus{
+		{Stage: "overview", Status: store.StageCommitted},
+		{Stage: "scenes", Status: store.StageCommitted},
+		{Stage: "beats", Status: store.StageCommitted},
+		{Stage: "continuity", Status: store.StageCommitted},
+	}
+	if atlasPartial(ov, committed) {
+		t.Fatal("a fully committed atlas is partial")
+	}
+	if !atlasPartial(nil, committed) {
+		t.Fatal("a missing overview is not partial")
+	}
+	if !atlasPartial(ov, []analysis.StageStatus{{Stage: "scenes", Status: store.StagePending}}) {
+		t.Fatal("a pending stage is not partial")
+	}
+	if !atlasPartial(ov, []analysis.StageStatus{{Stage: "scenes", Status: store.StageFailed}}) {
+		t.Fatal("a failed stage is not partial")
+	}
+}
+
 func readRestrictedOv(t *testing.T, f *atlasFixture, sessionID string) atlas.Overview {
 	t.Helper()
 	w := f.req(t, f.cookie, "GET", f.atlasPath(sessionID)+"?analysis_id="+f.analysisID, "", 200, nil)

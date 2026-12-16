@@ -13,6 +13,7 @@ import (
 	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/evidence"
 	"github.com/nrynss/sagabreaker/internal/ingest"
+	"github.com/nrynss/sagabreaker/internal/reader"
 	"github.com/nrynss/sagabreaker/internal/savant"
 	"github.com/nrynss/sagabreaker/internal/store"
 	"github.com/nrynss/sagabreaker/prompts"
@@ -48,6 +49,10 @@ const (
 	BeatsStageName    = "beats"
 	BeatsStageVersion = "v1"
 	BeatsSchemaName   = "beats"
+
+	// BeatsPartStage stores one part of a long text read in several calls.
+	BeatsPartStage   = BeatsStageName + "_part"
+	BeatsPartVersion = BeatsStageVersion + analysis.PartsSuffix
 
 	MaxDetailBeats   = store.MaxDetailBeats
 	MaxDetailEvents  = store.MaxDetailEvents
@@ -2102,25 +2107,19 @@ func (s *Service) RunDetail(ctx context.Context, owner, analysisID, sessionID st
 	}
 
 	reg := buildRegistry(ov, storedDetail.Beats, storedDetail.Events, parent)
-	registryHash := analysis.RegistryHashOf(canonicalRegistryBytes(reg, lo, hi))
-	schema := BeatsSchema()
-	spec := analysis.Spec{
-		AnalysisID: analysisID, Scope: scope, Task: req.Task,
-		Stage: BeatsStageName, StageVersion: BeatsStageVersion, PromptVersion: prompts.BeatsVersion,
-		Schema: schema, Model: savant.Model, RangeLo: lo, RangeHi: hi,
-		RegistryHash:     registryHash,
-		EffectiveThrough: &effective,
-		Instructions:     prompts.Beats, Edition: scope.EditionHash, Source: prompt.Source,
-		TaskText: registryTaskText(reg, lo, hi),
-		Transform: func(raw json.RawMessage) (json.RawMessage, error) {
-			return transformDetail(analysisID, reg, doc, throughResolved, lo, hi, effective, raw)
-		},
-		Validate: func(raw json.RawMessage) error {
-			_, _, _, err := parsePublishedDetail(analysisID, reg, doc, throughResolved, effective, lo, hi, raw)
-			return err
-		},
+	spec := s.detailSpec(analysisID, scope, reg, doc, throughResolved, effective, lo, hi, prompt.Source,
+		BeatsStageName, BeatsStageVersion, req.Task)
+	if need, err := s.needsParts(spec); err != nil {
+		return DetailResult{}, err
+	} else if need && parent == nil {
+		parts, err := s.partsFor(v, lo, hi)
+		if err != nil && !errors.Is(err, savant.ErrOversize) {
+			return DetailResult{}, err
+		}
+		if len(parts) > 1 {
+			return s.runDetailParts(v, owner, analysisID, reg, doc, ov, effective, throughResolved, parts, req.Task)
+		}
 	}
-
 	if err := s.sourceFor(v, &spec); err != nil {
 		return DetailResult{}, err
 	}
@@ -2191,6 +2190,93 @@ func (s *Service) RunDetail(ctx context.Context, owner, analysisID, sessionID st
 		}
 	}
 	return res, nil
+}
+
+// detailSpec builds one beats stage over chapters lo-hi from source, stored
+// under stage/version. reg is the same-limit registry; doc and through bound
+// evidence verification.
+func (s *Service) detailSpec(analysisID string, scope store.ReadingScope, reg detailRegistry, doc *ingest.Document, throughResolved, effective, lo, hi int, source, stage, version string, task analysis.Task) analysis.Spec {
+	return analysis.Spec{
+		AnalysisID: analysisID, Scope: scope, Task: task,
+		Stage: stage, StageVersion: version, PromptVersion: prompts.BeatsVersion,
+		Schema: BeatsSchema(), Model: savant.Model, RangeLo: lo, RangeHi: hi,
+		RegistryHash:     analysis.RegistryHashOf(canonicalRegistryBytes(reg, lo, hi)),
+		EffectiveThrough: &effective,
+		Instructions:     prompts.Beats, Edition: scope.EditionHash, Source: source,
+		TaskText: registryTaskText(reg, lo, hi),
+		Transform: func(raw json.RawMessage) (json.RawMessage, error) {
+			return transformDetail(analysisID, reg, doc, throughResolved, lo, hi, effective, raw)
+		},
+		Validate: func(raw json.RawMessage) error {
+			_, _, _, err := parsePublishedDetail(analysisID, reg, doc, throughResolved, effective, lo, hi, raw)
+			return err
+		},
+	}
+}
+
+// runDetailParts reads a long text one part at a time, checking and recording
+// each part against its own chapters. Finished parts are stored, so a retry
+// pays only for what is missing.
+func (s *Service) runDetailParts(v *reader.View, owner, analysisID string, reg detailRegistry, doc *ingest.Document, ov Overview, effective, throughResolved int, parts []stagePart, task analysis.Task) (DetailResult, error) {
+	specs := make([]analysis.Spec, len(parts))
+	for i, p := range parts {
+		specs[i] = s.detailSpec(analysisID, v.Scope(), reg, doc, throughResolved, effective,
+			p.Range.From, p.Range.To, p.Source, BeatsPartStage, BeatsPartVersion, task)
+		specs[i].TaskText = partNote(i+1, len(parts), p.Span) + specs[i].TaskText
+	}
+	var all parsedDetail
+	var counts evidence.Counts
+	var last analysis.Outcome
+	waiting, failures, err := s.runParts(v.Context(), specs, func(i int, out analysis.Outcome) error {
+		parsed, cand, c, err := parsePublishedDetail(analysisID, reg, doc, throughResolved, effective,
+			specs[i].RangeLo, specs[i].RangeHi, out.Projection)
+		if err != nil {
+			return err
+		}
+		counts.Exact += c.Exact
+		counts.Ambiguous += c.Ambiguous
+		counts.Rejected += c.Rejected
+		current, err := s.db.Detail(v.Context(), owner, analysisID, effective)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		rec := recordFromParsed(parsed, cand, out.Revision, ov, current)
+		if len(rec.Beats)+len(rec.Events)+len(rec.ThreadLinks)+len(rec.ThreadUpdates) > 0 {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(v.Context()), 5*time.Second)
+			_, err = s.db.UpsertDetail(writeCtx, owner, analysisID, effective, throughResolved, rec)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
+		all.beats = append(all.beats, parsed.beats...)
+		all.events = append(all.events, parsed.events...)
+		all.links = append(all.links, parsed.links...)
+		all.updates = append(all.updates, parsed.updates...)
+		last = out
+		return nil
+	})
+	if err != nil {
+		return DetailResult{}, err
+	}
+	if err := errors.Join(failures...); err != nil {
+		return DetailResult{}, err
+	}
+	stored, err := s.db.Detail(v.Context(), owner, analysisID, effective)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			return DetailResult{}, err
+		}
+		stored = store.StoredDetail{Beats: []store.StoredDetailBeat{}, Events: []store.StoredDetailEvent{}}
+	}
+	return DetailResult{
+		Detail:         detailViewFromStored(stored, nil, all),
+		JobID:          last.JobID,
+		ChargeRef:      last.ChargeRef,
+		Revision:       last.Revision,
+		CacheHit:       waiting == 0,
+		EvidenceCounts: counts,
+	}, nil
 }
 
 func eventsByBeat(events []store.StoredDetailEvent) map[string]store.StoredDetailEvent {
@@ -2307,7 +2393,7 @@ func (s *Service) measureDetail(ctx context.Context, owner string, scope store.R
 // and detail recording. It is best effort per projection: a projection
 // that no longer re-validates records nothing.
 func (s *Service) healDetail(ctx context.Context, owner, analysisID string, rawThrough, effective, throughResolved int, workID string) error {
-	projections, err := s.db.StageProjections(ctx, owner, analysisID, BeatsStageName, effective)
+	projections, err := s.stageProjections(ctx, owner, analysisID, BeatsStageName, effective)
 	if err != nil || len(projections) == 0 {
 		return err
 	}
@@ -2326,7 +2412,10 @@ func (s *Service) healDetail(ctx context.Context, owner, analysisID string, rawT
 	}
 	stored, err := s.db.Detail(ctx, owner, analysisID, effective)
 	if err != nil {
-		return err
+		if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		stored = store.StoredDetail{Beats: []store.StoredDetailBeat{}, Events: []store.StoredDetailEvent{}}
 	}
 	for _, proj := range projections {
 		var pub PublishedDetail
@@ -2485,7 +2574,7 @@ func validStoredDetailBeat(b store.StoredDetailBeat, ov Overview, stored store.S
 // empty expansion would hide the loss. A parent that was never
 // enriched has no such projection and expands empty, consistently.
 func (s *Service) committedDetailForParent(ctx context.Context, owner, analysisID string, effective int, parentBeatID string) bool {
-	projections, err := s.db.StageProjections(ctx, owner, analysisID, BeatsStageName, effective)
+	projections, err := s.stageProjections(ctx, owner, analysisID, BeatsStageName, effective)
 	if err != nil {
 		return false
 	}

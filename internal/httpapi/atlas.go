@@ -368,13 +368,21 @@ func (a *AtlasAPI) assembleOverview(ctx context.Context, who string, scope store
 		showRunning(stages, live)
 	}
 	out.Stages = stages
-	out.Partial = out.Overview == nil
+	out.Partial = atlasPartial(out.Overview, stages)
+	return out, nil
+}
+
+// atlasPartial reports a picture that is still missing something: no overview,
+// or any stage not committed. A stage read in parts reads committed once every
+// part is committed (see analysis.DetailService.StageStatuses).
+func atlasPartial(overview *atlas.Overview, stages []analysis.StageStatus) bool {
+	partial := overview == nil
 	for _, st := range stages {
 		if st.Status != store.StageCommitted {
-			out.Partial = true
+			partial = true
 		}
 	}
-	return out, nil
+	return partial
 }
 
 // collectDetailBeats lists every recorded detail beat at the limit

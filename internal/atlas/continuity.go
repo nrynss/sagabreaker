@@ -14,6 +14,7 @@ import (
 	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/evidence"
 	"github.com/nrynss/sagabreaker/internal/ingest"
+	"github.com/nrynss/sagabreaker/internal/reader"
 	"github.com/nrynss/sagabreaker/internal/savant"
 	"github.com/nrynss/sagabreaker/internal/store"
 	"github.com/nrynss/sagabreaker/prompts"
@@ -69,6 +70,10 @@ const (
 	ContinuityStageName    = "continuity"
 	ContinuityStageVersion = "v1"
 	ContinuitySchemaName   = "continuity"
+
+	// ContinuityPartStage stores one part of a long text read in several calls.
+	ContinuityPartStage   = ContinuityStageName + "_part"
+	ContinuityPartVersion = ContinuityStageVersion + analysis.PartsSuffix
 
 	MaxContinuityFindings = store.MaxContinuityFindings
 
@@ -408,16 +413,16 @@ type contGrounding struct {
 	nameToken map[string]bool
 }
 
-func buildContGrounding(doc *ingest.Document, through int, reg continuityRegistry) (contGrounding, error) {
+func buildContGrounding(doc *ingest.Document, lo, hi int, reg continuityRegistry) (contGrounding, error) {
 	g := contGrounding{tokenSet: map[string]bool{}, nameToken: map[string]bool{}}
-	g.chapters = make([][]wordToken, through)
-	for i, ch := range doc.Chapters[:through] {
+	g.chapters = make([][]wordToken, 0, hi-lo+1)
+	for _, ch := range doc.Chapters[lo-1 : hi] {
 		text, err := doc.Normalize(ch.Range)
 		if err != nil {
 			return g, err
 		}
 		toks := tokenizeLower(strings.ToLower(text.Value))
-		g.chapters[i] = toks
+		g.chapters = append(g.chapters, toks)
 		for _, t := range toks {
 			g.tokenSet[t.text] = true
 		}
@@ -547,7 +552,7 @@ func parseContinuityCandidate(analysisID string, reg continuityRegistry, doc *in
 	if len(cand.Findings) > MaxContinuityFindings {
 		return empty, emptyCand, counts, fieldErr("continuity findings out of bounds")
 	}
-	ground, err := buildContGrounding(doc, through, reg)
+	ground, err := buildContGrounding(doc, lo, hi, reg)
 	if err != nil {
 		return empty, emptyCand, counts, fieldErr("chapter normalization")
 	}
@@ -1171,7 +1176,43 @@ func validStoredContinuity(ov Overview, stored store.StoredContinuity, recollect
 		f.Recollection = derivedRecollection(f, recollectionSpans)
 		out.Findings = append(out.Findings, f)
 	}
+	// Ordinals are batch-local: parts of a long text each start at zero. The
+	// read path orders by the anchors themselves, so a combined layer reads
+	// in telling order whatever batches recorded it. One batch already
+	// arrives in this order, so nothing moves for a text read in one call.
+	sort.SliceStable(out.Findings, func(i, j int) bool {
+		a, b := out.Findings[i], out.Findings[j]
+		ea, eb := earlierStoredAnchor(a), earlierStoredAnchor(b)
+		if anchorPosLess(ea, eb) {
+			return true
+		}
+		if anchorPosLess(eb, ea) {
+			return false
+		}
+		la, lb := laterStoredAnchor(a), laterStoredAnchor(b)
+		if anchorPosLess(la, lb) {
+			return true
+		}
+		if anchorPosLess(lb, la) {
+			return false
+		}
+		return a.ID < b.ID
+	})
 	return out
+}
+
+func earlierStoredAnchor(f store.StoredFinding) *evidence.Passage {
+	if anchorPosLess(f.PassageB, f.PassageA) {
+		return f.PassageB
+	}
+	return f.PassageA
+}
+
+func laterStoredAnchor(f store.StoredFinding) *evidence.Passage {
+	if anchorPosLess(f.PassageB, f.PassageA) {
+		return f.PassageA
+	}
+	return f.PassageB
 }
 
 // loadContinuityAt is the shared read path: normalize the limit,
@@ -1309,26 +1350,24 @@ func (s *Service) RunContinuity(ctx context.Context, owner, analysisID, sessionI
 	}
 
 	reg := buildContinuityRegistry(ov, storedFindings.Findings, storedScenes.Scenes)
-	registryHash := analysis.RegistryHashOf(canonicalContinuityRegistryBytes(reg, lo, hi))
-	schema := ContinuitySchema()
-	spec := analysis.Spec{
-		AnalysisID: analysisID, Scope: scope, Task: analysis.Extraction,
-		Stage: ContinuityStageName, StageVersion: ContinuityStageVersion, PromptVersion: prompts.ContinuityVersion,
-		Schema: schema, Model: savant.Model, RangeLo: lo, RangeHi: hi,
-		RegistryHash:     registryHash,
-		EffectiveThrough: &effective,
-		Instructions:     prompts.Continuity, Edition: scope.EditionHash, Source: prompt.Source,
-		TaskText: continuityTaskText(reg, lo, hi),
-		Transform: func(raw json.RawMessage) (json.RawMessage, error) {
-			return transformContinuity(analysisID, reg, doc, throughResolved, lo, hi, effective, raw)
-		},
-		Validate: func(raw json.RawMessage) error {
-			_, _, _, err := parsePublishedContinuity(analysisID, reg, doc, throughResolved, effective, lo, hi, raw)
-			return err
-		},
+	spec := s.continuitySpec(analysisID, scope, reg, doc, throughResolved, effective, lo, hi, prompt.Source,
+		ContinuityStageName, ContinuityStageVersion)
+	if need, err := s.needsParts(spec); err != nil {
+		return ContinuityResult{}, err
+	} else if need {
+		parts, err := s.partsFor(v, lo, hi)
+		switch {
+		case err == nil && len(parts) > 1:
+			return s.runContinuityParts(v, owner, analysisID, reg, doc, ov, effective, throughResolved, parts)
+		case err == nil && len(parts) == 1:
+			spec.Source = parts[0].Source
+			spec.TaskText = partNote(1, 1, parts[0].Span) + spec.TaskText
+		case err != nil && !errors.Is(err, savant.ErrOversize):
+			return ContinuityResult{}, err
+		}
 	}
 
-	measureJobID, callsBefore, measureOK := s.measureContinuity(ctx, owner, scope, spec, prompt.Source)
+	measureJobID, callsBefore, measureOK := s.measureContinuity(ctx, owner, scope, spec, spec.Source)
 	out, err := s.stages.Run(v.Context(), spec)
 	if err != nil {
 		return ContinuityResult{}, err
@@ -1384,6 +1423,86 @@ func (s *Service) RunContinuity(ctx context.Context, owner, analysisID, sessionI
 		}
 	}
 	return res, nil
+}
+
+// continuitySpec builds one continuity stage over chapters lo-hi from source,
+// stored under stage/version. reg is the same-limit registry; doc and through
+// bound evidence verification.
+func (s *Service) continuitySpec(analysisID string, scope store.ReadingScope, reg continuityRegistry, doc *ingest.Document, throughResolved, effective, lo, hi int, source, stage, version string) analysis.Spec {
+	return analysis.Spec{
+		AnalysisID: analysisID, Scope: scope, Task: analysis.Extraction,
+		Stage: stage, StageVersion: version, PromptVersion: prompts.ContinuityVersion,
+		Schema: ContinuitySchema(), Model: savant.Model, RangeLo: lo, RangeHi: hi,
+		RegistryHash:     analysis.RegistryHashOf(canonicalContinuityRegistryBytes(reg, lo, hi)),
+		EffectiveThrough: &effective,
+		Instructions:     prompts.Continuity, Edition: scope.EditionHash, Source: source,
+		TaskText: continuityTaskText(reg, lo, hi),
+		Transform: func(raw json.RawMessage) (json.RawMessage, error) {
+			return transformContinuity(analysisID, reg, doc, throughResolved, lo, hi, effective, raw)
+		},
+		Validate: func(raw json.RawMessage) error {
+			_, _, _, err := parsePublishedContinuity(analysisID, reg, doc, throughResolved, effective, lo, hi, raw)
+			return err
+		},
+	}
+}
+
+// runContinuityParts reads a long text one part at a time, checking and
+// recording each part against its own chapters. Finished parts are stored, so
+// a retry pays only for what is missing.
+func (s *Service) runContinuityParts(v *reader.View, owner, analysisID string, reg continuityRegistry, doc *ingest.Document, ov Overview, effective, throughResolved int, parts []stagePart) (ContinuityResult, error) {
+	specs := make([]analysis.Spec, len(parts))
+	for i, p := range parts {
+		specs[i] = s.continuitySpec(analysisID, v.Scope(), reg, doc, throughResolved, effective,
+			p.Range.From, p.Range.To, p.Source, ContinuityPartStage, ContinuityPartVersion)
+		specs[i].TaskText = partNote(i+1, len(parts), p.Span) + specs[i].TaskText
+	}
+	var all parsedContinuity
+	var counts evidence.Counts
+	var last analysis.Outcome
+	waiting, failures, err := s.runParts(v.Context(), specs, func(i int, out analysis.Outcome) error {
+		parsed, _, c, err := parsePublishedContinuity(analysisID, reg, doc, throughResolved, effective,
+			specs[i].RangeLo, specs[i].RangeHi, out.Projection)
+		if err != nil {
+			return err
+		}
+		counts.Exact += c.Exact
+		counts.Ambiguous += c.Ambiguous
+		counts.Rejected += c.Rejected
+		rec := recordFromParsedContinuity(parsed, out.Revision)
+		if len(rec.Findings) > 0 {
+			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(v.Context()), 5*time.Second)
+			_, err = s.db.UpsertContinuity(writeCtx, owner, analysisID, effective, throughResolved, rec)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
+		all.findings = append(all.findings, parsed.findings...)
+		last = out
+		return nil
+	})
+	if err != nil {
+		return ContinuityResult{}, err
+	}
+	if err := errors.Join(failures...); err != nil {
+		return ContinuityResult{}, err
+	}
+	stored, err := s.db.Continuity(v.Context(), owner, analysisID, effective)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			return ContinuityResult{}, err
+		}
+		stored = store.StoredContinuity{Findings: []store.StoredFinding{}}
+	}
+	return ContinuityResult{
+		Findings:       continuityBatchView(stored, all, ov, reg.recollectionSpans),
+		JobID:          last.JobID,
+		ChargeRef:      last.ChargeRef,
+		Revision:       last.Revision,
+		CacheHit:       waiting == 0,
+		EvidenceCounts: counts,
+	}, nil
 }
 
 func continuityBatchView(stored store.StoredContinuity, parsed parsedContinuity, ov Overview, recollectionSpans []contInterval) []ContinuityFindingView {
@@ -1458,7 +1577,7 @@ func (s *Service) measureContinuity(ctx context.Context, owner string, scope sto
 // a projection that no longer strictly re-validates records
 // nothing.
 func (s *Service) healContinuity(ctx context.Context, owner, analysisID string, rawThrough, effective, throughResolved int, workID string) error {
-	projections, err := s.db.StageProjections(ctx, owner, analysisID, ContinuityStageName, effective)
+	projections, err := s.stageProjections(ctx, owner, analysisID, ContinuityStageName, effective)
 	if err != nil || len(projections) == 0 {
 		return err
 	}
