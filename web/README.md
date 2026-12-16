@@ -10,6 +10,8 @@ With focus outside controls, press `[` or `]` to navigate, `r` to read, or `/` t
 
 Run `npm test` for component and fixture tests, then `npm run build` for the type check and production bundle.
 
+Run `npm run audit:layout` for the real-browser storyline layout audit. It starts a throwaway Vite harness, renders a dense storyline in Chromium at 1440, 641, 640 and 390 px (band collapsed and expanded), and fails if any SVG text overlaps or leaves the chart, or if the page or minor band overflows horizontally. It prints a JSON report; pass `--json out.json` to save it.
+
 ## Open your own text
 
 Start `go run ./cmd/sagabreaker` in the repository root, then run `npm run dev` in this directory. Vite forwards `/works` and `/questions` to `http://127.0.0.1:8080` by default. Set `SAGABREAKER_PROXY` to use another local service. The standalone fixtures still work with the service stopped.

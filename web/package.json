@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "audit:layout": "node scripts/layout-audit.mjs",
     "test": "vitest run",
     "build": "npm run check && vite build",
     "preview": "vite preview"
