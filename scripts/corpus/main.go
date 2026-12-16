@@ -9,6 +9,17 @@
 // extraction per edition, and writes nothing.
 //
 //	-execute            actually import into the store at -data-dir
+//	-reindex            with -execute, replace the stored volume/chapter
+//	                    index of the selected editions from the current
+//	                    parser, then re-index. While the stored index is
+//	                    one chapter, the materialized chapter-1 cast is
+//	                    deleted and committed through_chapter=1 stage
+//	                    rows are superseded (returned to pending) because
+//	                    both were made when chapter 1 was the whole book;
+//	                    the atlas stages must be rebuilt afterwards.
+//	                    Clears the ledger's precompute record, so a
+//	                    combined -precompute run builds a fresh overview
+//	                    instead of skipping it.
 //	-precompute         with -execute, also run the overview stage so
 //	                    the stored atlas can be served with no
 //	                    provider call. Requires -budget-nanos > 0
@@ -266,6 +277,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	var only multiFlag
 	flags.Var(&only, "edition", "restrict to this edition id (repeatable)")
 	execute := flags.Bool("execute", false, "actually import (and, with -precompute, precompute)")
+	reindex := flags.Bool("reindex", false, "replace stored chapter/volume indexes for selected editions, then re-index")
 	precompute := flags.Bool("precompute", false, "run the overview stage for imported editions")
 	fixtureFlag := flags.Bool("fixture", false, "offline fixture provider: no network, no key")
 	budgetNanos := flags.Int64("budget-nanos", 0, "operator budget ceiling in USD nanodollars for precompute")
@@ -294,6 +306,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	}
 	if *precompute && !*execute {
 		return errors.New("-precompute requires -execute: a dry run never calls the provider")
+	}
+	if *reindex && !*execute {
+		return errors.New("-reindex requires -execute: replacing a stored index is a write")
 	}
 	if *budgetNanos < 0 {
 		return errors.New("-budget-nanos must not be negative")
@@ -424,7 +439,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 		p := &plans[i]
 		if err := executeEdition(ctx, p, db, led, execConfig{
 			owner: *owner, fixture: fixture, apiKey: apiKey, card: card,
-			budgetNanos: *budgetNanos, precompute: *precompute, stdout: stdout,
+			budgetNanos: *budgetNanos, precompute: *precompute, reindex: *reindex, stdout: stdout,
 		}); err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", p.ed.ID, err))
 			fmt.Fprintf(stdout, "edition=%s failed=%q\n", p.ed.ID, err.Error())
@@ -446,6 +461,7 @@ type execConfig struct {
 	card        ratesCard
 	budgetNanos int64
 	precompute  bool
+	reindex     bool
 	stdout      io.Writer
 }
 
@@ -457,6 +473,16 @@ func executeEdition(ctx context.Context, p *planEdition, db *store.Store, led *l
 	}
 	if p.haveEntry && entry.Owner != "" && entry.Owner != cfg.owner {
 		return fmt.Errorf("ledger entry for %s was recorded under owner %q, not %q (refusing to create a second public copy under a different owner; remove the ledger entry to re-home it)", p.ed.ID, entry.Owner, cfg.owner)
+	}
+	if cfg.reindex {
+		// The new boundaries make the stored atlas stages stale: forget the
+		// precompute record so a combined run builds a fresh overview instead
+		// of skipping it. Old analyses stay in the store until replaced.
+		entry.Precomputed = false
+		entry.PrecomputeError = ""
+		entry.ProviderMode = ""
+		entry.AnalysisID = ""
+		entry.SessionID = ""
 	}
 	imported := false
 	if entry.WorkID != "" {
@@ -524,8 +550,17 @@ func executeEdition(ctx context.Context, p *planEdition, db *store.Store, led *l
 	}
 	// IndexWork is idempotent (a retry never deletes referenced
 	// rows), so this also heals a run interrupted between import
-	// and indexing.
-	if _, err := db.IndexWork(ctx, cfg.owner, entry.WorkID); err != nil {
+	// and indexing. -reindex is the deliberate exception: it
+	// replaces the stored index even when one already exists.
+	if cfg.reindex {
+		d, err := db.ReindexWork(ctx, cfg.owner, entry.WorkID)
+		if err != nil {
+			p.entry = entry
+			led.put(entry)
+			return fmt.Errorf("reindex public edition %s: %w", entry.WorkID, err)
+		}
+		fmt.Fprintf(stdout(cfg), "edition=%s reindexed work_id=%s volumes=%d chapters=%d (its atlas stages must be rebuilt)\n", p.ed.ID, entry.WorkID, len(d.Volumes), len(d.Chapters))
+	} else if _, err := db.IndexWork(ctx, cfg.owner, entry.WorkID); err != nil {
 		p.entry = entry
 		led.put(entry)
 		return fmt.Errorf("index public edition %s: %w", entry.WorkID, err)

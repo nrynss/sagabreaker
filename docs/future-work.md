@@ -8,12 +8,11 @@ and the shape of a fix. None of it is scheduled.
 
 ### Let uploaders say where chapters are
 
-Five public books came in as one chapter each: A Christmas Carol, Hamlet,
-Meditations, The Great Gatsby and The Time Machine. The ingester found no
-headings it recognised, so the whole book is one chunk. The storyline then
-draws every scene at "Ch 1", the reading limit has nothing to step through,
-and a spoiler limit is all or nothing. A Christmas Carol now sits last on
-the shelf for that reason.
+The ingester now recognises the stave, act, scene, book and bare-numeral
+headings of the five public books that used to arrive as one chapter
+(T9.19). A private upload with an unusual heading style can still arrive as
+one long chapter: the storyline then draws every scene at "Ch 1", and a
+spoiler limit is all or nothing.
 
 - On upload, show the chapters the ingester found, with their first lines,
   before the book is saved.
@@ -22,13 +21,6 @@ the shelf for that reason.
   preview, and see the result before confirming.
 - Let them merge chapters that were split wrongly, such as a table of
   contents read as chapters.
-- Re-split the five public books this way. A new split is a new edition, so
-  its atlas has to be built again: plan the Savant calls for that.
-
-### Restore a clean order for single-chunk books
-
-Until the books above are re-split, consider moving all one-chapter books
-below the rest of the shelf, not only A Christmas Carol.
 
 ### Storyline readability
 

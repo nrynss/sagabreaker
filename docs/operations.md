@@ -3159,7 +3159,7 @@ was current at the time and are left as written.
   Latin text.
 - **Bible chapters.** 66 books via a narrow ingest rule (see
   `docs/corpus.md`); every other edition's segmentation is pinned by
-  `TestOtherEditionsSegmentationUnchanged`.
+  `TestEditionsSegmentationPinned`.
 
 ### What happens on deploy: re-indexing Bibles imported before T9.13
 
@@ -3211,6 +3211,53 @@ although `store.Document` now parses 66 books. Left alone the shelf would say
   pre-deploy backup if that is ever needed.
 - **Cost.** One parse of the Bible (about 0.1 s) on the first start after the
   deploy; later starts only run the candidate query.
+
+### Re-splitting the five section-headed editions (T9.19, #136)
+
+T9.19 taught the splitter staves, acts and scenes, `THE FIRST BOOK` and bare
+numeral lines (see [corpus.md](corpus.md)). Five public works still carry the
+old one-chapter index, and their stored atlas stages name chapter 1, so the
+narrow start-up upgrade above deliberately **keeps them as they are**
+(`IndexKeptForHistory`) instead of rewriting the index under the old
+ordinals. They need the deliberate path:
+
+1. Back up the database (and `corpus-ledger.json`) as for any deploy.
+2. From the deployed checkout, with the production data directory, force the
+   new index. `-reindex` requires `-execute`; while the stored index is still
+   one chapter it replaces the stored volumes and chapters, deletes the
+   materialized chapter-1 cast (characters, beats, threads, detail beats,
+   scenes, relationships, continuity findings) and supersedes committed stage
+   rows stored at `through_chapter=1` (their projections were made when
+   chapter 1 was the whole book: revision, projection and validated bytes are
+   cleared and they return to pending; whole-work rows at `through_chapter=0`
+   stay). It also clears the ledger's precompute record so a combined
+   `-precompute` run rebuilds the overview instead of skipping it:
+
+   ```sh
+   go run ./scripts/corpus -root . -data-dir "$SAGABREAKER_DATA_DIR" \
+     -owner corpus-publisher \
+     -edition a-christmas-carol -edition hamlet -edition meditations \
+     -edition the-great-gatsby -edition the-time-machine \
+     -execute -reindex
+   ```
+
+   Expected, per edition:
+   `reindexed work_id=... volumes=... chapters=5|20|12|9|16 (its atlas stages must be rebuilt)`.
+   *Hamlet* reports 5 volumes and 20 chapters; the other four report one
+   volume.
+3. Rebuild the five works' atlas stages. The old analyses still refer to the
+   old chapter ordinals and are not deleted by `-reindex`; a new extraction
+   replaces them in the reader. Opening each book as a reader runs its stages
+   (public works auto-start), or run `-precompute` with `-budget-nanos` for
+   the overview alone. This is a live provider step with the usual budget.
+4. Check: `GET /works/public` and
+   `SELECT w.title, COUNT(*) FROM works w JOIN chapters c ON c.work_id=w.id WHERE w.public=1 GROUP BY w.id;`
+   should show 5 (*A Christmas Carol*), 20 (*Hamlet*), 12 (*Meditations*),
+   9 (*The Great Gatsby*) and 16 (*The Time Machine*), with every other
+   edition unchanged.
+5. Open each book as a fresh reader: the storyline should span the chapters
+   and the spoiler limit should step through them. Roll back to the previous
+   image only with the pre-run database backup, as in the Bible note.
 
 ### Long extraction cutoff (T9.14, #98)
 

@@ -388,6 +388,47 @@ func TestLedgerLossAdoption(t *testing.T) {
 
 // save() is a no-op unless put() marked the ledger dirty, so
 // refused/read-only runs never create or rewrite the file.
+// -reindex is the deliberate operator action: it requires -execute and
+// replaces the stored index from the current parse.
+func TestReindexRequiresExecuteAndReplacesIndex(t *testing.T) {
+	data := []byte("Preface.\n\nSTAVE I: Marley's Ghost\n\nOne.\n\nSTAVE II: The First\n\nTwo.\n")
+	root := syntheticRoot(t, bellEdition(t, data, true, ""), data)
+	dataDir := filepath.Join(t.TempDir(), "data")
+	runErr(t, []string{"-root", root, "-data-dir", dataDir, "-reindex"}, nil, "-execute")
+	runOK(t, []string{"-root", root, "-data-dir", dataDir, "-edition", "the-bell-book", "-execute"}, nil)
+	// A precompute record from the old one-chapter index must be cleared by
+	// -reindex, so a combined -precompute run rebuilds instead of skipping.
+	led, err := loadLedger(filepath.Join(dataDir, "corpus-ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := led.Editions["the-bell-book"]
+	entry.Precomputed, entry.ProviderMode = true, "fixture"
+	entry.AnalysisID, entry.SessionID = "analysis-old", "session-old"
+	led.put(entry)
+	if err := led.save(); err != nil {
+		t.Fatal(err)
+	}
+	out := runOK(t, []string{"-root", root, "-data-dir", dataDir, "-edition", "the-bell-book", "-execute", "-reindex"}, nil)
+	if !strings.Contains(out, "reindexed") || !strings.Contains(out, "chapters=2") {
+		t.Fatalf("reindex output:\n%s", out)
+	}
+	got := readLedger(t, dataDir).Editions["the-bell-book"]
+	if got.Precomputed || got.ProviderMode != "" || got.AnalysisID != "" || got.SessionID != "" {
+		t.Fatalf("reindex did not clear the precompute record: %+v", got)
+	}
+	entry = got
+	db, err := store.Open(t.Context(), dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	chs, err := db.Chapters(t.Context(), "corpus-publisher", entry.WorkID)
+	if err != nil || len(chs) != 2 || chs[0].Title != "STAVE I: Marley's Ghost" {
+		t.Fatalf("chapters after reindex = %+v, %v", chs, err)
+	}
+}
+
 func TestLedgerSaveOnlyWhenDirty(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "corpus-ledger.json")
 	led, err := loadLedger(path)

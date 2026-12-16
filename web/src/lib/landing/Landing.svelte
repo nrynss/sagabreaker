@@ -35,15 +35,6 @@
   let generation = 0
   let controller: AbortController | undefined
 
-  // Editions moved to the end of the shelf. A Christmas Carol is one
-  // chapter, a single chunk with nothing to step through, so it makes a
-  // poor first book to open; it stays on the shelf, last.
-  const SHELF_LAST = ['A Christmas Carol in Prose; Being a Ghost Story of Christmas']
-  function shelfOrder<T extends { title: string }>(list: T[]): T[] {
-    const last = (w: T) => (SHELF_LAST.includes(w.title) ? 1 : 0)
-    return [...list].sort((a, b) => last(a) - last(b))
-  }
-
   async function load(signal: AbortSignal) {
     const gen = ++generation
     status = 'loading'
@@ -51,7 +42,7 @@
     try {
       const loaded = await fetchPublicWorks(signal)
       if (gen !== generation || signal.aborted) return
-      works = shelfOrder(loaded)
+      works = loaded
       status = 'ready'
     } catch {
       if (gen !== generation || signal.aborted) return

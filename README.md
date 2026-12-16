@@ -20,7 +20,7 @@ How the reader, the Go service and SubQ Savant fit together, in six drawn diagra
 
 ## The reader today
 
-- **Landing:** hero, Savant explanation and a 19-edition public library shelf with realistic token estimates (the King James Bible shows its 66 books). Single-chapter books such as *A Christmas Carol* sit at the end of the shelf.
+- **Landing:** hero, Savant explanation and a 19-edition public library shelf with realistic token estimates (the King James Bible shows its 66 books).
 - **First open:** *What brings you to this book?* chooses the spoiler limit before any atlas, answer or source renders. *Starting it* restricts Savant to chapter 1; *Read it, or don't mind spoilers* opens the whole work; *Coming back to it* picks a chapter and a recap.
 - **Centre pane:** chapter text is the main surface; the story atlas is one **Read / Atlas** switch away. **Ask the book** sits beside it, and a verified citation opens the exact passage highlighted in the centre pane, with no chapter-text popup.
 - **Ask:** change the single limit at any time with **Savant reads**; raising it never happens silently. **Find phrase** is a local, free passage search.

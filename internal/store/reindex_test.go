@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"strings"
@@ -254,6 +255,105 @@ func TestUpgradeFallbackIndexKeepsWorkWithDerivedData(t *testing.T) {
 				t.Fatalf("%+v", chs)
 			}
 		})
+	}
+}
+
+// ReindexWork is the deliberate operator action for an index the narrow
+// fallback upgrade refuses because derived data names the old ordinals. It
+// drops the materialized chapter-1 cast and supersedes the committed
+// chapter-1 stage rows, but only while the stored index is still one chapter.
+func TestReindexWorkForcesNewSegmentation(t *testing.T) {
+	ctx := t.Context()
+	s := library(t, t.TempDir())
+	src := []byte("Preface.\n\nSTAVE I: Marley's Ghost\n\nOne.\n\nSTAVE II: The First of the Three Spirits\n\nTwo.\n")
+	w, err := s.CreatePublicEdition(ctx, "library", "A Christmas Carol", src)
+	check(t, err)
+	seedOldIndex(t, s, w)
+	// Derived data that keeps UpgradeFallbackIndex away from the work.
+	_, err = s.db.Writer().ExecContext(ctx, `INSERT INTO analyses(id,work_id,owner) VALUES('a1',?,'reader')`, w.ID)
+	check(t, err)
+	_, err = s.db.Writer().ExecContext(ctx, `INSERT INTO evidence(id,analysis_id,through_chapter,status) VALUES('e1','a1',1,'rejected')`)
+	check(t, err)
+	// An exact passage backs the materialized chapter-1 cast, whose stage
+	// revision matches the committed chapter-1 stage row.
+	_, err = s.db.Writer().ExecContext(ctx, `INSERT INTO evidence(id,analysis_id,through_chapter,status,passage)
+ VALUES('e2','a1',1,'exact','{"chapter":1,"original":{"start":1,"end":2},"normalized":{"start":0,"end":1},"highlight":"A"}')`)
+	check(t, err)
+	_, err = s.db.Writer().ExecContext(ctx, `INSERT INTO characters(analysis_id,through_chapter,stable_id,local_key,ordinal,name,unresolved,first_chapter,first_evidence_id,stage_revision)
+ VALUES('a1',1,'ch1','k1',1,'Mina',0,1,'e2',1)`)
+	check(t, err)
+	// Committed stage rows: one stored at through_chapter=1 (the legacy
+	// whole-book limit, now stale), one whole-work row (through 0), and one
+	// uncommitted chapter-1 row that the supersede must leave alone.
+	for _, q := range []string{
+		`INSERT INTO analysis_jobs(id,analysis_id,stage,revision,projection,through_chapter,status) VALUES('j1','a1','beats',1,'{}',1,'committed')`,
+		`INSERT INTO analysis_jobs(id,analysis_id,stage,revision,projection,through_chapter,status) VALUES('j2','a1','overview',2,'{}',0,'committed')`,
+		`INSERT INTO analysis_jobs(id,analysis_id,stage,through_chapter,status) VALUES('j3','a1','scenes',1,'running')`,
+	} {
+		_, err := s.db.Writer().ExecContext(ctx, q)
+		check(t, err)
+	}
+	if cast, err := s.Cast(ctx, "reader", "a1", 1); err != nil || len(cast.Characters) != 1 {
+		t.Fatalf("seeded cast = %+v, %v", cast, err)
+	}
+	if res, err := s.UpgradeFallbackIndex(ctx, w.ID); err != nil || res != IndexKeptForHistory {
+		t.Fatalf("narrow upgrade = %v, %v", res, err)
+	}
+	if shelfCount(t, s, w.ID) != 1 {
+		t.Fatal("narrow upgrade rewrote the index")
+	}
+
+	if _, err := s.ReindexWork(ctx, "someone-else", w.ID); err == nil {
+		t.Fatal("a non-publisher reindexed the work")
+	}
+	d, err := s.ReindexWork(ctx, "library", w.ID)
+	check(t, err)
+	if len(d.Chapters) != 2 || len(d.Volumes) != 1 {
+		t.Fatalf("%d chapters, %d volumes", len(d.Chapters), len(d.Volumes))
+	}
+	if n := shelfCount(t, s, w.ID); n != 2 {
+		t.Fatalf("shelf count %d after reindex", n)
+	}
+	chs, err := s.Chapters(ctx, "reader", w.ID)
+	check(t, err)
+	for i, c := range chs {
+		if c != d.Chapters[i] {
+			t.Fatalf("chapter %d differs: %+v vs %+v", i+1, c, d.Chapters[i])
+		}
+	}
+	// The cast materialized for the old whole-book chapter 1 is gone, so it
+	// cannot be served under the new, smaller chapter 1.
+	if cast, err := s.Cast(ctx, "reader", "a1", 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale cast after reindex = %+v, %v", cast, err)
+	}
+	// The committed chapter-1 stage row is superseded (no revision, pending);
+	// the whole-work row keeps its committed projection and the uncommitted
+	// row is untouched.
+	var revision sql.NullInt64
+	var status string
+	check(t, s.db.Reader().QueryRow(`SELECT revision,status FROM analysis_jobs WHERE id='j1'`).Scan(&revision, &status))
+	if revision.Valid || status != StagePending {
+		t.Fatalf("chapter-1 stage = revision %v status %q", revision, status)
+	}
+	check(t, s.db.Reader().QueryRow(`SELECT revision,status FROM analysis_jobs WHERE id='j2'`).Scan(&revision, &status))
+	if !revision.Valid || revision.Int64 != 2 || status != StageCommitted {
+		t.Fatalf("whole-work stage = revision %v status %q", revision, status)
+	}
+	check(t, s.db.Reader().QueryRow(`SELECT revision,status FROM analysis_jobs WHERE id='j3'`).Scan(&revision, &status))
+	if revision.Valid || status != StageRunning {
+		t.Fatalf("uncommitted stage = revision %v status %q", revision, status)
+	}
+
+	// A second reindex after the rebuild must not supersede the new,
+	// legitimate chapter-1 stage: the stored index is no longer one chapter.
+	_, err = s.db.Writer().ExecContext(ctx, `INSERT INTO analysis_jobs(id,analysis_id,stage,revision,projection,through_chapter,status) VALUES('j4','a1','beats',5,'{}',1,'committed')`)
+	check(t, err)
+	if _, err := s.ReindexWork(ctx, "library", w.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(t, s.db.Reader().QueryRow(`SELECT revision,status FROM analysis_jobs WHERE id='j4'`).Scan(&revision, &status))
+	if !revision.Valid || revision.Int64 != 5 || status != StageCommitted {
+		t.Fatalf("rebuilt chapter-1 stage = revision %v status %q", revision, status)
 	}
 }
 

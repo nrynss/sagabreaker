@@ -41,18 +41,19 @@ func TestOfflineEditions(t *testing.T) {
 			if d.EditionHash != edition.SHA256 || !reflect.DeepEqual(d, pasted) {
 				t.Fatal("identity or segmentation changed")
 			}
-			// Editions whose headings are not "Chapter N" lines (acts,
-			// staves, roman-numeral-only, verse books) segment coarsely
-			// and may carry an uncertain chapter; their manifest
-			// chapter_starts describe CHAPTER-word offsets only, so the
-			// certainty/starts equality assertions are waived for them
-			// (hash/deep-equal/ordinal/containment still apply).
+			// Editions that still carry uncertain chapters: their
+			// contents lists name sections the general grammar does
+			// not segment one-to-one, so the certainty assertion is
+			// waived for them (hash/deep-equal/ordinal/containment
+			// still apply). T9.19's five editions are not among them:
+			// their own heading styles now split them into certain
+			// chapters. Manifest chapter_starts records CHAPTER-word
+			// offsets only, so editions without such lines (the
+			// Bible, the five T9.19 editions) have none and the starts
+			// equality is checked only where the manifest has them.
 			coarse := map[string]bool{
-				"hamlet": true, "the-great-gatsby": true, "huckleberry-finn": true,
-				"a-christmas-carol": true, "the-time-machine": true,
-				"treasure-island": true, "meditations": true,
+				"huckleberry-finn": true, "treasure-island": true,
 				"faraday-as-a-discoverer": true, "bhagavad-gita": true,
-				"holy-bible": true,
 			}[edition.ID]
 			var starts []int
 			for i, c := range d.Chapters {
@@ -61,7 +62,7 @@ func TestOfflineEditions(t *testing.T) {
 				}
 				starts = append(starts, c.Start)
 			}
-			if !coarse && !slices.Equal(starts, edition.ChapterStarts) {
+			if !coarse && len(edition.ChapterStarts) > 0 && !slices.Equal(starts, edition.ChapterStarts) {
 				t.Fatalf("chapter starts %v", starts)
 			}
 			if len(edition.PartStarts) > 0 {

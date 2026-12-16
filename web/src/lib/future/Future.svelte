@@ -19,7 +19,7 @@
       items: [
         {
           title: 'Say where the chapters are',
-          now: 'Some books arrive as one long chapter, because their headings are not ones we recognise: A Christmas Carol, Hamlet, Meditations, The Great Gatsby and The Time Machine. The storyline then puts every scene in chapter 1, and a spoiler limit has nothing to step through.',
+          now: 'Some books arrive as one long chapter, because their headings are not ones we recognise. The storyline then puts every scene in chapter 1, and a spoiler limit has nothing to step through.',
           next: 'When you upload a book, you will see the chapters we found and can choose how to split it: by Stave, Act, Scene, Book or numbered heading, or by marking the breaks yourself, with a preview before anything is saved.',
         },
         {

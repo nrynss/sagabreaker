@@ -84,17 +84,105 @@ func (s *Store) IndexWork(ctx context.Context, owner, workID string) (*ingest.Do
 	if indexed {
 		return d, nil
 	}
+	if err := writeIndex(ctx, tx, key, d); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// writeIndex inserts a parsed document's volumes and chapters for one work
+// inside an existing write transaction.
+func writeIndex(ctx context.Context, tx *sql.Tx, workID string, d *ingest.Document) error {
 	for _, v := range d.Volumes {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO volumes(work_id,ordinal,title,start_byte,end_byte) VALUES(?,?,?,?,?)`,
-			key, v.Ordinal, v.Title, v.Start, v.End); err != nil {
-			return nil, err
+			workID, v.Ordinal, v.Title, v.Start, v.End); err != nil {
+			return err
 		}
 	}
 	for _, c := range d.Chapters {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO chapters(work_id,ordinal,volume,title,start_byte,end_byte,uncertain) VALUES(?,?,?,?,?,?,?)`,
-			key, c.Ordinal, c.Volume, c.Title, c.Start, c.End, c.Uncertain); err != nil {
+			workID, c.Ordinal, c.Volume, c.Title, c.Start, c.End, c.Uncertain); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReindexWork replaces a work's stored volumes and chapters with the current
+// parse of its original, whatever the stored index was. When the stored index
+// was the one-chapter fallback it also drops the chapter-1 materialized cast
+// and supersedes the committed chapter-1 stage rows (see below), because both
+// were made when chapter 1 was the whole book. It is the deliberate operator
+// action for an index the narrow fallback upgrade refuses because derived data
+// names the old ordinals (T9.19): the caller must rebuild the atlas stages
+// afterwards. Only the publisher may reindex a public work, and an erasing
+// work is left alone.
+func (s *Store) ReindexWork(ctx context.Context, owner, workID string) (*ingest.Document, error) {
+	var key string
+	if err := s.db.Reader().QueryRowContext(ctx, `SELECT id FROM works WHERE id=? AND owner=? AND erasing=0`, workID, owner).Scan(&key); err != nil {
+		return nil, err
+	}
+	d, err := s.Document(ctx, owner, key)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginWrite(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	// Only a work still stored as one chapter can have a chapter-1 cast and
+	// stage rows that describe the whole book. Read that before replacing the
+	// index, in this transaction: a second reindex after the rebuild must not
+	// destroy legitimate chapter-1 stages of the new index.
+	var oneChapter bool
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)=1 FROM chapters WHERE work_id=?`, key).Scan(&oneChapter); err != nil {
+		return nil, err
+	}
+	if oneChapter {
+		// The materialized cast at through 1 was built against the whole book.
+		// Delete it, with the detail and scenes layers that reference it, so
+		// Cast at through 1 cannot serve it under the new, smaller chapter 1.
+		// This mirrors the cast invalidation in cast.go: thread_beats and
+		// thread_status carry no foreign key to the cast rows and go by hand;
+		// the rest cascade from their parents. Evidence is shared and stays.
+		for _, q := range []string{
+			`DELETE FROM thread_beats WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
+			`DELETE FROM thread_status WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
+			`DELETE FROM detail_beats WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
+			`DELETE FROM relationship_changes WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
+			`DELETE FROM scenes WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
+			`DELETE FROM continuity_findings WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
+			`DELETE FROM beats WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
+			`DELETE FROM threads WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
+			`DELETE FROM characters WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, key); err != nil {
+				return nil, err
+			}
+		}
+		// A committed stage row at through 1 is stale for the same reason: its
+		// projection was made when chapter 1 was the whole book. Supersede
+		// those rows (whole-work rows at through 0 stay legitimately whole).
+		// Uncommitted rows are left alone; they hold no published projection.
+		if _, err := tx.ExecContext(ctx, `UPDATE analysis_jobs
+			SET revision=NULL, projection=NULL, validated_projection=NULL,
+			status='pending', error='', keel_job_id=''
+			WHERE through_chapter=1 AND revision IS NOT NULL
+			AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`, key); err != nil {
 			return nil, err
 		}
+	}
+	for _, q := range []string{`DELETE FROM chapters WHERE work_id=?`, `DELETE FROM volumes WHERE work_id=?`} {
+		if _, err := tx.ExecContext(ctx, q, key); err != nil {
+			return nil, err
+		}
+	}
+	if err := writeIndex(ctx, tx, key, d); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

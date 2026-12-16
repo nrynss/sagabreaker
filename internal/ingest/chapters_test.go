@@ -11,28 +11,36 @@ import (
 	"github.com/nrynss/sagabreaker/internal/ingest"
 )
 
-// chapters_before_t9_13.json holds every edition's segmentation as captured
-// before the Bible rule existed. T9.13 must leave all of them untouched.
-func TestOtherEditionsSegmentationUnchanged(t *testing.T) {
+// chapters_pinned.json holds every manifest edition's body, volumes (range and
+// title) and chapters: first captured before the Bible rule (T9.13), refreshed
+// for the five editions T9.19 re-split. Any other change is a regression.
+func TestEditionsSegmentationPinned(t *testing.T) {
 	books, err := corpus.Load(os.DirFS("../.."))
 	check(t, err)
-	raw, err := os.ReadFile("testdata/chapters_before_t9_13.json")
+	raw, err := os.ReadFile("testdata/chapters_pinned.json")
 	check(t, err)
 	var golden map[string]struct {
 		Body     [2]int
-		Volumes  int
+		Volumes  [][3]any // start, end, title
 		Chapters [][5]any // start, end, volume, uncertain, title
 	}
 	check(t, json.Unmarshal(raw, &golden))
-	if len(golden) != 17 {
+	if len(golden) != 19 {
 		t.Fatalf("golden covers %d editions", len(golden))
 	}
 	for id, want := range golden {
 		d, err := ingest.Parse(books[id])
 		check(t, err)
-		if [2]int{d.Body.Start, d.Body.End} != want.Body || len(d.Volumes) != want.Volumes || len(d.Chapters) != len(want.Chapters) {
+		if [2]int{d.Body.Start, d.Body.End} != want.Body || len(d.Volumes) != len(want.Volumes) || len(d.Chapters) != len(want.Chapters) {
 			t.Errorf("%s: body %v volumes %d chapters %d", id, d.Body, len(d.Volumes), len(d.Chapters))
 			continue
+		}
+		for i, v := range d.Volumes {
+			w := want.Volumes[i]
+			if float64(v.Start) != w[0] || float64(v.End) != w[1] || v.Title != w[2] {
+				t.Errorf("%s volume %d: %+v, want %v", id, i+1, v, w)
+				break
+			}
 		}
 		for i, c := range d.Chapters {
 			w := want.Chapters[i]

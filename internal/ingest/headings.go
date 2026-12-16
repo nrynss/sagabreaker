@@ -10,6 +10,28 @@ import (
 // A line of prose merely mentioning a chapter is not a heading.
 var heading = regexp.MustCompile(`(?i)^(chapter|part|volume|book)[ \t]+([0-9]+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b(?:[.:—–-].*|[ \t]+[-–—].*)?$`)
 
+// Some editions number their sections without the word "chapter": a stave
+// (A Christmas Carol), an act or scene (Hamlet), "THE FIRST BOOK"
+// (Meditations), or a bare numeral on a line of its own (The Great Gatsby,
+// The Time Machine). Each pattern below is anchored to the whole line and
+// allows a subtitle only after punctuation or a dash, so a prose line that
+// merely begins with "Act" or a number is never a heading. They are tried
+// only when the general grammar found nothing (see segment), so an edition
+// that already splits is untouched.
+const sectionNumeral = `[0-9]+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve`
+
+var (
+	staveHeading = regexp.MustCompile(`(?i)^stave[ \t]+(` + sectionNumeral + `)\b(?:[.:—–-].*|[ \t]+[-–—].*)?$`)
+	actHeading   = regexp.MustCompile(`(?i)^act[ \t]+(` + sectionNumeral + `)\b(?:[.:—–-].*|[ \t]+[-–—].*)?$`)
+	sceneHeading = regexp.MustCompile(`(?i)^scene[ \t]+(` + sectionNumeral + `)\b(?:[.:—–-].*|[ \t]+[-–—].*)?$`)
+	ordinalBook  = regexp.MustCompile(`(?i)^the[ \t]+(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)[ \t]+book$`)
+	// An uppercase Roman or Arabic numeral alone: the conservative context
+	// (blank lines around it, and a 1..N sequence in sectionHeadings) is
+	// what keeps it out of running text. Lowercase Roman is left out on
+	// purpose: "i." is far more often a list item or prose than a chapter.
+	bareNumeral = regexp.MustCompile(`^(?:[0-9]+|[IVXLCDM]+)\.?$`)
+)
+
 type headingLine struct {
 	start   int
 	title   string
@@ -148,6 +170,16 @@ func (d *Document) segment(bookTitle string) {
 		d.Body.Start = headings[0].start
 	} else {
 		headings = d.headings(bookTitle)
+		if len(headings) == 0 {
+			// Section styles are anchored to a line of their own between blank
+			// lines, and a repeated contents list is dropped. A partly matched
+			// list still leaves the sequence out of order, which sectionHeadings
+			// reports so limits through it are not trusted.
+			if sections, uncertain := d.sectionHeadings(); len(sections) > 0 {
+				d.split(sections, uncertain)
+				return
+			}
+		}
 	}
 	// A remaining contents section may name later chapters even inside the
 	// first visible prefix. Keep whole-work access, but distrust chapter limits.
@@ -158,6 +190,12 @@ func (d *Document) segment(bookTitle string) {
 			break
 		}
 	}
+	d.split(headings, uncertain)
+}
+
+// split turns heading lines into volumes and chapters. A non-chapter heading
+// opens a volume; chapters are numbered continuously across volumes.
+func (d *Document) split(headings []headingLine, uncertain bool) {
 	var chapters []headingLine
 	for _, h := range headings {
 		if !h.chapter {
@@ -191,4 +229,210 @@ func (d *Document) segment(bookTitle string) {
 			d.Chapters = append(d.Chapters, Chapter{Range: Range{h.start, end}, Ordinal: len(d.Chapters) + 1, Volume: v.Ordinal, Title: h.title, Uncertain: uncertain})
 		}
 	}
+}
+
+// maxNumeralTitle bounds the short title line that may follow a bare numeral
+// (The Time Machine writes " I." and then "Introduction").
+const maxNumeralTitle = 80
+
+// sectionHeading is a candidate section heading with its style and value.
+type sectionHeading struct {
+	headingLine
+	kind  string // stave, act, scene, book or numeral
+	value int
+}
+
+// sectionHeadings recognises the styles of books that do not number their
+// sections with the word "chapter". It is only consulted when the general
+// grammar found nothing, so every edition that already splits is untouched.
+//
+// Every heading is a line of its own between blank lines: the surrounding
+// blanks are what separate a heading from running text that merely starts
+// with "Act" or a number, and they also reject a normal contents list, whose
+// entries sit on consecutive lines. A bare numeral may instead be followed by
+// one short title line and a blank (The Time Machine). Bare numerals must also
+// form one 1..N sequence in order, which rejects a year or a lone number. A
+// leading list that repeats exactly (a contents list with blank lines between
+// entries) is dropped before that check, so a numeral list repeats cleanly.
+//
+// The second result says a limit through these chapters should be distrusted:
+// the recognised styles do not run in order, so a partially matched contents
+// list may have left a tail folded into the last chapter. Returns nil headings
+// when no style is matched.
+func (d *Document) sectionHeadings() ([]headingLine, bool) {
+	type textLine struct {
+		start int
+		text  string
+	}
+	var all []textLine
+	for l := range lines(d.source, d.Body) {
+		all = append(all, textLine{l.start, strings.TrimSpace(l.text)})
+	}
+	blank := func(i int) bool { return i < 0 || i >= len(all) || all[i].text == "" }
+	var collected []sectionHeading
+	for i, l := range all {
+		if l.text == "" || !blank(i-1) {
+			continue
+		}
+		add := func(chapter bool, kind string, value int) {
+			collected = append(collected, sectionHeading{
+				headingLine: headingLine{start: l.start, title: l.text, chapter: chapter, key: kind + " " + strconv.Itoa(value)},
+				kind:        kind, value: value,
+			})
+		}
+		if m := staveHeading.FindStringSubmatch(l.text); m != nil && blank(i+1) {
+			if n, ok := numeralValue(m[1]); ok {
+				add(true, "stave", n)
+			}
+			continue
+		}
+		if m := actHeading.FindStringSubmatch(l.text); m != nil && blank(i+1) {
+			if n, ok := numeralValue(m[1]); ok {
+				add(false, "act", n)
+			}
+			continue
+		}
+		if m := sceneHeading.FindStringSubmatch(l.text); m != nil && blank(i+1) {
+			if n, ok := numeralValue(m[1]); ok {
+				add(true, "scene", n)
+			}
+			continue
+		}
+		if m := ordinalBook.FindStringSubmatch(l.text); m != nil && blank(i+1) {
+			if n, ok := numeralValue(m[1]); ok {
+				add(true, "book", n)
+			}
+			continue
+		}
+		if bareNumeral.MatchString(l.text) {
+			value, ok := numeralValue(l.text)
+			title := l.text
+			switch {
+			case blank(i + 1):
+			case len(all[i+1].text) <= maxNumeralTitle && blank(i+2):
+				title += " " + all[i+1].text
+			default:
+				ok = false
+			}
+			if ok {
+				collected = append(collected, sectionHeading{
+					headingLine: headingLine{start: l.start, title: title, chapter: true, key: "numeral " + strconv.Itoa(value)},
+					kind:        "numeral", value: value,
+				})
+			}
+		}
+	}
+	// A contents list with a blank line between entries would pass the line
+	// rules above. When the whole list repeats exactly, keep the second copy.
+	if n := len(collected); n >= 4 && n%2 == 0 {
+		half := n / 2
+		same := true
+		for i := 0; i < half && same; i++ {
+			same = collected[i].key == collected[i+half].key
+		}
+		if same {
+			collected = collected[half:]
+			d.Body.Start = collected[0].start
+		}
+	}
+	// A bare numeral is a heading only when the whole set is one increasing
+	// 1..N sequence: two or more sections, in order, none skipped.
+	var numerals []int
+	for _, s := range collected {
+		if s.kind == "numeral" {
+			numerals = append(numerals, s.value)
+		}
+	}
+	sequence := len(numerals) >= 2
+	for i, value := range numerals {
+		if value != i+1 {
+			sequence = false
+			break
+		}
+	}
+	var found []sectionHeading
+	for _, s := range collected {
+		if s.kind == "numeral" && !sequence {
+			continue
+		}
+		found = append(found, s)
+	}
+	// The styles must run in order. A partially matched contents list leaves a
+	// duplicate or a jump, so the last chapter may hide an unparsed tail and a
+	// limit through it is not trusted.
+	uncertain := !sectionsInOrder(found)
+	out := make([]headingLine, len(found))
+	for i := range found {
+		out[i] = found[i].headingLine
+	}
+	return out, uncertain
+}
+
+// sectionsInOrder reports whether the stave, act, scene and book headings each
+// run 1, 2, 3... (scenes restart inside every act). Bare numerals are checked
+// separately, as one sequence, in sectionHeadings.
+func sectionsInOrder(found []sectionHeading) bool {
+	act, scene, stave, book := 0, 0, 0, 0
+	for _, s := range found {
+		switch s.kind {
+		case "stave":
+			if s.value != stave+1 {
+				return false
+			}
+			stave = s.value
+		case "act":
+			if s.value != act+1 {
+				return false
+			}
+			act, scene = s.value, 0
+		case "scene":
+			if s.value != scene+1 {
+				return false
+			}
+			scene = s.value
+		case "book":
+			if s.value != book+1 {
+				return false
+			}
+			book = s.value
+		}
+	}
+	return true
+}
+
+// numberWords reads the word numerals and ordinals the heading patterns allow.
+var numberWords = map[string]int{
+	"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+	"seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+	"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6,
+	"seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10, "eleventh": 11, "twelfth": 12,
+}
+
+// numeralValue reads a numeral as a positive number: Arabic digits, a number
+// word, or a Roman numeral (right to left, subtracting a smaller symbol before
+// a larger one).
+func numeralValue(text string) (int, bool) {
+	s := strings.TrimSuffix(text, ".")
+	if n, err := strconv.Atoi(s); err == nil {
+		return n, n > 0
+	}
+	if n, ok := numberWords[strings.ToLower(s)]; ok {
+		return n, true
+	}
+	values := map[byte]int{'I': 1, 'V': 5, 'X': 10, 'L': 50, 'C': 100, 'D': 500, 'M': 1000}
+	upper := strings.ToUpper(s)
+	total, previous := 0, 0
+	for i := len(upper) - 1; i >= 0; i-- {
+		v, ok := values[upper[i]]
+		if !ok {
+			return 0, false
+		}
+		if v < previous {
+			total -= v
+		} else {
+			total += v
+			previous = v
+		}
+	}
+	return total, total > 0
 }

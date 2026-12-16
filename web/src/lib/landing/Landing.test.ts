@@ -237,7 +237,7 @@ it('features the Bible with a labelled estimate, not a byte count', async () => 
   expect(screen.getByText(/est\. ~1,445,526 tokens \(36% of 4M, estimate\)/)).toBeTruthy()
 })
 
-it('puts A Christmas Carol last on the shelf and keeps the rest in order', async () => {
+it('keeps the shelf in the order the server returns, single-chapter books included', async () => {
   const carol = {
     id: 'e'.repeat(32),
     title: 'A Christmas Carol in Prose; Being a Ghost Story of Christmas',
@@ -251,5 +251,5 @@ it('puts A Christmas Carol last on the shelf and keeps the rest in order', async
   const titles = [...document.querySelectorAll('article.card h3')]
     .map((h) => h.textContent?.trim() ?? '')
     .filter((t) => shelfTitles.has(t))
-  expect(titles).toEqual([...shelfWorks.map((w) => w.title), carol.title])
+  expect(titles).toEqual([carol.title, ...shelfWorks.map((w) => w.title)])
 })
