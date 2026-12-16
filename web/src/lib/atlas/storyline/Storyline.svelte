@@ -13,6 +13,7 @@
     fixtureStorylineData,
   } from './fixtures'
   import { hasStoredChildren, visibleBeats } from './expansion'
+  import { svgDataUrl, type AtlasIllustration } from '../illustrations/api'
   import {
     sliceStorylineData,
     type AtlasBeat,
@@ -34,6 +35,7 @@
     selectedBeatId: controlledBeatId,
     onSelectionChange,
     scopeKey,
+    portraits = [],
   }: {
     source?: StorylineSource
     data?: StorylineData
@@ -54,6 +56,8 @@
     // Scope identity from the explorer: changing it clears local
     // selection/expansion so no previous-scope label can linger.
     scopeKey?: string
+    // Drawn portraits by character, shown beside the lane list.
+    portraits?: AtlasIllustration[]
   } = $props()
 
   const VIEW_WIDTH = 720
@@ -63,6 +67,21 @@
   const ROW = 28
   const BOTTOM = 26
   const COLORS = ['var(--rust)', 'var(--teal)', 'var(--gold)', 'var(--accent)', 'var(--dim)']
+
+  // Portraits drawn for the cast, keyed by character. Rendered as tiny
+  // images beside the lane list's names (decorative there: the name is
+  // the label; the full caption lives in the explorer's portrait list).
+  const portraitByCharacter = $derived.by(() => {
+    const map = new Map<string, AtlasIllustration>()
+    for (const p of portraits) {
+      if (p.character_id) map.set(p.character_id, p)
+    }
+    return map
+  })
+  function portraitSrc(characterId: string): string | null {
+    const p = portraitByCharacter.get(characterId)
+    return p ? svgDataUrl(p.svg) : null
+  }
 
   let status = $state<'loading' | 'ready' | 'empty' | 'error'>('loading')
   let storyData = $state<StorylineData | null>(null)
@@ -719,6 +738,9 @@
                 aria-hidden="true"
                 style:background={colorByCharacter.get(character.characterId) ?? COLORS[i % COLORS.length]}
               ></span>
+              {#if portraitSrc(character.characterId)}
+                <img class="char-portrait" src={portraitSrc(character.characterId)} alt="" aria-hidden="true" />
+              {/if}
               <span>{character.name}</span>
               {#if character.pinned}<span class="tag">pinned</span>{/if}
               {#if !character.visible}<span class="tag">not shown</span>{/if}
@@ -903,6 +925,14 @@
     height: 10px;
     border-radius: 50%;
     flex: none;
+  }
+  .char-portrait {
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+    object-fit: cover;
+    flex: none;
+    border: 1px solid var(--line);
   }
   .tag {
     font-size: 11px;

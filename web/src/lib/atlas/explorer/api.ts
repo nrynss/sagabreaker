@@ -47,7 +47,7 @@ export interface MentionCastEntry {
   name: string
   aliases?: (string | AtlasAlias)[]
   unresolved?: boolean
-  /** Earliest telling chapter, preserved for constellation depth (T7.4). */
+  /** Earliest telling chapter, preserved for cast ordering. */
   first_chapter?: number
 }
 

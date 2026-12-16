@@ -6,9 +6,15 @@
   import type { RelationTransition } from '../relationships/fold'
   import Chronology from '../chronology/Chronology.svelte'
   import RelationshipExport from '../chronology/RelationshipExport.svelte'
-  import Constellation from '../constellation/Constellation.svelte'
   import AnswerMentions from './AnswerMentions.svelte'
   import { missingChapters } from '../../api/questions'
+  import Illustration from '../illustrations/Illustration.svelte'
+  import Portraits from '../illustrations/Portraits.svelte'
+  import {
+    sceneForChapter,
+    type AtlasIllustration,
+    type IllustrationsData,
+  } from '../illustrations/api'
   import {
     overviewCastCharacters,
     resolveMentionsLocal,
@@ -39,6 +45,7 @@
     relationsLoading = false,
     status = 'ready',
     error = '',
+    illustrations,
   }: {
     explorer: ExplorerStore
     data?: ExplorerData
@@ -63,6 +70,8 @@
     relationsLoading?: boolean
     status?: 'loading' | 'ready' | 'empty' | 'error'
     error?: string
+    /** Whole-book drawings at the scope; empty under any limit by the server. */
+    illustrations?: IllustrationsData
   } = $props()
 
   // Demo default mirrors Storyline's own fixture default, so the
@@ -84,9 +93,8 @@
   )
   const visibleCast = $derived(visibleCastCharacters(scopedData))
   // Honest empty states: hide Storyline and Relationships (plus
-  // Export and Constellation) on real books when no scenes or
-  // transitions exist for this release. The fixture demo (no `data`
-  // prop) keeps its panels.
+  // Export) on real books when no scenes or transitions exist for
+  // this release. The fixture demo (no `data` prop) keeps its panels.
   const hideStoryline = $derived(data !== undefined && scopedData.scenes.length === 0)
   const hideRelationships = $derived(data !== undefined && transitionsList.length === 0)
 
@@ -133,6 +141,13 @@
   const currentChapter1 = $derived(
     explorer.chapter ?? (chapter !== undefined ? chapter + 1 : undefined),
   )
+  // The scene told in the current chapter, drawn from the whole book.
+  // The server already returns nothing under a limit, so this never
+  // needs a client-side spoiler decision.
+  const chapterScene = $derived(sceneForChapter(illustrations, currentChapter1 ?? 1))
+  function openIllustration(il: AtlasIllustration) {
+    handleOpen({ chapter: il.chapter, quote: il.quote, passage: il.passage })
+  }
 
   const STAGE_LABELS: Record<string, string> = {
     overview: 'Overview',
@@ -471,7 +486,16 @@
         </section>
       {/if}
 
+<<<<<<< HEAD
       {#if !hideStoryline}
+=======
+      {#if chapterScene}
+        <section class="chapter-scene" aria-label={`Scene for chapter ${chapterScene.chapter}`}>
+          <Illustration illustration={chapterScene} onOpen={openIllustration} />
+        </section>
+      {/if}
+
+>>>>>>> codex/t9-20-illustrations
       <Storyline
         data={scopedData}
         partial={false}
@@ -482,6 +506,13 @@
         onSelectionChange={handleStorylineSelection}
         scopeKey={scopeKey}
         onOpenSource={handleOpen}
+        portraits={illustrations?.portraits ?? []}
+      />
+
+      <Portraits
+        portraits={illustrations?.portraits ?? []}
+        selectedCharacterId={explorer.selectedCharacterId}
+        onOpen={openIllustration}
       />
       {/if}
 
@@ -519,19 +550,6 @@
         scenes={scopedData.scenes}
         slider={explorer.slider}
         scopeKey={scopeKey}
-      />
-
-      <!-- T7.4: opt-in 3D constellation over the same scoped cast,
-           transitions and slider. Three.js loads lazily on explicit
-           open only; the static fallback keeps the panel usable
-           without WebGL. -->
-      <Constellation
-        characters={visibleCast}
-        transitions={transitionsList}
-        scenes={scopedData.scenes}
-        slider={explorer.slider}
-        scopeKey={scopeKey}
-        throughChapter={partial ? partialThroughChapter : 0}
       />
       {/if}
 
@@ -626,6 +644,13 @@
   }
   .stages {
     margin-top: 12px;
+  }
+  .chapter-scene {
+    margin: 14px 0 18px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--ground);
   }
   .stages h3 {
     font-size: 15px;

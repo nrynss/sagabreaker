@@ -405,16 +405,16 @@ func TestStageStatusesAggregateCommittedAndPending(t *testing.T) {
 	for _, st := range ordered {
 		order = append(order, st.Stage)
 	}
-	wantOrder := []string{"overview", "beats", "scenes", "continuity"}
+	wantOrder := []string{"overview", "beats", "scenes", "continuity", "illustrations"}
 	if len(order) != len(wantOrder) {
 		t.Fatalf("stage order = %v, want %v", order, wantOrder)
 	}
 	for i := range wantOrder {
 		if order[i] != wantOrder[i] {
-			t.Fatalf("stage order = %v, want %v (continuity last, stable)", order, wantOrder)
+			t.Fatalf("stage order = %v, want %v (known stages in stable order)", order, wantOrder)
 		}
 	}
-	for _, stage := range []string{"overview", "beats", "scenes", "continuity"} {
+	for _, stage := range []string{"overview", "beats", "scenes", "continuity", "illustrations"} {
 		if got[stage].Status != store.StagePending {
 			t.Fatalf("empty %s = %+v, want pending", stage, got[stage])
 		}

@@ -173,6 +173,7 @@ func (a *AtlasAPI) registerRoutes(routes *http.ServeMux, create http.Handler) {
 	routes.HandleFunc("GET "+atlasSessionBase+"/scenes/{id}", a.scene)
 	routes.HandleFunc("GET "+atlasSessionBase+"/relations", a.relations)
 	routes.HandleFunc("GET "+atlasSessionBase+"/continuity", a.continuity)
+	routes.HandleFunc("GET "+atlasSessionBase+"/illustrations", a.illustrations)
 	if a.provisionHandler != nil {
 		routes.Handle("POST /works/{work}/sessions/{session}/analyses", a.provisionHandler)
 	} else {
@@ -577,6 +578,42 @@ func (a *AtlasAPI) continuity(w http.ResponseWriter, r *http.Request) {
 		findings = []atlas.ContinuityFindingView{}
 	}
 	respond(w, http.StatusOK, map[string]any{"findings": findings})
+}
+
+// illustrations returns the whole-book scene drawings and character
+// portraits recorded at the session's own limit (T9.20). The layer is
+// whole-book only: under any limit both lists are empty, because a
+// drawing made from the whole book may show what the reader has not
+// reached. Stored-result read: no provider call.
+func (a *AtlasAPI) illustrations(w http.ResponseWriter, r *http.Request) {
+	who, scope, ok := a.sessionScope(w, r)
+	if !ok {
+		return
+	}
+	analysisID, _, ok := a.queryAnalysis(w, r, who, scope)
+	if !ok {
+		return
+	}
+	view, err := a.atlas.ListIllustrations(r.Context(), who, analysisID, scope.Through)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			respond(w, http.StatusOK, atlas.IllustrationsView{
+				Through:   scope.Through,
+				Scenes:    []atlas.IllustrationView{},
+				Portraits: []atlas.IllustrationView{},
+			})
+			return
+		}
+		fail(w, err)
+		return
+	}
+	if view.Scenes == nil {
+		view.Scenes = []atlas.IllustrationView{}
+	}
+	if view.Portraits == nil {
+		view.Portraits = []atlas.IllustrationView{}
+	}
+	respond(w, http.StatusOK, view)
 }
 
 func (a *AtlasAPI) scene(w http.ResponseWriter, r *http.Request) {

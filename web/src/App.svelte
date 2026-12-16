@@ -86,6 +86,13 @@
   } from './lib/continuity/api'
   import { fixtureContinuityForThrough } from './lib/continuity/fixtures'
   import {
+    fetchIllustrations,
+    illustrationMatch,
+    sceneForChapter,
+    type AtlasIllustration,
+    type IllustrationsData,
+  } from './lib/atlas/illustrations/api'
+  import {
     changeLimit,
     estimateTokens,
     TOO_LONG_MESSAGE,
@@ -1153,9 +1160,43 @@
       })
     return () => controller.abort()
   })
+  // Whole-book illustrations (T9.20): one stored GET at the current
+  // scope, no inference. The peek's whole-book session is the only
+  // scope that can return drawings; a limited session returns empties
+  // from the server, so no client-side spoiler gate is needed here.
+  let illustrationsSeq = 0
+  $effect(() => {
+    const work = peekActive && peekWork ? peekWork : remote
+    const analysisId = peekActive && peekWork ? peekAnalysisId : remoteAnalysisId
+    const gated = spoilersGated
+    illustrationsData = null
+    if (!work || !analysisId || gated) return
+    const controller = new AbortController()
+    const seq = ++illustrationsSeq
+    const scope = explorerScopeKey
+    fetchIllustrations(work, analysisId, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted && seq === illustrationsSeq && scope === explorerScopeKey)
+          illustrationsData = data
+      })
+      .catch(() => {
+        if (!controller.signal.aborted && seq === illustrationsSeq && scope === explorerScopeKey)
+          illustrationsData = null
+      })
+    return () => controller.abort()
+  })
   let recapData = $state<Recap | null>(null)
   let recapBusy = $state(false)
   let recapError = $state('')
+  // Whole-book illustrations (T9.20): chapter scenes and character
+  // portraits, read from the stored GET. Under any reading limit the
+  // server returns empty lists by design, so this state is simply the
+  // empty picture there; the peek's whole-book scope can show them.
+  let illustrationsData = $state<IllustrationsData | null>(null)
+  function openIllustration(il: AtlasIllustration) {
+    const match = illustrationMatch(il, book.chapters.length)
+    if (match) void read(match.index, match)
+  }
   // Continuity findings (T7.1): read-only tentative cards at the
   // current scope. Demo mode derives the deterministic fixture at
   // the scope; a host with a real analysis_id reads the stored
@@ -1746,6 +1787,8 @@
       onScroll={() => saveReadingPlace(true)}
       {settings}
       onSettingsChange={updateSettings}
+      illustration={illustrationsData ? sceneForChapter(illustrationsData, chapter + 1) : null}
+      onOpenIllustration={openIllustration}
     />
     <main
       bind:this={center}
@@ -1855,6 +1898,7 @@
           onRequestDetail={remote ? handleRequestDetail : undefined}
           onStartExtraction={remote ? startExtraction : undefined}
           relationsLoading={peekActive ? peekBusy : relationsLoading}
+          illustrations={illustrationsData ?? undefined}
           openSource={(target) => {
             const match = storylineMatchForTarget(target, book.chapters.length)
             if (match) void read(match.index, match)
