@@ -3,6 +3,8 @@
   import type { DisplayBlock } from './reflow'
   import ReadingSettings from './ReadingSettings.svelte'
   import type { ReadingSettings as Settings } from './reading-settings'
+  import Illustration from '../atlas/illustrations/Illustration.svelte'
+  import type { AtlasIllustration } from '../atlas/illustrations/api'
 
   let {
     title,
@@ -22,6 +24,8 @@
     id,
     tabPanel = false,
     scrollElement = $bindable<HTMLElement>(),
+    illustration = null,
+    onOpenIllustration,
   }: {
     id?: string
     tabPanel?: boolean
@@ -40,6 +44,9 @@
     onNext: () => void
     onScroll?: (event: Event) => void
     scrollElement?: HTMLElement
+    /** Whole-book scene for this chapter; null renders nothing. */
+    illustration?: AtlasIllustration | null
+    onOpenIllustration?: (illustration: AtlasIllustration) => void
   } = $props()
 </script>
 
@@ -74,6 +81,11 @@
       </div>
     </div>
   </div>
+  {#if illustration && !hidden}
+    <div class="chapter-illustration">
+      <Illustration {illustration} onOpen={onOpenIllustration} />
+    </div>
+  {/if}
   <div class="reading-text">
     {#if showTitle}<h2>{title}</h2>{/if}
     {#if error}
@@ -99,3 +111,9 @@
     {/if}
   </div>
 </section>
+
+<style>
+  .chapter-illustration {
+    margin: 0 0 18px;
+  }
+</style>

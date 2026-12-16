@@ -2639,7 +2639,7 @@ the deploy; precompute accounting below).
   empty copy says extraction "hasn't run for this edition yet"
   when the stage has not committed (committed-but-empty keeps
   the plain copy); the `continuity` stage label exists;
-  Relationships/Export/Constellation panels are hidden entirely
+  Relationships/Export panels are hidden entirely
   (one honest line) for remote scopes with no transitions;
   chronology disables Story mode with a reason when no beat
   asserts story-time and drops the duplicate unknown pill;

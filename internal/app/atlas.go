@@ -35,10 +35,56 @@ import (
 type fixtureTransport struct{}
 
 var (
-	fixtureRangeRe = regexp.MustCompile(`Bounded detail request: chapters (\d+)-(\d+)`)
-	fixtureCharRe  = regexp.MustCompile(`(char\d+) = \S+ "([^"]+)" first chapter (\d+)`)
-	fixtureHeadRe  = regexp.MustCompile(`(?m)^Chapter \d+`)
+	fixtureRangeRe        = regexp.MustCompile(`Bounded detail request: chapters (\d+)-(\d+)`)
+	fixtureIllustrationRe = regexp.MustCompile(`Whole-book illustration request: chapters (\d+)-(\d+)`)
+	fixtureCharRe         = regexp.MustCompile(`(char\d+) = \S+ "([^"]+)" first chapter (\d+)`)
+	fixtureHeadRe         = regexp.MustCompile(`(?m)^Chapter \d+`)
+	fixtureHeadingLineRe  = regexp.MustCompile(`(?m)^Chapter \d+[^\n]*\n?`)
 )
+
+// fixtureSegment returns the source segment for one chapter (segment 0 is
+// any preamble, counted only when the range starts at chapter 1 and the book
+// has no Chapter 1 heading at the top).
+func fixtureSegment(source string, chapter int) string {
+	heads := fixtureHeadRe.FindAllStringIndex(source, -1)
+	if len(heads) == 0 {
+		return source
+	}
+	if chapter < 1 || chapter > len(heads) {
+		return ""
+	}
+	end := len(source)
+	if chapter < len(heads) {
+		end = heads[chapter][0]
+	}
+	return source[heads[chapter-1][0]:end]
+}
+
+// fixtureExactSentence returns the first sentence of segment that is an
+// exact substring of source (after the same last-line strip the beat
+// fixture uses), or "".
+func fixtureExactSentence(source, segment string) string {
+	for _, sentence := range strings.Split(segment, ". ") {
+		s := strings.TrimSpace(sentence)
+		if i := strings.LastIndex(s, "\n"); i >= 0 {
+			s = strings.TrimSpace(s[i+1:])
+		}
+		if s == "" || len(s) > 2048 {
+			continue
+		}
+		quote := s
+		if !strings.HasSuffix(quote, ".") {
+			quote += "."
+		}
+		if strings.Contains(source, quote) {
+			return quote
+		}
+		if strings.Contains(source, s) {
+			return s
+		}
+	}
+	return ""
+}
 
 func fixtureBeatCandidate(input string) string {
 	var in struct{ Source, Task string }
@@ -52,25 +98,7 @@ func fixtureBeatCandidate(input string) string {
 	}
 	lo := rangeMatch[1]
 	ref, name := charMatch[1], charMatch[2]
-	// Segment the source at chapter headings and take the segment
-	// for the requested first chapter (segment 0 is any preamble,
-	// counted only when the range starts at chapter 1 and the book
-	// has no Chapter 1 heading at the top).
-	heads := fixtureHeadRe.FindAllStringIndex(in.Source, -1)
-	segment := ""
-	if len(heads) == 0 {
-		segment = in.Source
-	} else {
-		idx := 0
-		fmt.Sscanf(lo, "%d", &idx)
-		if idx >= 1 && idx <= len(heads) {
-			end := len(in.Source)
-			if idx < len(heads) {
-				end = heads[idx][0]
-			}
-			segment = in.Source[heads[idx-1][0]:end]
-		}
-	}
+	segment := fixtureSegment(in.Source, mustInt(lo))
 	if segment == "" {
 		return `{"beats":[],"events":[],"thread_links":[],"thread_updates":[]}`
 	}
@@ -145,6 +173,48 @@ func mustInt(s string) int {
 	return n
 }
 
+// fixtureIllustrationSVG is the canned drawing for offline demos: a plain,
+// allowlisted SVG (the cleaner still runs on it).
+const fixtureIllustrationSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><rect width="320" height="200" fill="#f3eee4"/><circle cx="80" cy="80" r="34" fill="#b5651d"/><path d="M20 160 L160 70 L300 160" fill="none" stroke="#33414a" stroke-width="3"/><text x="12" y="190" font-family="Literata" font-size="13">A scene from the book</text></svg>`
+
+// fixtureIllustrationsCandidate builds one grounded scene for the first
+// requested chapter from the request itself: the chapter's first exact
+// sentence, which the atlas resolves like any other quote. Without such a
+// sentence it returns the empty candidate (nothing is invented).
+func fixtureIllustrationsCandidate(input string) string {
+	empty := `{"scenes":[],"portraits":[]}`
+	var in struct{ Source, Task string }
+	if json.Unmarshal([]byte(input), &in) != nil {
+		return empty
+	}
+	m := fixtureIllustrationRe.FindStringSubmatch(in.Task)
+	if m == nil {
+		return empty
+	}
+	chapter := mustInt(m[1])
+	segment := fixtureSegment(in.Source, chapter)
+	if segment == "" {
+		return empty
+	}
+	segment = fixtureHeadingLineRe.ReplaceAllString(segment, "")
+	quote := fixtureExactSentence(in.Source, segment)
+	if quote == "" {
+		return empty
+	}
+	cand := map[string]any{
+		"scenes": []any{map[string]any{
+			"key": "fixture-s1", "chapter": chapter, "caption": "A scene from the book",
+			"svg": fixtureIllustrationSVG, "quote": quote, "before": "", "after": "", "character_ref": "",
+		}},
+		"portraits": []any{},
+	}
+	raw, err := json.Marshal(cand)
+	if err != nil {
+		return empty
+	}
+	return string(raw)
+}
+
 func (fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	body, err := io.ReadAll(r.Body)
 	_ = r.Body.Close()
@@ -177,6 +247,8 @@ func (fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		text = `{"scenes":[],"relations":[]}`
 	case "beats":
 		text = fixtureBeatCandidate(probe.Input)
+	case "illustrations":
+		text = fixtureIllustrationsCandidate(probe.Input)
 	default:
 		// Unknown extraction schemas fail validation downstream
 		// rather than being silently answered here.

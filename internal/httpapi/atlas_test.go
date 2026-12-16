@@ -17,6 +17,7 @@ import (
 
 	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/atlas"
+	"github.com/nrynss/sagabreaker/internal/evidence"
 	"github.com/nrynss/sagabreaker/internal/savant"
 	"github.com/nrynss/sagabreaker/internal/store"
 )
@@ -371,6 +372,80 @@ func TestAtlasContinuityRoute(t *testing.T) {
 	f.req(t, f.cookie, "GET", f.atlasPath(f.sessionID)+"/continuity?analysis_id=unknown", "", 404, nil)
 	if f.ft.count() != calls {
 		t.Fatalf("GET continuity dispatched provider calls: %d -> %d", calls, f.ft.count())
+	}
+}
+
+// T9.20: the illustrations GET serves the stored whole-book drawings at
+// the session limit, hides them entirely under a limit, maps unknown
+// analyses to 404, and never calls the provider on read.
+func TestAtlasIllustrationsRoute(t *testing.T) {
+	f := setupAtlas(t)
+	ov := f.seedOverview(t, f.sessionID)
+	const sceneSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="#eee"/><circle cx="10" cy="10" r="6" fill="#b5651d"/></svg>`
+	mina := charByName(t, ov, "Mina")
+	rec := store.IllustrationsRecord{StageRevision: 1, Illustrations: []store.IllustrationRecord{
+		{
+			StableID: "ill_route_1", LocalKey: "s1", Ordinal: 0, Kind: store.IllustrationScene, Chapter: 1,
+			Caption: "Mina opens the ferry office", SVG: sceneSVG,
+			Quote: evidence.Candidate{Quote: "Mina opened the ferry office for the first time in eleven years.", Chapter: 1},
+		},
+		{
+			StableID: "ill_route_2", LocalKey: "s2", Ordinal: 1, Kind: store.IllustrationScene, Chapter: 2,
+			Caption: "The six-passenger entry", SVG: sceneSVG,
+			Quote: evidence.Candidate{Quote: "On the final crossing of the Heron, exactly six passengers came home.", Chapter: 2},
+		},
+		{
+			StableID: "ill_route_3", LocalKey: "s3", Ordinal: 2, Kind: store.IllustrationScene, Chapter: 3,
+			Caption: "The name revealed", SVG: sceneSVG,
+			Quote: evidence.Candidate{Quote: "My name is Lúcia Vale.", Chapter: 3},
+		},
+		{
+			StableID: "por_route_1", LocalKey: "p1", Ordinal: 3, Kind: store.IllustrationPortrait, Chapter: 2,
+			Caption: "Mina with the bell book", SVG: sceneSVG, CharacterID: mina.ID,
+			Quote: evidence.Candidate{Quote: "On the final crossing of the Heron, exactly six passengers came home.", Chapter: 2},
+		},
+	}}
+	if _, err := f.db.UpsertIllustrations(t.Context(), f.owner, f.analysisID, 0, 3, rec); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.ft.count()
+
+	w := f.req(t, f.cookie, "GET", f.atlasPath(f.sessionID)+"/illustrations?analysis_id="+f.analysisID, "", 200, nil)
+	out := read[atlas.IllustrationsView](t, w)
+	if len(out.Scenes) != 3 || len(out.Portraits) != 1 || !out.Complete {
+		t.Fatalf("illustrations = %+v, want three scenes, one portrait and complete", out)
+	}
+	for i, sc := range out.Scenes {
+		if sc.Chapter != i+1 {
+			t.Fatalf("scene %d = chapter %d, want strictly chapter-ascending", i, sc.Chapter)
+		}
+	}
+	if !strings.HasPrefix(out.Scenes[0].ID, "ill_") || !strings.HasPrefix(out.Portraits[0].ID, "por_") {
+		t.Fatalf("IDs = %q / %q, want Go-derived ill_/por_ seeds", out.Scenes[0].ID, out.Portraits[0].ID)
+	}
+	if out.Scenes[0].Passage == nil || out.Portraits[0].CharacterName != "Mina" || out.Portraits[0].SVG != sceneSVG {
+		t.Fatalf("illustration view incomplete: %+v", out)
+	}
+	f.req(t, f.cookie, "GET", f.atlasPath(f.sessionID)+"/illustrations?analysis_id=unknown", "", 404, nil)
+
+	// Under a limit the layer is the empty picture, never a whole-book
+	// drawing that may show what the reader has not reached.
+	limited, err := f.db.CreateSession(t.Context(), f.owner, f.workID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.ChangeLimit(t.Context(), f.owner, limited, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	f.seedOverview(t, limited)
+	calls = f.ft.count()
+	w = f.req(t, f.cookie, "GET", f.atlasPath(limited)+"/illustrations?analysis_id="+f.analysisID, "", 200, nil)
+	limitedView := read[atlas.IllustrationsView](t, w)
+	if len(limitedView.Scenes) != 0 || len(limitedView.Portraits) != 0 {
+		t.Fatalf("restricted illustrations leaked: %+v", limitedView)
+	}
+	if f.ft.count() != calls {
+		t.Fatalf("GET illustrations dispatched provider calls: %d -> %d", calls, f.ft.count())
 	}
 }
 

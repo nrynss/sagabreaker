@@ -20,6 +20,7 @@
     explorer,
     data,
     scopeKey = 'fixture-atlas',
+    illustrations,
   }: {
     chapter: number
     // Real scoped atlas data (already limited server-side by the
@@ -44,6 +45,7 @@
     // A caller that does not supply one gets a local instance.
     explorer?: ExplorerStore
     scopeKey?: string
+    illustrations?: import('./atlas/illustrations/api').IllustrationsData
   } = $props()
 
   const localExplorer = createExplorerStore('')
@@ -145,6 +147,7 @@
   {onRequestDetail}
   {onStartExtraction}
   {relationsLoading}
+  {illustrations}
   onOpenSource={(target) => {
     if (target.chapter < 1) return
     if (openSource) openSource(target)

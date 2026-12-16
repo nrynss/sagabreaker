@@ -166,6 +166,7 @@ client when present.
 | `GET …/atlas/scenes?analysis_id=…` | All recorded scenes at the limit (empty list when absent) |
 | `GET …/atlas/scenes/{id}?analysis_id=…` | One scene |
 | `GET …/atlas/relations?analysis_id=…[&as_of_scene={id}\|as_of_chapter={n}]` | Folded relationships as of a scene/chapter, or current |
+| `GET …/atlas/illustrations?analysis_id=…` | Whole-book scene drawings and character portraits (empty under a limit) |
 | `POST …/atlas/resolve-mentions` | Resolve names in answer text to cast IDs (below) |
 | `POST …/atlas/detail` | Promote selected-chapter detail (below) |
 | `GET …/atlas/detail/{jobId}` | Detail job snapshot |
@@ -212,7 +213,8 @@ than serving a mixed-generation picture.
 ### Stage status
 
 `stages` has one entry per stage name — always `overview`, `beats`,
-`scenes`, in that order, plus any other stage present in the store:
+`scenes`, `continuity`, `illustrations`, in that order, plus any other
+stage present in the store:
 
 ```jsonc
 { "stage": "scenes", "status": "pending", "through_chapter": 2,
@@ -339,6 +341,48 @@ service-level guard (`analysis.DetailService.PublishStageScoped`)
 enforces the same binding for direct callers: a stage row from a
 different work, analysis, session or generation is rejected with
 the snapshot revision unchanged.
+
+## Illustrations (T9.20)
+
+`GET …/atlas/illustrations?analysis_id=…` serves the stored whole-book
+drawings at the session's limit:
+
+```jsonc
+{ "through_chapter": 0, "complete": true,
+  "scenes": [ { "id": "ill_…", "kind": "scene", "chapter": 2,
+                "caption": "Mina reads the bell book aloud",
+                "svg": "<svg …>", "quote": "…", "evidence_id": "…",
+                "passage": { /* original/normalized range, highlight */ } } ],
+  "portraits": [ { "id": "por_…", "kind": "portrait",
+                   "character_id": "…", "character_name": "Mina", … } ] }
+```
+
+- **Whole-book only.** The layer is recorded and read only at
+  `through_chapter = 0`. Under any limit both lists are empty (200,
+  never an error): a scene drawn from the whole book may show something
+  the reader has not reached, so there is no limit-safe version yet.
+- **One scene per unit.** A unit is a chapter; for a document with more
+  than 200 chapters it is the volume (Part/Book/Volume), so the
+  Mahabharata or the Bible gets one scene per part instead of hundreds.
+  If a long book has no volume headings, the whole book is one unit and
+  gets one scene. Chapters are batched ten units per stage call, each
+  call receiving the whole book as its cached source prefix.
+- **Short replies are completed, never published short.** When a batch
+  omits a unit, that unit is retried alone (one bounded retry per
+  missing unit, required in the retry's reply). If the retry also omits
+  it, the run fails naming the unit and the incomplete scene set is
+  hidden (`complete: false`) rather than served as if it were the
+  book. Portraits get one portraits-only retry and are best effort
+  after that.
+- **Cleaned before stored.** Model SVG passes a Go allowlist cleaner
+  (drawing elements only; no script/style/foreignObject/image/use,
+  no event attributes, no external `href`, `url()` only to a gradient id
+  in the same document; size, element, attribute and depth caps). The web
+  client renders it through `<img src="data:image/svg+xml;base64,…">`,
+  never `innerHTML`, with the caption as alt text.
+- **Verified quotes.** Every drawing's quote resolves exact inside the
+  whole book (same evidence rules as other stages); a drawing whose
+  quote does not resolve is dropped and leaves no row.
 
 ## Mention resolution
 

@@ -125,8 +125,8 @@
       body: 'A recap at your stopping point, with an evidence button on each statement that jumps to its passage.',
     },
     {
-      title: 'Chronology, continuity, export — plus the constellation',
-      body: 'Compare the order things happened with the order they are told, check tentative continuity hypotheses, export the relationship graph, or open the 3D constellation.',
+      title: 'Chronology, continuity, export — and drawn scenes',
+      body: 'Compare the order things happened with the order they are told, check tentative continuity hypotheses, export the relationship graph, and see the scene Savant drew for each chapter beside portraits of the main characters.',
     },
   ]
 </script>

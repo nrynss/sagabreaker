@@ -289,3 +289,52 @@ func TestAtlasFixtureEmptyDetailNotCommitted(t *testing.T) {
 		}
 	}
 }
+
+// T9.20: the fixture illustrations candidate is grounded in the requested
+// chapter's own text and carries a clean, allowlisted SVG; when the chapter
+// has no exact sentence the empty candidate is returned instead of an
+// invented drawing.
+func TestFixtureIllustrationsCandidateGrounded(t *testing.T) {
+	const source = "Chapter 1. The office\nMina opened the ferry office.\nChapter 2. Later\nMina read the last entry aloud."
+	mkInput := func(task string) string {
+		raw, err := json.Marshal(map[string]string{"edition": "e", "source": source, "task": task})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	type cand struct {
+		Scenes []struct {
+			Key, Caption, SVG, Quote string
+			Chapter                  int
+		} `json:"scenes"`
+		Portraits []any `json:"portraits"`
+	}
+	decode := func(s string) cand {
+		var c cand
+		if err := json.Unmarshal([]byte(s), &c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	c := decode(fixtureIllustrationsCandidate(mkInput("Whole-book illustration request: chapters 1-2 (batch 1 of 1). Draw one scene for each unit:\n- chapter 1\n- chapter 2\n")))
+	if len(c.Scenes) != 1 || c.Scenes[0].Chapter != 1 || c.Portraits == nil {
+		t.Fatalf("fixture illustrations = %+v, want one chapter-1 scene and an empty portraits array", c)
+	}
+	if !strings.Contains(source, c.Scenes[0].Quote) || c.Scenes[0].Quote == "" {
+		t.Fatalf("fixture quote %q is not exact source text", c.Scenes[0].Quote)
+	}
+	if !strings.HasPrefix(c.Scenes[0].SVG, "<svg") || strings.Contains(strings.ToLower(c.Scenes[0].SVG), "<script") {
+		t.Fatalf("fixture SVG = %q, want a clean svg", c.Scenes[0].SVG)
+	}
+	if c.Scenes[0].Key == "" || c.Scenes[0].Caption == "" {
+		t.Fatalf("fixture scene lacks key/caption: %+v", c.Scenes[0])
+	}
+
+	// A range naming no chapter in the book yields the empty candidate.
+	c = decode(fixtureIllustrationsCandidate(mkInput("Whole-book illustration request: chapters 9-9 (batch 1 of 1).\n")))
+	if len(c.Scenes) != 0 {
+		t.Fatalf("out-of-range fixture = %+v, want empty", c)
+	}
+}
