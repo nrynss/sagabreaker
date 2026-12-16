@@ -9,7 +9,7 @@ import {
   zoomAxisClamped,
   type LayoutInput,
 } from './layout'
-import { denseStorylineData } from '../storyline/fixtures'
+import { denseStorylineData, fixtureStorylineData } from '../storyline/fixtures'
 import type { StorylineData } from '../storyline/api'
 
 function inputFrom(data: StorylineData): LayoutInput {
@@ -187,6 +187,26 @@ describe('storyline layout', () => {
     expect(pinned.lanes).toHaveLength(17)
     expect(pinned.lanes.some((l) => l.characterId === 'char-30' && l.pinned)).toBe(true)
     expect(pinned.groups[0].characterIds).toContain('char-30')
+  })
+
+  it('groups the long tail below the first eight by importance, except pinned lanes', () => {
+    const dense = denseStorylineData(30, 6)
+    const layout = computeStorylineLayout(inputFrom(dense))
+    expect(layout.lanes).toHaveLength(16)
+    expect(layout.lanes.filter((l) => l.minor)).toHaveLength(8)
+    expect(layout.lanes.filter((l) => !l.minor).map((l) => l.characterId)).toEqual(
+      Array.from({ length: 8 }, (_, i) => `char-${String(i + 1).padStart(2, '0')}`),
+    )
+    // Grouping is display-only: a minor lane keeps every one of its points.
+    for (const lane of layout.lanes.filter((l) => l.minor)) {
+      expect(lane.points.length).toBe(lane.presenceCount)
+    }
+    // Pinning lifts a character out of the band, however low it ranks.
+    const pinned = computeStorylineLayout(inputFrom(dense), { pinned: ['char-30'] })
+    expect(pinned.lanes.find((l) => l.characterId === 'char-30')?.minor).toBe(false)
+    // The cut is relative, and a small cast has no tail at all.
+    expect(computeStorylineLayout(inputFrom(dense), { majorKeep: 3 }).lanes.filter((l) => l.minor)).toHaveLength(13)
+    expect(computeStorylineLayout(inputFrom(fixtureStorylineData())).lanes.every((l) => !l.minor)).toBe(true)
   })
 
   it('clamps the visible cap to twenty', () => {

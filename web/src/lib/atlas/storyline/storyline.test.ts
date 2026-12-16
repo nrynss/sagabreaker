@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import Storyline from './Storyline.svelte'
@@ -114,6 +114,142 @@ it('keeps dense fixtures readable: capped lanes, all characters listed, pinning 
   expect(view.container.querySelectorAll('path.lane')).toHaveLength(17)
   expect(screen.getByText(/17 of 30 characters shown/)).toBeTruthy()
   expect(last.textContent).not.toContain('not shown')
+})
+
+it('groups the minor tail into one muted band that expands on request', async () => {
+  const user = userEvent.setup()
+  const view = render(Storyline, { data: denseStorylineData(30, 6) })
+  expect(await screen.findByText(/16 of 30 characters shown/)).toBeTruthy()
+  // Eight lanes rank below the leading eight; their names are listed
+  // compactly instead of as eight separate gutter labels.
+  const band = screen.getByRole('group', { name: 'Minor characters' })
+  expect(band.textContent).toContain('Character 09')
+  expect(band.textContent).toContain('Character 16')
+  expect(view.container.querySelectorAll('text.lane-label')).toHaveLength(8)
+  const show = screen.getByRole('button', { name: 'Show 8 more characters' })
+  expect(show.getAttribute('aria-expanded')).toBe('false')
+  await user.click(show)
+  expect(screen.getByRole('button', { name: 'Collapse characters' })).toBeTruthy()
+  expect(screen.getAllByRole('button', { name: /Character \d\d/ })).toHaveLength(8)
+  expect(view.container.querySelectorAll('text.lane-label')).toHaveLength(16)
+  // A chip is a real control: it selects its character like the list.
+  await user.click(screen.getByRole('button', { name: 'Character 09' }))
+  expect(screen.getByText(/Character 09 selected/)).toBeTruthy()
+  expect(
+    screen.getByRole('option', { name: /Character 09/ }).getAttribute('aria-selected'),
+  ).toBe('true')
+  await user.click(screen.getByRole('button', { name: 'Collapse characters' }))
+  expect(screen.queryAllByRole('button', { name: /Character \d\d/ })).toHaveLength(0)
+})
+
+it('opens the band when a grouped character is selected from the list', async () => {
+  const user = userEvent.setup()
+  render(Storyline, { data: denseStorylineData(30, 6) })
+  expect(await screen.findByText(/16 of 30 characters shown/)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Show 8 more characters' })).toBeTruthy()
+  await user.click(screen.getByRole('option', { name: /Character 09/ }))
+  expect(screen.getByRole('button', { name: 'Collapse characters' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Character 09' })).toBeTruthy()
+})
+
+it('says one more character, not one more characters', async () => {
+  render(Storyline, { data: denseStorylineData(9, 6) })
+  expect(await screen.findByText(/9 of 9 characters shown/)).toBeTruthy()
+  await fireEvent.click(screen.getByRole('button', { name: 'Show 1 more character' }))
+  expect(screen.getByRole('button', { name: 'Collapse character' })).toBeTruthy()
+})
+
+it('names every lane where it first enters, not only in the left column', async () => {
+  const view = render(Storyline, { data: denseStorylineData(30, 6) })
+  expect(await screen.findByText(/16 of 30 characters shown/)).toBeTruthy()
+  const inline = [...view.container.querySelectorAll('text.lane-inline')]
+  expect(inline).toHaveLength(16)
+  const xs = inline.map((el) => Number(el.getAttribute('x')))
+  // Every label sits in the plot beside its first point, never at the
+  // gutter's x=8.
+  expect(Math.min(...xs)).toBeGreaterThan(150)
+  expect(inline.map((el) => el.textContent?.trim())).toContain('Character 09')
+  expect(Math.max(...xs)).toBeLessThan(720)
+})
+
+it('uses the compact coordinate space and short names on phones', async () => {
+  vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) =>
+      ({
+        matches: query === '(max-width: 640px)',
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }) as unknown as MediaQueryList,
+  )
+  // jsdom does no layout, so feed the width the chart would measure on a
+  // 390 px phone (358 px of content); the viewBox clamps it to 360.
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(358)
+  const view = render(Storyline, { data: denseStorylineData(30, 6) })
+  expect(await screen.findByText(/16 of 30 characters shown/)).toBeTruthy()
+  const svg = view.container.querySelector('svg')!
+  const [, , width] = svg.getAttribute('viewBox')!.split(' ').map(Number)
+  expect(width).toBe(360)
+  const texts = [...svg.querySelectorAll('text.lane-inline, text.lane-label, text.scene-label')]
+  expect(texts.length).toBeGreaterThan(0)
+  for (const el of texts) {
+    const x = Number(el.getAttribute('x'))
+    expect(x).toBeGreaterThanOrEqual(0)
+    expect(x).toBeLessThanOrEqual(width)
+  }
+  // Compact names are capped at ten characters (ellipsis included).
+  for (const el of svg.querySelectorAll('text.lane-inline, text.lane-label'))
+    expect((el.textContent ?? '').trim().length).toBeLessThanOrEqual(10)
+  // The fit uses the compact plot width, not the desktop one.
+  const tickXs = [...svg.querySelectorAll('text.scene-label')].map((el) => Number(el.getAttribute('x')))
+  expect(Math.max(...tickXs)).toBeGreaterThan(300)
+})
+
+it('caps chapter ticks at twelve on a 500-scene timeline', async () => {
+  const view = render(Storyline, { data: denseStorylineData(30, 500) })
+  expect(await screen.findByText(/16 of 30 characters shown/)).toBeTruthy()
+  expect(view.container.querySelectorAll('text.scene-label')).toHaveLength(12)
+})
+
+it('highlights one whole line from the list, and from an inline name', async () => {
+  const view = render(Storyline, { data: denseStorylineData(30, 6) })
+  expect(await screen.findByText(/16 of 30 characters shown/)).toBeTruthy()
+  const option = screen.getByRole('option', { name: /Character 03/ })
+  await fireEvent.focus(option)
+  expect(option.className).toContain('emphasized')
+  const paths = [...view.container.querySelectorAll('path.lane')]
+  expect(paths.filter((el) => el.classList.contains('emphasized'))).toHaveLength(1)
+  expect(view.container.querySelectorAll('text.lane-inline.emphasized')).toHaveLength(1)
+  // Emphasis is not colour alone: a wide dashed overlay marks the line.
+  expect(view.container.querySelectorAll('path.lane-focus')).toHaveLength(1)
+  expect(
+    paths
+      .filter((el) => !el.classList.contains('emphasized'))
+      .every((el) => Number(el.getAttribute('opacity')) <= 0.08),
+  ).toBe(true)
+  await fireEvent.blur(option)
+  expect(view.container.querySelectorAll('path.lane.emphasized')).toHaveLength(0)
+
+  // Hovering the in-line name drives the same shared emphasis.
+  const label = [...view.container.querySelectorAll('text.lane-inline')].find(
+    (el) => el.textContent?.trim() === 'Character 03',
+  ) as SVGTextElement
+  await fireEvent.mouseEnter(label)
+  expect(view.container.querySelectorAll('path.lane.emphasized')).toHaveLength(1)
+  await fireEvent.mouseLeave(label)
+  expect(view.container.querySelectorAll('path.lane.emphasized')).toHaveLength(0)
+
+  // The band's chips join the same emphasis once expanded.
+  await fireEvent.click(screen.getByRole('button', { name: 'Show 8 more characters' }))
+  const chip = screen.getByRole('button', { name: 'Character 09' })
+  await fireEvent.focus(chip)
+  expect(view.container.querySelectorAll('path.lane.emphasized')).toHaveLength(1)
+  await fireEvent.blur(chip)
+  expect(view.container.querySelectorAll('path.lane.emphasized')).toHaveLength(0)
 })
 
 it('honours initially pinned characters from either data prop or source', async () => {

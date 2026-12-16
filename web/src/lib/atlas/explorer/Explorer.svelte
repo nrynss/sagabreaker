@@ -486,16 +486,13 @@
         </section>
       {/if}
 
-<<<<<<< HEAD
-      {#if !hideStoryline}
-=======
       {#if chapterScene}
         <section class="chapter-scene" aria-label={`Scene for chapter ${chapterScene.chapter}`}>
           <Illustration illustration={chapterScene} onOpen={openIllustration} />
         </section>
       {/if}
 
->>>>>>> codex/t9-20-illustrations
+      {#if !hideStoryline}
       <Storyline
         data={scopedData}
         partial={false}

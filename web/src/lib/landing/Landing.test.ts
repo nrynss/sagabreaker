@@ -63,7 +63,7 @@ it('renders the hero, sections and calls to action', async () => {
   expect(screen.getByText(/hypotheses to check, not verdicts/)).toBeTruthy()
   expect(screen.getByText('Storyline and story threads')).toBeTruthy()
   expect(screen.getByText('Relationships over time')).toBeTruthy()
-  expect(screen.getByText(/open the 3D constellation/)).toBeTruthy()
+  expect(screen.getByText(/see the scene Savant drew/)).toBeTruthy()
   // The demo film is present with poster + source, no autoplay.
   const video = document.querySelector('video')!
   expect(video.getAttribute('src')).toBe('/demo-mahabharata.mp4')

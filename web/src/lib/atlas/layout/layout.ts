@@ -17,6 +17,15 @@ import { createAxis, zoomAxis, type Axis } from '@nrynss/chaaya/timeline'
  * cap. Pinning a zero-presence (mention-only) character never
  * creates a lane: they have no scene to join.
  *
+ * Minor band: a visible lane is `minor` when it ranks below the first
+ * `majorKeep` (default 8) present characters by importance, unless it
+ * is pinned. The cut is relative on purpose: "few scenes" means little
+ * next to the rest of the cast, and an absolute scene count means very
+ * different things in a six-scene story and a 117-chapter novel.
+ * Pinning always lifts a character out of the band, because the reader
+ * asked for that line by name. The band is a display grouping only:
+ * every visible lane keeps its points and its selectable list entry.
+ *
  * Ordering: each scene is seeded in cast order (cast index, then
  * character ID) restricted to its visible present participants, so
  * permuting a scene's participant array cannot change the layout.
@@ -35,6 +44,9 @@ import { createAxis, zoomAxis, type Axis } from '@nrynss/chaaya/timeline'
 
 export const DEFAULT_MAX_VISIBLE = 16
 export const MAX_VISIBLE_LIMIT = 20
+// Lanes ranked below the first DEFAULT_MAJOR_KEEP present characters
+// join the minor band (unless pinned). See the header comment.
+export const DEFAULT_MAJOR_KEEP = 8
 
 export interface LayoutParticipantInput {
   character_id: string
@@ -65,6 +77,8 @@ export interface LayoutOptions {
   maxVisible?: number
   pinned?: readonly string[]
   sweeps?: number
+  /** Present characters kept out of the minor band, best first. */
+  majorKeep?: number
 }
 
 export interface RankedCharacter {
@@ -95,6 +109,8 @@ export interface LayoutLane {
   presenceCount: number
   pinned: boolean
   importanceRank: number
+  /** Grouped into the muted band (see the header comment). */
+  minor: boolean
   points: LayoutPoint[]
 }
 
@@ -312,6 +328,11 @@ function clampMaxVisible(value: number | undefined): number {
   return Math.min(MAX_VISIBLE_LIMIT, Math.max(1, Math.floor(value)))
 }
 
+function clampMajorKeep(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return DEFAULT_MAJOR_KEEP
+  return Math.max(1, Math.floor(value))
+}
+
 /** Compute the full deterministic storyline geometry for one input. */
 export function computeStorylineLayout(input: LayoutInput, options: LayoutOptions = {}): StorylineLayout {
   const scenes = sortedScenes(input.scenes)
@@ -323,6 +344,7 @@ export function computeStorylineLayout(input: LayoutInput, options: LayoutOption
   const eligibleIds = new Set(eligible.map((c) => c.id))
   const pinnedIds = new Set((options.pinned ?? []).filter((id) => eligibleIds.has(id)))
   const cap = clampMaxVisible(options.maxVisible)
+  const majorKeep = clampMajorKeep(options.majorKeep)
 
   const visibleIds = new Set<string>()
   for (const candidate of eligible.slice(0, cap)) visibleIds.add(candidate.id)
@@ -380,13 +402,15 @@ export function computeStorylineLayout(input: LayoutInput, options: LayoutOption
       if (rank >= 0)
         points.push({ characterId: c.id, sceneId: scenes[sceneIndex].id, sceneIndex, unit: sceneIndex, rank })
     })
+    const rank = importanceRank.get(c.id) ?? eligible.length
     return {
       characterId: c.id,
       name: c.name,
       castOrder: c.castOrder,
       presenceCount: c.presenceCount,
       pinned: pinnedIds.has(c.id),
-      importanceRank: importanceRank.get(c.id) ?? eligible.length,
+      importanceRank: rank,
+      minor: !pinnedIds.has(c.id) && rank >= majorKeep,
       points,
     }
   })

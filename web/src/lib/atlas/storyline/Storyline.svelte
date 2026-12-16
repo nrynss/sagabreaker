@@ -14,6 +14,7 @@
   } from './fixtures'
   import { hasStoredChildren, visibleBeats } from './expansion'
   import { svgDataUrl, type AtlasIllustration } from '../illustrations/api'
+  import { evenTickIndices } from './ticks'
   import {
     sliceStorylineData,
     type AtlasBeat,
@@ -60,13 +61,46 @@
     portraits?: AtlasIllustration[]
   } = $props()
 
-  const VIEW_WIDTH = 720
-  const LABEL_WIDTH = 132
-  const PLOT_WIDTH = VIEW_WIDTH - LABEL_WIDTH - 16
-  const TOP = 40
-  const ROW = 28
-  const BOTTOM = 26
+  // The chart has its own coordinate space that follows the measured
+  // container width (clamped to 360..720), so text renders at its
+  // authored size instead of being scaled to five pixels on a phone.
+  // Compact (phones) only tightens rows and the name gutter.
+  const compactQuery =
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(max-width: 640px)')
+      : null
+  let compact = $state(compactQuery?.matches ?? false)
+  $effect(() => {
+    if (!compactQuery) return
+    const onChange = (event: MediaQueryListEvent) => (compact = event.matches)
+    compactQuery.addEventListener('change', onChange)
+    return () => compactQuery.removeEventListener('change', onChange)
+  })
+  let chartWidth = $state(0)
+  // ResizeObserver is absent in jsdom: the initial width (0 there)
+  // falls back to the desktop viewBox and tests stay deterministic.
+  function measureWidth(node: HTMLElement) {
+    const update = () => (chartWidth = node.clientWidth)
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(update)
+    observer.observe(node)
+    return { destroy: () => observer.disconnect() }
+  }
+  const VIEW_WIDTH = $derived(Math.min(720, Math.max(360, chartWidth || 720)))
+  const LABEL_WIDTH = $derived(compact ? 64 : 132)
+  const PLOT_WIDTH = $derived(VIEW_WIDTH - LABEL_WIDTH - 16)
+  const TOP = $derived(compact ? 32 : 40)
+  const ROW = $derived(compact ? 22 : 28)
+  const BOTTOM = $derived(compact ? 20 : 26)
   const COLORS = ['var(--rust)', 'var(--teal)', 'var(--gold)', 'var(--accent)', 'var(--dim)']
+  // Names are short enough to fit the gutter, or to sit beside a point
+  // without covering the next scene.
+  const LABEL_CHARS = $derived(compact ? 10 : 20)
+  const INLINE_CHARS = $derived(compact ? 10 : 16)
+  // Minimum vertical distance between two label baselines.
+  const LABEL_GAP = 14
+  const INLINE_GAP = 14
 
   // Portraits drawn for the cast, keyed by character. Rendered as tiny
   // images beside the lane list's names (decorative there: the name is
@@ -92,6 +126,10 @@
   let selectedBeatId = $state<string | null>(null)
   let focusedBeatId = $state<string | null>(null)
   let expandedBeatIds = $state<string[]>([])
+  // The minor band collapses by default; emphasis is the transient
+  // hover/focus highlight shared by the list, the band and the lanes.
+  let minorExpanded = $state(false)
+  let emphasizedCharacterId = $state<string | null>(null)
   let axis = $state<Axis>(createAxis(80, -0.5))
   let homeAxis = $state<Axis>(createAxis(80, -0.5))
 
@@ -118,6 +156,8 @@
     selectedBeatId = controlledBeatId !== undefined ? controlledBeatId : null
     focusedBeatId = controlledBeatId ?? null
     expandedBeatIds = []
+    minorExpanded = false
+    emphasizedCharacterId = null
     const fit = fitAxis(Math.max(1, visible.scenes.length), PLOT_WIDTH)
     axis = fit
     homeAxis = fit
@@ -188,6 +228,8 @@
       focusedBeatId = cb ?? null
       expandedBeatIds = []
       pinnedIds = []
+      minorExpanded = false
+      emphasizedCharacterId = null
       return
     }
     if (cc !== undefined && cc !== selectedCharacterId) {
@@ -232,11 +274,14 @@
   // new data), so the home axis always fits what is on screen.
   const layoutSceneCount = $derived(layout?.scenes.length ?? 0)
   let lastFitSceneCount = 0
+  let lastFitWidth = -1
   $effect(() => {
     const count = layoutSceneCount
-    if (!count || count === lastFitSceneCount) return
+    const width = PLOT_WIDTH
+    if (!count || (count === lastFitSceneCount && width === lastFitWidth)) return
     lastFitSceneCount = count
-    const fit = fitAxis(count, PLOT_WIDTH)
+    lastFitWidth = width
+    const fit = fitAxis(count, width)
     axis = fit
     homeAxis = fit
   })
@@ -292,16 +337,10 @@
   const range = $derived(visibleAxisRange(axis, PLOT_WIDTH))
   const inRange = (unit: number) => unit >= range.start - 1e-9 && unit <= range.end + 1e-9
   const visibleScenes = $derived(layout?.scenes.filter((s) => inRange(s.unit)) ?? [])
-  // Lane names sit in the left column. Several lanes often enter at the
-  // same height, so names are pushed apart to at least LABEL_GAP and
-  // each is drawn in its lane's colour; the chart grows to fit them.
-  const LABEL_GAP = 14
-  const LABEL_CHARS = 20
-  const shortName = (name: string) =>
-    name.length > LABEL_CHARS ? `${name.slice(0, LABEL_CHARS - 1).trimEnd()}…` : name
-  const plotHeight = $derived(Math.max(ROW, (layout?.maxGroupSize ?? 1) * ROW))
   const xForUnit = (unit: number) => LABEL_WIDTH + unitsToPixels(unit, axis)
   const yForRank = (rank: number) => TOP + rank * ROW + ROW / 2
+  const shortName = (name: string, max = LABEL_CHARS) =>
+    name.length > max ? `${name.slice(0, max - 1).trimEnd()}…` : name
 
   function unitForBeat(beat: AtlasBeat): number | undefined {
     return layout ? chapterToUnit(beat.chapter, layout.scenes) : undefined
@@ -316,52 +355,112 @@
         .y((p) => yForRank(p.rank))
         .curve(curveBumpX)
       const labelPoint = points[0] ?? lane.points[0]
+      const emphasized = emphasizedCharacterId === lane.characterId
+      const selected = selectedCharacterId === lane.characterId
+      // Collapsed minors stay drawn but recede: thinner, fainter and
+      // without a gutter label. The band below the chart names them.
+      const grouped = lane.minor && !minorExpanded
+      let opacity = grouped ? 0.4 : 1
+      if (selectedCharacterId) opacity = selected ? 1 : 0.22
+      if (emphasizedCharacterId) opacity = emphasized ? 1 : 0.08
       return {
         lane,
         color: COLORS[laneIndex % COLORS.length],
         points,
         d: points.length > 1 ? (path(points) ?? '') : '',
         labelY: labelPoint && inRange(labelPoint.unit) ? yForRank(labelPoint.rank) : null,
-        opacity: !selectedCharacterId || selectedCharacterId === lane.characterId ? 1 : 0.22,
+        opacity,
+        emphasized,
+        grouped,
+        pointRadius: emphasized || selected ? 5 : grouped ? 2.8 : 3.5,
+        strokeWidth: emphasized ? 5 : lane.pinned ? 3.5 : grouped ? 1.4 : 2.5,
       }
     }),
   )
+  // Minor paths first so the important lines stay on top where they
+  // overlap.
+  const lanePaths = $derived(
+    [...laneRenders].sort((a, b) => Number(b.lane.minor) - Number(a.lane.minor)),
+  )
+  const minorLanes = $derived(laneRenders.filter((lr) => lr.lane.minor))
+  // Gutter labels: the leading characters stay named in the left
+  // column; the grouped tail joins them once expanded, or while one of
+  // them is selected. Names are pushed apart so they never overlap
+  // (the chart grows to fit).
   const labelPlacements = $derived.by(() => {
     const wanted = laneRenders
-      .map((lr, index) => ({ index, y: lr.labelY }))
-      .filter((w): w is { index: number; y: number } => w.y !== null)
-      .sort((a, b) => a.y - b.y || a.index - b.index)
-    const placed = new Map<number, number>()
+      .filter(
+        (lr) =>
+          lr.labelY !== null &&
+          (!lr.lane.minor || minorExpanded || lr.lane.characterId === selectedCharacterId),
+      )
+      .map((lr) => ({ id: lr.lane.characterId, y: lr.labelY as number }))
+      .sort((a, b) => a.y - b.y || (a.id < b.id ? -1 : 1))
+    const placed = new Map<string, number>()
     let last = -Infinity
-    for (const w of wanted) {
-      const y = Math.max(w.y, last + LABEL_GAP)
-      placed.set(w.index, y)
+    for (const want of wanted) {
+      const y = Math.max(want.y, last + LABEL_GAP)
+      placed.set(want.id, y)
       last = y
     }
     return placed
   })
   const labelBottom = $derived(Math.max(0, ...labelPlacements.values()))
-  const svgHeight = $derived(
-    Math.max(TOP + plotHeight, labelBottom + ROW / 2) + BOTTOM,
-  )
-  // Chapter ticks: one label per chapter, and never closer than
-  // TICK_GAP to the last one drawn, so a chapter with many scenes reads
-  // once instead of as a smear of overlapping "Ch 1" labels.
-  const TICK_GAP = 34
-  const sceneTicks = $derived.by(() => {
-    const ticks: { x: number; label: string }[] = []
-    let lastChapter: number | undefined
-    let lastX = -Infinity
-    for (const scene of visibleScenes) {
-      const x = xForUnit(scene.unit)
-      const chapter = scene.chapter
-      if (chapter !== undefined && chapter === lastChapter) continue
-      if (x - lastX < TICK_GAP) continue
-      ticks.push({ x, label: chapter ? `Ch ${chapter}` : String(scene.index + 1) })
-      lastChapter = chapter
-      lastX = x
+  const plotHeight = $derived(Math.max(ROW, (layout?.maxGroupSize ?? 1) * ROW))
+  const svgHeight = $derived(Math.max(TOP + plotHeight, labelBottom + ROW / 2) + BOTTOM)
+  // In-line names sit at each lane's first visible point, not in the
+  // left column. Labels entering close together are nudged apart and
+  // kept inside the plot.
+  const inlineLabels = $derived.by(() => {
+    const wanted = laneRenders
+      .flatMap((lr, index) => {
+        const point = lr.points[0]
+        if (!point) return []
+        return [{
+          id: lr.lane.characterId,
+          name: shortName(lr.lane.name, INLINE_CHARS),
+          // Grouped minors are named faintly and only when they fit;
+          // the band carries them when they do not.
+          minor: lr.lane.minor && !minorExpanded,
+          opacity: lr.lane.minor && !minorExpanded ? 0.55 : lr.opacity,
+          emphasized: lr.emphasized,
+          x: xForUnit(point.unit),
+          y: yForRank(point.rank),
+          index,
+        }]
+      })
+      // Leading lanes get their label first; a grouped minor takes a
+      // nearby gap only if one is free.
+      .sort((a, b) => Number(a.minor) - Number(b.minor) || a.y - b.y || a.index - b.index)
+    const placed: ((typeof wanted)[number] & { anchor: string; labelX: number })[] = []
+    const boxes: { left: number; right: number; top: number; bottom: number }[] = []
+    const limit = svgHeight - BOTTOM - 4
+    for (const want of wanted) {
+      const end = want.x > VIEW_WIDTH - 96
+      const wantedX = end ? want.x - 8 : want.x + 6
+      // Width is estimated from the character count: jsdom has no text
+      // metrics. The browser layout audit measures the real boxes and
+      // validates this estimate. Clamp so a label can never leave the
+      // plot, whichever side it anchors to.
+      const width = Math.min(VIEW_WIDTH - 8, want.name.length * (compact ? 6.2 : 5.6) + 12)
+      const left = Math.min(Math.max(4, end ? wantedX - width : wantedX), VIEW_WIDTH - 4 - width)
+      const right = left + width
+      const labelX = end ? right : left
+      const hits = (at: number) =>
+        boxes.some(
+          (box) => left < box.right && right > box.left && at - 9 < box.bottom && at + 6 > box.top,
+        )
+      let y = want.y
+      let tries = 0
+      const maxTries = want.minor ? 2 : 20
+      while (y <= limit && hits(y) && tries++ < maxTries) y += INLINE_GAP
+      // A grouped minor that cannot sit near its point is left to the
+      // band rather than dragged across other lines.
+      if (y > limit || hits(y)) continue
+      boxes.push({ left, right, top: y - 9, bottom: y + 6 })
+      placed.push({ ...want, y, anchor: end ? 'end' : 'start', labelX })
     }
-    return ticks
+    return placed
   })
   const colorByCharacter = $derived(
     new Map(laneRenders.map((lr) => [lr.lane.characterId, lr.color] as const)),
@@ -382,6 +481,30 @@
       return [{ ...vb, x: xForUnit(unit), y: 12 + vb.depth * 11 }]
     }),
   )
+  // Chapter ticks: at most a dozen, one per chapter, never closer than
+  // the gap. A 117-chapter novel otherwise draws 117 labels a few
+  // pixels apart.
+  const MAX_SCENE_TICKS = 12
+  const sceneTicks = $derived.by(() => {
+    const scenes = visibleScenes
+    if (!scenes.length) return []
+    const candidates = new Set(evenTickIndices(scenes.length, MAX_SCENE_TICKS))
+    const gap = compact ? 30 : 34
+    const ticks: { x: number; label: string }[] = []
+    let lastChapter: number | undefined
+    let lastX = -Infinity
+    for (let i = 0; i < scenes.length; i++) {
+      if (!candidates.has(i)) continue
+      const scene = scenes[i]
+      if (scene.chapter !== undefined && scene.chapter === lastChapter) continue
+      const x = xForUnit(scene.unit)
+      if (x - lastX < gap) continue
+      ticks.push({ x, label: scene.chapter ? `Ch ${scene.chapter}` : String(scene.index + 1) })
+      lastChapter = scene.chapter
+      lastX = x
+    }
+    return ticks
+  })
 
   /** Plain-language chapter line for a moment: told where, and when it happens if stated. */
   function beatMeta(beat: AtlasBeat): string {
@@ -439,8 +562,21 @@
     } else if (selectedCharacterId !== null || focusedCharacterId !== null) {
       selectedCharacterId = null
       focusedCharacterId = null
+      emphasizedCharacterId = null
     }
     notifySelection()
+  }
+
+  // Emphasis is shared by every surface that names a character: the
+  // list option, the inline label, the band chip and the lane itself.
+  // Characters without a lane (mention-only or beyond the visible cap)
+  // have nothing to emphasise, so hovering them dims nothing.
+  function emphasize(id: string) {
+    if ((layout?.lanes ?? []).some((lane) => lane.characterId === id)) emphasizedCharacterId = id
+  }
+
+  function releaseEmphasis(id: string) {
+    if (emphasizedCharacterId === id) emphasizedCharacterId = null
   }
 
   function onWheel(event: WheelEvent) {
@@ -455,6 +591,10 @@
   function selectCharacter(id: string) {
     selectedCharacterId = id
     focusedCharacterId = id
+    // A grouped character's chip is only meaningful when the band is
+    // open, so selecting one from the list opens it.
+    const lane = layout?.lanes.find((candidate) => candidate.characterId === id)
+    if (lane?.minor && !minorExpanded) minorExpanded = true
     const visibleForId = new Set(
       allVisibleBeats.filter((vb) => vb.beat.character_ids.includes(id)).map((vb) => vb.beat.id),
     )
@@ -653,7 +793,7 @@
       </button>
     </div>
 
-    <div class="chart-wrap" onwheel={onWheel}>
+    <div class="chart-wrap" use:measureWidth onwheel={onWheel}>
       <svg aria-hidden="true" focusable="false" viewBox={`0 0 ${VIEW_WIDTH} ${svgHeight}`}>
         {#each beatMarkers as marker}
           <circle
@@ -669,38 +809,74 @@
             <line x1={group.x} x2={group.x} y1={group.y1} y2={group.y2} class="group-line" />
           {/if}
         {/each}
-        {#each laneRenders as lr}
+        {#each lanePaths as lr}
           {#if lr.d}
             <path
               class="lane"
+              class:minor={lr.grouped}
+              class:emphasized={lr.emphasized}
               d={lr.d}
               fill="none"
               stroke={lr.color}
-              stroke-width={lr.lane.pinned ? 3.5 : 2.5}
+              stroke-width={lr.strokeWidth}
               opacity={lr.opacity}
             />
           {/if}
         {/each}
         {#each laneRenders as lr}
+          {#if lr.emphasized && lr.d}
+            <path
+              class="lane-focus"
+              d={lr.d}
+              fill="none"
+              stroke={lr.color}
+              stroke-width="7"
+              stroke-dasharray="2 6"
+              opacity="0.5"
+            />
+          {/if}
+        {/each}
+        {#each lanePaths as lr}
           {#each lr.points as point}
             <circle
               cx={xForUnit(point.unit)}
               cy={yForRank(point.rank)}
-              r={lr.lane.characterId === selectedCharacterId ? 5 : 3.5}
+              r={lr.pointRadius}
               fill="var(--ground)"
               stroke={lr.color}
-              stroke-width="2"
+              stroke-width={lr.emphasized ? 3 : 2}
               opacity={lr.opacity}
             />
           {/each}
         {/each}
-        {#each laneRenders as lr, index}
-          {@const y = labelPlacements.get(index)}
+        {#each laneRenders as lr}
+          {@const y = labelPlacements.get(lr.lane.characterId)}
           {#if y !== undefined}
-            <text x="8" y={y + 4} class="lane-label" fill={lr.color} opacity={lr.opacity}>
-              {shortName(lr.lane.name)}
-            </text>
+            <text
+              x="8"
+              y={y + 4}
+              class="lane-label"
+              class:emphasized={lr.emphasized}
+              aria-hidden="true"
+              opacity={lr.opacity}
+              onmouseenter={() => emphasize(lr.lane.characterId)}
+              onmouseleave={() => releaseEmphasis(lr.lane.characterId)}
+            >{shortName(lr.lane.name)}</text>
           {/if}
+        {/each}
+        {#each inlineLabels as label}
+          <text
+            x={label.labelX}
+            y={label.y + 3.5}
+            text-anchor={label.anchor}
+            aria-hidden="true"
+            class="lane-inline"
+            class:minor={label.minor}
+            class:emphasized={label.emphasized}
+            opacity={label.opacity}
+            onmouseenter={() => emphasize(label.id)}
+            onmouseleave={() => releaseEmphasis(label.id)}
+          >{label.name}</text>
         {/each}
         {#each sceneTicks as tick}
           <text x={tick.x} y={svgHeight - 8} text-anchor="middle" class="scene-label">
@@ -710,11 +886,57 @@
       </svg>
     </div>
 
+    {#if minorLanes.length}
+      <div class="minor-band" role="group" aria-label="Minor characters">
+        <p class="minor-summary">
+          <span class="minor-title">Minor characters</span>
+          <span id="storyline-minor-list" class="minor-list">
+            {#if minorExpanded}
+              <span class="minor-chips">
+                {#each minorLanes as lr}
+                  <button
+                    type="button"
+                    class="minor-chip"
+                    class:emphasized={lr.emphasized}
+                    class:selected={lr.lane.characterId === selectedCharacterId}
+                    aria-current={lr.lane.characterId === selectedCharacterId ? 'true' : undefined}
+                    onclick={() => selectCharacter(lr.lane.characterId)}
+                    onmouseenter={() => emphasize(lr.lane.characterId)}
+                    onmouseleave={() => releaseEmphasis(lr.lane.characterId)}
+                    onfocus={() => emphasize(lr.lane.characterId)}
+                    onblur={() => releaseEmphasis(lr.lane.characterId)}
+                  >
+                    <span class="dot" style:background={lr.color} aria-hidden="true"></span>
+                    {lr.lane.name}
+                  </button>
+                {/each}
+              </span>
+            {:else}
+              <span class="minor-names">
+                {minorLanes.map((lr) => lr.lane.name).join(' · ')}
+              </span>
+            {/if}
+          </span>
+        </p>
+        <button
+          type="button"
+          class="tool"
+          aria-expanded={minorExpanded}
+          aria-controls="storyline-minor-list"
+          onclick={() => (minorExpanded = !minorExpanded)}
+        >
+          {minorExpanded
+            ? `Collapse character${minorLanes.length === 1 ? '' : 's'}`
+            : `Show ${minorLanes.length} more character${minorLanes.length === 1 ? '' : 's'}`}
+        </button>
+      </div>
+    {/if}
+
     <p class="announcer" aria-live="polite">{announcement}</p>
     <p class="help">
       Arrow keys move through the lists. Enter reads the selected moment&rsquo;s passage. P pins
       the selected character. E shows finer detail. Esc clears in steps: moment, finer detail,
-      zoom, character.
+      zoom, character. Hover or focus a name to trace its line.
     </p>
 
     <div class="lists">
@@ -727,10 +949,17 @@
               id={`storyline-character-${i}`}
               class="option"
               class:selected={character.characterId === selectedCharacterId}
+              class:emphasized={character.characterId === emphasizedCharacterId}
               aria-selected={character.characterId === selectedCharacterId}
               tabindex={characterTabTargetId === character.characterId ? 0 : -1}
               onclick={() => selectCharacter(character.characterId)}
-              onfocus={() => (focusedCharacterId = character.characterId)}
+              onmouseenter={() => emphasize(character.characterId)}
+              onmouseleave={() => releaseEmphasis(character.characterId)}
+              onfocus={() => {
+                focusedCharacterId = character.characterId
+                emphasize(character.characterId)
+              }}
+              onblur={() => releaseEmphasis(character.characterId)}
               onkeydown={(event) => characterKeydown(event, character.characterId)}
             >
               <span
@@ -850,6 +1079,36 @@
     font-size: 11px;
     fill: var(--dim);
   }
+  .lane-label {
+    font-weight: 600;
+    pointer-events: auto;
+  }
+  .lane-label.emphasized {
+    font-weight: 800;
+  }
+  .lane-inline {
+    font-size: 10px;
+    font-weight: 600;
+    fill: var(--text);
+    paint-order: stroke;
+    stroke: var(--ground);
+    stroke-width: 3px;
+    stroke-linejoin: round;
+    pointer-events: auto;
+  }
+  .lane-inline.minor {
+    font-weight: 500;
+  }
+  .lane-inline.emphasized {
+    font-weight: 800;
+    text-decoration: underline;
+  }
+  .lane.emphasized {
+    stroke-linecap: round;
+  }
+  .lane-focus {
+    pointer-events: none;
+  }
   .announcer {
     min-height: 1.2em;
     font-size: 13px;
@@ -920,6 +1179,77 @@
   .option.current {
     box-shadow: inset 2px 0 0 var(--accent);
   }
+  .option.emphasized {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    font-weight: 600;
+  }
+  .minor-band {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--dim);
+    font-size: 13px;
+  }
+  .minor-summary {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 320px;
+    margin: 0;
+  }
+  .minor-title {
+    flex: none;
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  .minor-list {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .minor-names {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .minor-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .minor-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 12px;
+    color: var(--text);
+    background: var(--ground);
+  }
+  .minor-chip:hover,
+  .minor-chip.emphasized,
+  .minor-chip.selected {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+    font-weight: 600;
+  }
+  .minor-chip .dot {
+    width: 8px;
+    height: 8px;
+  }
   .dot {
     width: 10px;
     height: 10px;
@@ -961,6 +1291,16 @@
     .beat-title {
       flex: 1 1 100%;
       font-weight: 600;
+    }
+    .minor-summary {
+      flex-direction: column;
+      /* Stretch, not flex-start: a column cross-axis of max-content let
+         the nowrap name list push the band wider than the viewport. */
+      align-items: stretch;
+      gap: 4px;
+    }
+    .lane-inline {
+      font-size: 11px;
     }
   }
 </style>
