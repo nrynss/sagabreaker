@@ -146,9 +146,10 @@ func (s *Store) ReindexWork(ctx context.Context, owner, workID string) (*ingest.
 		// The materialized cast at through 1 was built against the whole book.
 		// Delete it, with the detail and scenes layers that reference it, so
 		// Cast at through 1 cannot serve it under the new, smaller chapter 1.
-		// This mirrors the cast invalidation in cast.go: thread_beats and
-		// thread_status carry no foreign key to the cast rows and go by hand;
-		// the rest cascade from their parents. Evidence is shared and stays.
+		// This mirrors the cast invalidation in cast.go: thread_beats,
+		// thread_status and illustrations carry no foreign key to the cast
+		// rows and go by hand; the rest cascade from their parents. Evidence
+		// is shared and stays.
 		for _, q := range []string{
 			`DELETE FROM thread_beats WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
 			`DELETE FROM thread_status WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
@@ -156,6 +157,7 @@ func (s *Store) ReindexWork(ctx context.Context, owner, workID string) (*ingest.
 			`DELETE FROM relationship_changes WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
 			`DELETE FROM scenes WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
 			`DELETE FROM continuity_findings WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
+			`DELETE FROM illustrations WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
 			`DELETE FROM beats WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
 			`DELETE FROM threads WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
 			`DELETE FROM characters WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,

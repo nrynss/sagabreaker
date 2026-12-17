@@ -282,6 +282,18 @@ func TestReindexWorkForcesNewSegmentation(t *testing.T) {
 	_, err = s.db.Writer().ExecContext(ctx, `INSERT INTO characters(analysis_id,through_chapter,stable_id,local_key,ordinal,name,unresolved,first_chapter,first_evidence_id,stage_revision)
  VALUES('a1',1,'ch1','k1',1,'Mina',0,1,'e2',1)`)
 	check(t, err)
+	// The illustrations layer has no foreign key to the cast: a chapter-1 row
+	// (drawn from the whole book) must be dropped by hand, while the
+	// whole-work row (through 0) is legitimate and stays.
+	for _, q := range []string{
+		`INSERT INTO illustrations(analysis_id,through_chapter,stable_id,local_key,kind,ordinal,chapter,caption,svg,quote_evidence_id)
+ VALUES('a1',1,'ill1','k1','scene',1,1,'A stale scene','<svg/>','e2')`,
+		`INSERT INTO illustrations(analysis_id,through_chapter,stable_id,local_key,kind,ordinal,chapter,caption,svg,quote_evidence_id)
+ VALUES('a1',0,'ill0','k0','scene',1,1,'A whole-book scene','<svg/>','e2')`,
+	} {
+		_, err := s.db.Writer().ExecContext(ctx, q)
+		check(t, err)
+	}
 	// Committed stage rows: one stored at through_chapter=1 (the legacy
 	// whole-book limit, now stale), one whole-work row (through 0), and one
 	// uncommitted chapter-1 row that the supersede must leave alone.
@@ -325,6 +337,17 @@ func TestReindexWorkForcesNewSegmentation(t *testing.T) {
 	// cannot be served under the new, smaller chapter 1.
 	if cast, err := s.Cast(ctx, "reader", "a1", 1); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("stale cast after reindex = %+v, %v", cast, err)
+	}
+	// The chapter-1 illustrations row was dropped with the cast; the
+	// whole-work row survives.
+	var illustrations int
+	check(t, s.db.Reader().QueryRow(`SELECT COUNT(*) FROM illustrations WHERE analysis_id='a1' AND through_chapter=1`).Scan(&illustrations))
+	if illustrations != 0 {
+		t.Fatalf("%d stale illustrations survived reindex", illustrations)
+	}
+	check(t, s.db.Reader().QueryRow(`SELECT COUNT(*) FROM illustrations WHERE analysis_id='a1' AND through_chapter=0`).Scan(&illustrations))
+	if illustrations != 1 {
+		t.Fatalf("whole-work illustrations = %d after reindex", illustrations)
 	}
 	// The committed chapter-1 stage row is superseded (no revision, pending);
 	// the whole-work row keeps its committed projection and the uncommitted
