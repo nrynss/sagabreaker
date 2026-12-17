@@ -118,6 +118,23 @@ export interface Match {
   paragraph: string
   range?: { Start: number; End: number }
 }
+/** One entry of a multi-match find result. */
+export interface FindMatch {
+  chapter: number
+  title?: string
+  snippet: string
+  original: { Start: number; End: number }
+}
+export interface FindResult {
+  /** A single match: open it exactly as before. */
+  match?: Match
+  /** Several matches, in book order and capped by the server. */
+  matches: FindMatch[]
+  /** Matches within the reading limit; can exceed matches.length at the cap. */
+  total: number
+  /** Matches after the reading limit. Counted only, never shown. */
+  beyond: number
+}
 
 export type PublishFetch = (input: string, init?: RequestInit) => Promise<Response>
 
@@ -237,17 +254,42 @@ export async function publishWork(workId: string, fetchFn?: PublishFetch): Promi
   return receipt
 }
 
-export async function find(work: Work, quote: string, signal: AbortSignal): Promise<Match | undefined> {
+export async function find(work: Work, quote: string, signal: AbortSignal): Promise<FindResult> {
   const result = await request<{
     status: string
     passage?: Segments & { chapter: number; original: Match['range'] }
+    matches?: FindMatch[]
+    total?: number
+    beyond_count?: number
   }>(session(work) + '/find?revision=' + work.revision, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ quote }),
     signal,
   })
-  if (result.status === 'ambiguous') throw new Error('More than one match. Try a longer phrase.')
+  const beyond = result.beyond_count ?? 0
   const p = result.passage
-  if (p) return { index: p.chapter - 1, paragraph: p.before + p.highlight + p.after, range: p.original }
+  if (p) {
+    return {
+      match: { index: p.chapter - 1, paragraph: p.before + p.highlight + p.after, range: p.original },
+      matches: [],
+      total: 1,
+      beyond,
+    }
+  }
+  const matches = result.matches ?? []
+  // A list of one is still a single match: keep the direct jump.
+  if (matches.length === 1) {
+    const only = matches[0]
+    return {
+      match: { index: only.chapter - 1, paragraph: only.snippet, range: only.original },
+      matches: [],
+      total: result.total ?? 1,
+      beyond,
+    }
+  }
+  // Older servers answered an ambiguous phrase with no list at all.
+  if (result.status === 'ambiguous' && matches.length === 0)
+    throw new Error('More than one match. Try a longer phrase.')
+  return { matches, total: result.total ?? matches.length, beyond }
 }

@@ -80,47 +80,51 @@ type Counts struct {
 // encloses all of it, the words inside are resolved by the same rules. The
 // passage returned is always the book's own text.
 func Resolve(d *ingest.Document, through int, c Candidate) (Result, error) {
-	res, err := resolve(d, through, c)
-	if err != nil || res.Status != Rejected {
-		return res, err
+	for _, quote := range quoteAttempts(c.Quote) {
+		c.Quote = quote
+		res, err := resolve(d, through, c)
+		if err != nil || res.Status != Rejected {
+			return res, err
+		}
 	}
-	quote, err := ingest.Normalize(c.Quote)
+	return Result{Status: Rejected}, nil
+}
+
+// quoteAttempts returns the spellings of a model-supplied quote to try, in
+// order: the text as given, then the same words with one layer of model
+// wrapping removed. It is the single source of that clean-up for Resolve,
+// FindAll and CountQuote. The chain stops at the first wrapper that applies,
+// exactly as the original one-step rules did: surrounding quotation marks
+// (and a label inside them), otherwise a JSON object, otherwise a leading
+// "text:" label or ">" marker.
+func quoteAttempts(raw string) []string {
+	attempts := []string{raw}
+	quote, err := ingest.Normalize(raw)
 	if err != nil {
-		return res, nil
+		return attempts
 	}
 	inner, opened := strings.CutPrefix(quote.Value, `"`)
 	inner, closed := strings.CutSuffix(inner, `"`)
 	if opened && closed && strings.TrimSpace(inner) != "" && !strings.Contains(inner, `"`) {
-		c.Quote = inner
-		res, err = resolve(d, through, c)
-		if err != nil || res.Status != Rejected {
-			return res, err
-		}
+		attempts = append(attempts, inner)
 		// A label inside the quotation marks ("text: ...") gets the
 		// same one-step clean-up as an unquoted one.
 		if stripped, ok := stripQuoteMarker(inner); ok {
-			c.Quote = stripped
-			return resolve(d, through, c)
+			attempts = append(attempts, stripped)
 		}
-		return res, nil
+		return attempts
 	}
 	// Models sometimes wrap the copied words in a small JSON object
-	// ({"text":"...","chapter":1}). Only when the quote as given is
-	// Rejected, the object's "text" (or "quote") string is resolved by
-	// the same rules.
-	if inner, ok := unwrapJSONQuote(c.Quote); ok {
-		c.Quote = inner
-		return resolve(d, through, c)
+	// ({"text":"...","chapter":1}).
+	if inner, ok := unwrapJSONQuote(raw); ok {
+		return append(attempts, inner)
 	}
 	// Models sometimes put a label or a quote marker in front of the
-	// copied words ("text: ...", "> ..."). Only when the quote as
-	// given is Rejected, the words after that marker are resolved by
-	// the same rules; the passage returned is still the book's text.
+	// copied words ("text: ...", "> ...").
 	if stripped, ok := stripQuoteMarker(quote.Value); ok {
-		c.Quote = stripped
-		return resolve(d, through, c)
+		attempts = append(attempts, stripped)
 	}
-	return res, nil
+	return attempts
 }
 
 // unwrapJSONQuote returns the "text" or "quote" string of a quote that

@@ -131,12 +131,91 @@ func TestLocalImportAndNavigation(t *testing.T) {
 	if !strings.Contains(result.Body.String(), `"highlight":"Lúcia"`) || strings.Contains(result.Body.String(), "SENTINEL") {
 		t.Fatal(result.Body)
 	}
-	hidden := send(t, mux, c, "POST", base+"/find?revision=2", "application/json", `{"quote":"SENTINEL"}`, 200)
-	if strings.TrimSpace(hidden.Body.String()) != `{"status":"rejected"}` {
-		t.Fatal(hidden.Body)
+	hidden := read[findResult](t, send(t, mux, c, "POST", base+"/find?revision=2", "application/json", `{"quote":"SENTINEL"}`, 200))
+	// The hidden chapter is counted, never quoted.
+	if hidden.Status != evidence.Rejected || hidden.Passage != nil || len(hidden.Matches) != 0 || hidden.Beyond != 1 {
+		t.Fatal(hidden)
 	}
 	if offline.calls.Load() != 0 {
 		t.Fatal("ingestion tried the network")
+	}
+}
+
+// TestFindListsMatchesWithinLimit covers the multi-match API: book order,
+// snippets and absolute ranges, the reading limit redacting text while
+// still counting it, the 50-match cap, and the unchanged single match.
+func TestFindListsMatchesWithinLimit(t *testing.T) {
+	_, mux := setup(t)
+	const source = "Chapter I. One\nDhananjaya spoke.\nDhananjaya answered.\nChapter II. Two\nThe prince Dhananjaya returned.\nChapter III. Three\nSECRET Dhananjaya hidden."
+	w := send(t, mux, nil, "POST", "/works", "text/plain", source, 201)
+	book := read[index](t, w)
+	c := w.Result().Cookies()[0]
+	base := "/works/" + book.ID + "/sessions/" + book.Session
+	find := func(revision int64, quote string) (*httptest.ResponseRecorder, findResult) {
+		w := send(t, mux, c, "POST", fmt.Sprintf("%s/find?revision=%d", base, revision), "application/json", fmt.Sprintf(`{"quote":%q}`, quote), 200)
+		return w, read[findResult](t, w)
+	}
+
+	_, whole := find(1, "Dhananjaya")
+	if whole.Status != evidence.Ambiguous || whole.Passage != nil || len(whole.Matches) != 4 || whole.Total != 4 || whole.Beyond != 0 {
+		t.Fatalf("whole book: %+v", whole)
+	}
+	chapters := []int{1, 1, 2, 3}
+	for i, m := range whole.Matches {
+		if m.Chapter != chapters[i] || !strings.Contains(m.Snippet, "Dhananjaya") || m.Original.Start >= m.Original.End {
+			t.Fatalf("match %d: %+v", i, m)
+		}
+		if i > 0 && m.Original.Start <= whole.Matches[i-1].Original.Start {
+			t.Fatal("matches are not in book order")
+		}
+	}
+
+	// Through chapter 2: the hidden occurrence is counted, never quoted.
+	limited := read[index](t, send(t, mux, c, "POST", base+"/limit", "application/json", `{"through":2,"revision":1}`, 200))
+	body, result := find(limited.Revision, "Dhananjaya")
+	if result.Status != evidence.Ambiguous || len(result.Matches) != 3 || result.Total != 3 || result.Beyond != 1 {
+		t.Fatalf("limited: %+v", result)
+	}
+	if strings.Contains(body.Body.String(), "SECRET") {
+		t.Fatal("hidden text leaked")
+	}
+	for _, m := range result.Matches {
+		if m.Chapter > 2 {
+			t.Fatalf("listed beyond the limit: %+v", m)
+		}
+	}
+	// The same words wrapped in model quotation marks list the same
+	// matches, and the hidden one is still counted.
+	_, quoted := find(limited.Revision, `"Dhananjaya"`)
+	if quoted.Status != evidence.Ambiguous || len(quoted.Matches) != 3 || quoted.Total != 3 || quoted.Beyond != 1 {
+		t.Fatalf("quoted: %+v", quoted)
+	}
+	for i := range quoted.Matches {
+		if quoted.Matches[i].Original != result.Matches[i].Original {
+			t.Fatalf("quoted range %d differs", i)
+		}
+	}
+
+	// A unique phrase keeps the single-match response exactly as before.
+	_, single := find(limited.Revision, "prince")
+	if single.Status != evidence.Exact || single.Passage == nil || single.Matches != nil || single.Total != 0 {
+		t.Fatalf("single: %+v", single)
+	}
+
+	// The cap bounds the list; the total keeps counting.
+	many := "Chapter I. Many\n" + strings.Repeat("word ", 60)
+	mw := send(t, mux, nil, "POST", "/works", "text/plain", many, 201)
+	manyBook := read[index](t, mw)
+	mc := mw.Result().Cookies()[0]
+	capBase := "/works/" + manyBook.ID + "/sessions/" + manyBook.Session
+	capped := read[findResult](t, send(t, mux, mc, "POST", capBase+"/find?revision=1", "application/json", `{"quote":"word"}`, 200))
+	if capped.Status != evidence.Ambiguous || len(capped.Matches) != findMatchLimit || capped.Total != 60 {
+		t.Fatalf("cap: %d matches, total %d", len(capped.Matches), capped.Total)
+	}
+	for i := 1; i < len(capped.Matches); i++ {
+		if capped.Matches[i].Original.Start <= capped.Matches[i-1].Original.Start {
+			t.Fatal("capped list is not in book order")
+		}
 	}
 }
 
