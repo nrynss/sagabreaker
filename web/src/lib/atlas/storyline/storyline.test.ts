@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import Storyline from './Storyline.svelte'
@@ -170,6 +170,38 @@ it('names every lane where it first enters, not only in the left column', async 
   expect(Math.min(...xs)).toBeGreaterThan(150)
   expect(inline.map((el) => el.textContent?.trim())).toContain('Character 09')
   expect(Math.max(...xs)).toBeLessThan(720)
+})
+
+it('names only left-edge characters in the gutter, level with their own lines', async () => {
+  const view = render(Storyline, { data: fixtureStorylineData() })
+  expect(await screen.findByText(/5 of 5 characters shown/)).toBeTruthy()
+  const gutter = [...view.container.querySelectorAll('text.lane-label')]
+  // Only Mina and Wren are on a row at the left edge; Sana, Ivo and
+  // Rue enter later, so the chart names them instead of the gutter.
+  expect(gutter.map((el) => el.textContent?.trim())).toEqual(['Mina', 'Wren'])
+  const ys = gutter.map((el) => Number(el.getAttribute('y')))
+  expect(new Set(ys).size).toBe(ys.length)
+  for (const el of gutter) {
+    const id = el.getAttribute('data-character') as string
+    const points = [...view.container.querySelectorAll(`circle[data-character="${id}"]`)].sort(
+      (a, b) => Number(a.getAttribute('cx')) - Number(b.getAttribute('cx')),
+    )
+    expect(points.length).toBeGreaterThan(0)
+    // The label baseline is the row centre + 4: it must sit on the
+    // row of the line's leftmost point, never another row.
+    expect(Number(el.getAttribute('y')) - 4).toBeCloseTo(Number(points[0].getAttribute('cy')), 5)
+  }
+  // Every lane still carries its in-chart name…
+  const inline = [...view.container.querySelectorAll('text.lane-inline')].map((el) =>
+    el.textContent?.trim(),
+  )
+  expect(inline).toEqual(expect.arrayContaining(['Mina', 'Wren', 'Sana', 'Ivo', 'Rue']))
+  // …and the keyboard listbox still lists every character.
+  const list = screen.getByRole('listbox', { name: 'Characters' })
+  const options = within(list).getAllByRole('option')
+  expect(options).toHaveLength(5)
+  for (const name of ['Mina', 'Wren', 'Sana', 'Ivo', 'Rue'])
+    expect(options.map((option) => option.textContent).join(' ')).toContain(name)
 })
 
 it('uses the compact coordinate space and short names on phones', async () => {

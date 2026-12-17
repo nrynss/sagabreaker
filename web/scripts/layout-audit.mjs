@@ -12,6 +12,8 @@
  *   - the minor band's list never scrolls horizontally
  *   - no two SVG text boxes overlap
  *   - every SVG text box sits inside the SVG
+ *   - every gutter name is level with the row of its own line's
+ *     leftmost point (the Bell Book and the dense case)
  *
  * Prints the JSON report to stdout, and to --json when given. Exits 1
  * when any check fails. Needs `npm ci` in web/ (Playwright and a
@@ -34,12 +36,17 @@ const port = Number(argValue('--port', '5199'))
 const jsonPath = argValue('--json', '')
 const harnessDir = join(webRoot, 'audit-harness')
 
+// `fixture: 'bell'` is the small Bell Book fixture, where several
+// characters share rows and enter at different scenes; the dense
+// fixture has every visible lane on its own row at the left edge.
 const CASES = [
   { width: 1440, expand: false },
+  { width: 1440, expand: false, fixture: 'bell' },
   { width: 641, expand: false },
   { width: 640, expand: false },
   { width: 640, expand: true },
   { width: 390, expand: false },
+  { width: 390, expand: false, fixture: 'bell' },
   { width: 390, expand: true },
 ]
 
@@ -65,15 +72,16 @@ function writeHarness() {
     join(harnessDir, 'Audit.svelte'),
     `<script lang="ts">
   import Storyline from '../src/lib/atlas/storyline/Storyline.svelte'
-  import { denseStorylineData } from '../src/lib/atlas/storyline/fixtures'
+  import { denseStorylineData, fixtureStorylineData } from '../src/lib/atlas/storyline/fixtures'
 
   const params = new URLSearchParams(location.search)
   const cast = Number(params.get('cast') ?? 40)
   const scenes = Number(params.get('scenes') ?? 12)
+  const data = params.get('fixture') === 'bell' ? fixtureStorylineData() : denseStorylineData(cast, scenes)
 </script>
 
 <main class="audit-page">
-  <Storyline data={denseStorylineData(cast, scenes)} />
+  <Storyline data={data} />
 </main>
 
 <style>
@@ -122,6 +130,37 @@ function measureInPage() {
       t.top < box.top - 1 ||
       t.bottom > box.bottom + 1,
   )
+  // Every gutter name must be level with its own line's row. Gutter
+  // labels and lane points carry data-character; a line's leftmost
+  // point is where it enters, and the gutter places the name at that
+  // point's row. A pushed-apart name lands on a neighbour's row and
+  // shows up here as a mismatch.
+  const gutterLabels = [...svg.querySelectorAll('text.lane-label')].map((el) => {
+    const rect = el.getBoundingClientRect()
+    return {
+      character: el.getAttribute('data-character') ?? '',
+      text: (el.textContent ?? '').trim(),
+      centerY: (rect.top + rect.bottom) / 2,
+    }
+  })
+  const leftmostPoint = new Map()
+  for (const el of svg.querySelectorAll('circle[data-character]')) {
+    const rect = el.getBoundingClientRect()
+    const id = el.getAttribute('data-character')
+    const point = { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 }
+    const prior = leftmostPoint.get(id)
+    if (!prior || point.x < prior.x) leftmostPoint.set(id, point)
+  }
+  // Half a compact row is ~11px and the baseline offset is ~1px, so
+  // 8px catches a name on another row without flagging text metrics.
+  const ROW_TOLERANCE = 8
+  const gutterMismatches = gutterLabels.flatMap((label) => {
+    const point = leftmostPoint.get(label.character)
+    if (!point) return [{ ...label, reason: 'no lane point' }]
+    const delta = Math.abs(label.centerY - point.y)
+    if (delta <= ROW_TOLERANCE) return []
+    return [{ ...label, lineY: Math.round(point.y), delta: Math.round(delta) }]
+  })
   const band = document.querySelector('.minor-list')
   const bandBox = band?.getBoundingClientRect()
   return {
@@ -139,9 +178,10 @@ function measureInPage() {
     svgWidth: Math.round(box.width),
     scale: +(box.width / viewBox[2]).toFixed(2),
     texts: texts.length,
-    gutter: svg.querySelectorAll('text.lane-label').length,
+    gutter: gutterLabels.length,
     inline: svg.querySelectorAll('text.lane-inline').length,
     ticks: svg.querySelectorAll('text.scene-label').length,
+    gutterMismatches,
     overlaps,
     outside,
   }
@@ -149,7 +189,11 @@ function measureInPage() {
 
 let server
 let browser
-const report = { fixture: 'denseStorylineData(40, 12)', cases: [], ok: false }
+const report = {
+  fixtures: ['denseStorylineData(40, 12)', 'fixtureStorylineData() (Bell Book)'],
+  cases: [],
+  ok: false,
+}
 try {
   writeHarness()
   server = await createServer({
@@ -168,7 +212,10 @@ try {
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (error) => errors.push(error.message))
-    await page.goto(`${url}audit-harness/index.html?cast=40&scenes=12`, { waitUntil: 'networkidle' })
+    await page.goto(
+      `${url}audit-harness/index.html?cast=40&scenes=12&fixture=${testCase.fixture ?? 'dense'}`,
+      { waitUntil: 'networkidle' },
+    )
     await page.locator('.storyline .chart-wrap svg').waitFor()
     if (testCase.expand) {
       const toggle = page.getByRole('button', { name: /Show \d+ more character/ })
@@ -179,6 +226,7 @@ try {
     const ok =
       measured.scrollWidth === measured.viewport &&
       (!measured.band || measured.band.scrollWidth <= measured.band.clientWidth + 1) &&
+      measured.gutterMismatches.length === 0 &&
       measured.overlaps.length === 0 &&
       measured.outside.length === 0 &&
       errors.length === 0
