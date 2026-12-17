@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,8 +80,70 @@ const restrictedScenesJSON = `{"scenes":[{"key":"s1","location":"harbour office"
 
 const wholeContinuityJSON = `{"findings":[{"key":"k1","kind":"object","claim":"Captain Ana Ruiz locked the harbour office at dawn. On the final crossing of the Heron, exactly six passengers came home.","character_refs":["char1"],"quote_a":"Captain Ana Ruiz locked the harbour office at dawn.","chapter_a":1,"before_a":"","after_a":"","quote_b":"On the final crossing of the Heron, exactly six passengers came home.","chapter_b":2,"before_b":"","after_b":"","alternative":"","alt_quote":"","alt_chapter":0,"alt_before":"","alt_after":""}]}`
 
+const illustrationFixtureSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><rect width="320" height="200" fill="#eef3f6"/><circle cx="70" cy="70" r="30" fill="#b5651d"/></svg>`
+
+// Quotes that resolve exactly in atlasSource, one per chapter, so the
+// fixture's illustration batches can draw a scene for every unit.
+var illustrationFixtureQuotes = map[int]string{
+	1: "Captain Ana Ruiz locked the harbour office at dawn.",
+	2: "On the final crossing of the Heron, exactly six passengers came home.",
+	3: "My name is Lúcia Vale.",
+}
+
+var (
+	illustrationChapterLine = regexp.MustCompile(`- chapter (\d+)`)
+	illustrationRefLine     = regexp.MustCompile(`(char\d+) = `)
+)
+
+type fixtureIllustration struct {
+	Key          string `json:"key"`
+	Chapter      int    `json:"chapter"`
+	Caption      string `json:"caption"`
+	SVG          string `json:"svg"`
+	Quote        string `json:"quote"`
+	Before       string `json:"before"`
+	After        string `json:"after"`
+	CharacterRef string `json:"character_ref"`
+}
+
+type fixtureIllustrations struct {
+	Scenes    []fixtureIllustration `json:"scenes"`
+	Portraits []fixtureIllustration `json:"portraits"`
+}
+
+// illustrationsFixtureReply answers the illustrations stage: one scene per
+// requested chapter unit and one portrait per cast reference in the prompt.
+// Every quote is verbatim from atlasSource, so nothing is dropped and the
+// stage commits in one call (no missing-unit or portrait retries).
+func illustrationsFixtureReply(body []byte) string {
+	out := fixtureIllustrations{Scenes: []fixtureIllustration{}, Portraits: []fixtureIllustration{}}
+	if !bytes.Contains(body, []byte("Portraits-only retry")) {
+		for i, m := range illustrationChapterLine.FindAllSubmatch(body, -1) {
+			ch, _ := strconv.Atoi(string(m[1]))
+			quote, ok := illustrationFixtureQuotes[ch]
+			if !ok {
+				continue
+			}
+			out.Scenes = append(out.Scenes, fixtureIllustration{
+				Key: fmt.Sprintf("s%d_%d", ch, i), Chapter: ch,
+				Caption: fmt.Sprintf("Scene %d", ch), SVG: illustrationFixtureSVG, Quote: quote,
+			})
+		}
+	}
+	for i, m := range illustrationRefLine.FindAllSubmatch(body, -1) {
+		out.Portraits = append(out.Portraits, fixtureIllustration{
+			Key: fmt.Sprintf("p%d", i), Chapter: 1, CharacterRef: string(m[1]),
+			Caption: "Portrait", SVG: illustrationFixtureSVG, Quote: illustrationFixtureQuotes[1],
+		})
+	}
+	raw, _ := json.Marshal(out)
+	return string(raw)
+}
+
 func atlasFixtureHandler(body []byte) string {
 	switch {
+	case bytes.Contains(body, []byte("Draw from the supplied source only")):
+		return illustrationsFixtureReply(body)
 	case bytes.Contains(body, []byte("possible continuity problems")):
 		if bytes.Contains(body, []byte("Lúcia")) {
 			return wholeContinuityJSON

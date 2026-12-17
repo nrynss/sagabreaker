@@ -331,8 +331,8 @@ func (a *AtlasAPI) kickOverview(ctx context.Context, owner string, scope store.R
 		}()
 		runCtx, cancel := context.WithCancel(a.pctx)
 		defer cancel()
-		if _, ok, err := a.atlas.ExtraStagesEligible(runCtx, owner, scope.ID); err == nil && ok {
-			a.setLiveStage(key, atlas.StageName, atlas.ScenesStageName)
+		if _, ok, err := a.atlas.ExtraStagesEligible(runCtx, owner, scope.ID); err == nil && ok && len(extraStageOrder) > 0 {
+			a.setLiveStage(key, atlas.StageName, extraStageOrder[0])
 		}
 		if _, err := a.atlas.Run(runCtx, owner, analysisID, scope.ID); err != nil {
 			return
@@ -403,8 +403,10 @@ func (a *AtlasAPI) stageNeedsWholeRun(ctx context.Context, owner, analysisID, st
 }
 
 // extraStageOrder is the order whole-book stages run in after the
-// overview: scenes first, because continuity reads the stored scenes.
-var extraStageOrder = []string{atlas.ScenesStageName, atlas.BeatsStageName, atlas.ContinuityStageName}
+// overview: illustrations first, because it needs only the overview's
+// cast (not scenes) and the drawings are ready early; then scenes,
+// beats and continuity (continuity reads the stored scenes).
+var extraStageOrder = []string{atlas.IllustrationsStageName, atlas.ScenesStageName, atlas.BeatsStageName, atlas.ContinuityStageName}
 
 // planExtraStages lists, in run order, the whole-book stages this
 // reading still needs. Only whole-book readings run them; a text too
@@ -439,6 +441,8 @@ func (a *AtlasAPI) runExtraStages(ctx context.Context, key, owner string, scope 
 		// A failed stage does not stop the others: each is
 		// committed or failed on its own.
 		switch stage {
+		case atlas.IllustrationsStageName:
+			_, _ = a.atlas.RunIllustrations(ctx, owner, analysisID, scope.ID, atlas.IllustrationsRequest{RangeLo: 1, RangeHi: chapters})
 		case atlas.ScenesStageName:
 			_, _ = a.atlas.RunScenes(ctx, owner, analysisID, scope.ID, atlas.ScenesRequest{RangeLo: 1, RangeHi: chapters})
 		case atlas.BeatsStageName:
