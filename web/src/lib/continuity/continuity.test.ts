@@ -2,7 +2,7 @@ import { cleanup, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import Continuity from './Continuity.svelte'
-import { fixtureContinuity, fixtureContinuityForThrough } from './fixtures'
+import { fixtureContinuityForThrough } from './fixtures'
 import type { ContinuityFinding } from './api'
 
 afterEach(() => {
@@ -10,17 +10,39 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('renders the planted pair as a tentative card with both evidence buttons', async () => {
+it('stays entirely hidden when there are no findings or the check has not run', () => {
+  const empty = render(Continuity, { findings: [] })
+  expect(empty.container.textContent?.trim()).toBe('')
+  empty.unmount()
+
+  // Not run yet (no stage reported, or a pending stage): the column
+  // carries no empty continuity heading at all (T9.30).
+  const notRun = render(Continuity, { findings: null })
+  expect(notRun.container.textContent?.trim()).toBe('')
+  notRun.unmount()
+
+  const noStage = render(Continuity, { findings: null, error: '' })
+  expect(noStage.container.textContent?.trim()).toBe('')
+  expect(screen.queryByText(/continuity/i)).toBeNull()
+})
+
+it('shows one compact line for findings, opens the list, and keeps passage buttons working', async () => {
   const user = userEvent.setup()
   const onOpenPassage = vi.fn()
   const view = render(Continuity, {
     findings: fixtureContinuityForThrough(3).findings,
     onOpenPassage,
   })
-  expect(screen.getByText('Possible continuity issues')).toBeTruthy()
+  const line = screen.getByRole('button', { name: '1 possible continuity issue' })
+  expect(line.getAttribute('aria-expanded')).toBe('false')
+  // The compact line is the block's only heading-level label: no h3
+  // duplicates it.
+  expect(view.container.querySelector('h1, h2, h3, h4')).toBeNull()
+
+  await user.click(line)
+  expect(line.getAttribute('aria-expanded')).toBe('true')
   expect(screen.getByText('Hypotheses to check, not verdicts')).toBeTruthy()
   expect(screen.getAllByText('Tentative')).toHaveLength(1)
-  expect(screen.getByText('Object')).toBeTruthy()
   expect(view.container.textContent).toContain('exactly six passengers')
   expect(view.container.textContent).toContain('exactly seven passengers')
 
@@ -36,16 +58,16 @@ it('renders the planted pair as a tentative card with both evidence buttons', as
     'b',
     expect.objectContaining({ chapter: 3 }),
   )
+
+  await user.click(line)
+  expect(line.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.queryByText('Hypotheses to check, not verdicts')).toBeNull()
 })
 
-it('restricted fixture is empty and leaks no future anchor', () => {
-  const view = render(Continuity, {
-    findings: fixtureContinuity('restricted').findings,
-    stageStatus: 'committed',
-  })
-  expect(screen.getByText('No tentative continuity findings at this stopping point.')).toBeTruthy()
-  expect(view.container.textContent).not.toContain('seven')
-  expect(view.container.textContent).not.toContain('Tentative')
+it('pluralises the compact line', () => {
+  const finding = fixtureContinuityForThrough(3).findings[0]
+  render(Continuity, { findings: [finding, { ...finding, id: 'cont_second' }] })
+  expect(screen.getByRole('button', { name: '2 possible continuity issues' })).toBeTruthy()
 })
 
 it('shows a verified alternative with its recollection flag and evidence button', async () => {
@@ -63,6 +85,7 @@ it('shows a verified alternative with its recollection flag and evidence button'
     },
   }
   render(Continuity, { findings: [finding], onOpenPassage })
+  await user.click(screen.getByRole('button', { name: '1 possible continuity issue' }))
   expect(screen.getByText('Possible explanation')).toBeTruthy()
   expect(screen.getByText('Recollection scene')).toBeTruthy()
   await user.click(screen.getByRole('button', { name: /Open passage alternative in chapter 3/ }))
@@ -73,23 +96,9 @@ it('shows a verified alternative with its recollection flag and evidence button'
   )
 })
 
-it('shows loading, empty and error states with a keyboard-operable retry', async () => {
+it('surfaces a load error with a keyboard-operable retry', async () => {
   const user = userEvent.setup()
   const onRetry = vi.fn()
-  const loading = render(Continuity, { findings: null, loading: true })
-  expect(screen.getByRole('status').textContent).toContain('Checking passages')
-  loading.unmount()
-
-  const empty = render(Continuity, { findings: null, stageStatus: 'committed' })
-  expect(screen.getByText('No tentative continuity findings at this stopping point.')).toBeTruthy()
-  empty.unmount()
-
-  // No stage reported (pre-provision host): hasn't-run copy, not
-  // the ran-empty copy (T9.3 round 2).
-  const notRun = render(Continuity, { findings: null })
-  expect(screen.getByText("Continuity check hasn't run for this edition.")).toBeTruthy()
-  notRun.unmount()
-
   render(Continuity, { findings: null, error: 'Continuity findings unavailable.', onRetry })
   expect(screen.getByRole('alert').textContent).toContain('Continuity findings unavailable.')
   const retry = screen.getByRole('button', { name: 'Retry' })
