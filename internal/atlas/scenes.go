@@ -62,8 +62,11 @@ const (
 	// ScenesPartStage stores one part of a long text read in several calls.
 	// It is a stage name of its own, so keys already committed for other
 	// books cannot move.
-	ScenesPartStage   = ScenesStageName + "_part"
-	ScenesPartVersion = ScenesStageVersion + analysis.PartsSuffix
+	ScenesPartStage = ScenesStageName + "_part"
+	// ScenesPartVersion moved past the base part suffix when part reading
+	// began keeping participant-less scenes: an old thin part must not
+	// replay under the new rule.
+	ScenesPartVersion = ScenesStageVersion + analysis.PartsSuffix + "-keep"
 
 	MaxScenes    = store.MaxScenes
 	MaxRelations = store.MaxRelations
@@ -382,7 +385,10 @@ func scenesErr(format string, args ...any) error {
 // the caller's registry and the document inside the limit and
 // range. It is pure and runs identically on maker, cache-hit and
 // recovery paths. Error messages name positions and local keys only.
-func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Document, through, lo, hi int, raw []byte) (parsedScenes, candScenes, evidence.Counts, error) {
+// keepEmpty keeps a scene whose quotes resolve but whose participants all
+// failed grounding. It is set when reading a long book in parts, where the
+// cast is small against the text and a scene can name nobody in it.
+func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Document, through, lo, hi int, keepEmpty bool, raw []byte) (parsedScenes, candScenes, evidence.Counts, error) {
 	var empty parsedScenes
 	var emptyCand candScenes
 	var counts evidence.Counts
@@ -458,7 +464,7 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 		if len(s.Location) > maxNameBytes ||
 			len(s.StartQuote) > maxQuoteBytes || len(s.StartBefore) > maxAnchorBytes || len(s.StartAfter) > maxAnchorBytes ||
 			len(s.EndQuote) > maxQuoteBytes || len(s.EndBefore) > maxAnchorBytes || len(s.EndAfter) > maxAnchorBytes ||
-			len(s.Participants) == 0 {
+			s.Participants == nil {
 			continue
 		}
 		s.Location = location
@@ -500,7 +506,7 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 		}
 		ps := parsedScene{cand: *s, startPassage: startP, endPassage: endP, span: span}
 		seen := make(map[string]bool, len(s.Participants))
-		keptParts := s.Participants[:0:0]
+		keptParts := make([]candParticipant, 0, len(s.Participants))
 		for _, part := range s.Participants {
 			part.CharacterRef = cleanRef(part.CharacterRef)
 			idx, ok := reg.charByRef[part.CharacterRef]
@@ -522,7 +528,7 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 			keptParts = append(keptParts, part)
 			ps.participants = append(ps.participants, parsedParticipant{char: reg.chars[idx], role: part.Role})
 		}
-		if len(ps.participants) == 0 {
+		if len(ps.participants) == 0 && !keepEmpty {
 			continue
 		}
 		s.Participants = keptParts
@@ -842,7 +848,7 @@ func publishedScenesToCandidate(pub PublishedScenes, reg sceneRegistry) (candSce
 // through stored refs must re-validate end to end, and every
 // published ID, anchor and resolved reference must match the
 // values re-derived for this analysis.
-func parsePublishedScenes(analysisID string, reg sceneRegistry, doc *ingest.Document, through, effectiveThrough, lo, hi int, raw []byte) (parsedScenes, candScenes, evidence.Counts, error) {
+func parsePublishedScenes(analysisID string, reg sceneRegistry, doc *ingest.Document, through, effectiveThrough, lo, hi int, keepEmpty bool, raw []byte) (parsedScenes, candScenes, evidence.Counts, error) {
 	var empty parsedScenes
 	var emptyCand candScenes
 	var counts evidence.Counts
@@ -861,7 +867,7 @@ func parsePublishedScenes(analysisID string, reg sceneRegistry, doc *ingest.Docu
 	if err != nil {
 		return empty, emptyCand, counts, scenesErr("candidate rebuild")
 	}
-	parsed, cand2, counts2, err := parseScenesCandidate(analysisID, reg, doc, through, lo, hi, rawCand)
+	parsed, cand2, counts2, err := parseScenesCandidate(analysisID, reg, doc, through, lo, hi, keepEmpty, rawCand)
 	if err != nil {
 		return empty, emptyCand, counts2, err
 	}
@@ -906,22 +912,25 @@ func parsePublishedScenes(analysisID string, reg sceneRegistry, doc *ingest.Docu
 	return parsed, cand2, counts, nil
 }
 
-// transformScenes is the Spec.Transform for the scenes stage: raw
-// model candidates pass through parse; already-published bytes are
-// rebased leniently onto this caller and re-emitted as published
-// bytes for this caller.
-func transformScenes(analysisID string, reg sceneRegistry, doc *ingest.Document, through, lo, hi, effectiveThrough int, raw []byte) ([]byte, error) {
+// isPublishedScenes tells committed projection bytes, which name their
+// through and give scenes IDs, from a raw model reply.
+func isPublishedScenes(raw []byte) bool {
 	var probe struct {
 		Through *int `json:"through_chapter"`
 		Scenes  []struct {
 			ID string `json:"id"`
 		} `json:"scenes"`
 	}
-	published := false
-	if err := json.Unmarshal(raw, &probe); err == nil &&
-		(probe.Through != nil || (len(probe.Scenes) > 0 && probe.Scenes[0].ID != "")) {
-		published = true
-	}
+	return json.Unmarshal(raw, &probe) == nil &&
+		(probe.Through != nil || (len(probe.Scenes) > 0 && probe.Scenes[0].ID != ""))
+}
+
+// transformScenes is the Spec.Transform for the scenes stage: raw
+// model candidates pass through parse; already-published bytes are
+// rebased leniently onto this caller and re-emitted as published
+// bytes for this caller.
+func transformScenes(analysisID string, reg sceneRegistry, doc *ingest.Document, through, lo, hi, effectiveThrough int, keepEmpty bool, raw []byte) ([]byte, error) {
+	published := isPublishedScenes(raw)
 	var parsed parsedScenes
 	var err error
 	if published {
@@ -937,9 +946,9 @@ func transformScenes(analysisID string, reg sceneRegistry, doc *ingest.Document,
 		if mErr != nil {
 			return nil, scenesErr("candidate rebuild")
 		}
-		parsed, _, _, err = parseScenesCandidate(analysisID, reg, doc, through, lo, hi, rawCand)
+		parsed, _, _, err = parseScenesCandidate(analysisID, reg, doc, through, lo, hi, keepEmpty, rawCand)
 	} else {
-		parsed, _, _, err = parseScenesCandidate(analysisID, reg, doc, through, lo, hi, raw)
+		parsed, _, _, err = parseScenesCandidate(analysisID, reg, doc, through, lo, hi, keepEmpty, raw)
 	}
 	if err != nil {
 		return nil, err
@@ -1010,9 +1019,10 @@ func sceneViewFromStored(sc store.StoredScene, names map[string]string) SceneVie
 
 // validStoredScenes revalidates stored scenes and transitions
 // against the CURRENT cast at one limit: a scene survives only if
-// every participant is a current cast character, its anchors are
-// ordered, and it does not overlap an earlier surviving scene; a
-// transition survives only if both parties are current cast
+// every participant is a current cast character (a scene with no
+// participants survives, since there is nothing to dangle), its
+// anchors are ordered, and it does not overlap an earlier surviving
+// scene; a transition survives only if both parties are current cast
 // characters and its effective scene survives. Read paths fail
 // closed on rows that fail this check — a dangling row left by any
 // cast change outside UpsertCast's invalidation is never surfaced.
@@ -1046,7 +1056,9 @@ func validStoredScenes(ov Overview, stored store.StoredScenes) store.StoredScene
 		return a.ID < b.ID
 	})
 	for _, sc := range sorted {
-		if len(sc.Participants) == 0 || sc.StartPassage == nil || sc.EndPassage == nil {
+		// A scene with no participants is kept: its anchors are verified and
+		// it names no cast member, so there is nothing to dangle.
+		if sc.StartPassage == nil || sc.EndPassage == nil {
 			continue
 		}
 		if sc.EndPassage.Chapter < sc.StartPassage.Chapter ||
@@ -1276,11 +1288,18 @@ func (s *Service) RunScenes(ctx context.Context, owner, analysisID, sessionID st
 	}
 
 	reg := buildSceneRegistry(ov, storedScenes.Scenes, storedScenes.Relations)
-	spec := s.scenesSpec(analysisID, scope, reg, doc, throughResolved, effective, lo, hi, prompt.Source,
+	keepEmpty := false
+	spec := s.scenesSpec(analysisID, scope, reg, doc, throughResolved, effective, lo, hi, keepEmpty, prompt.Source,
 		ScenesStageName, ScenesStageVersion)
 	if need, err := s.needsParts(spec); err != nil {
 		return ScenesResult{}, err
 	} else if need {
+		// A text this long is read in parts: the cast is small against
+		// it, so a scene whose quotes resolve but whose cast names all
+		// fail grounding is kept rather than lost.
+		keepEmpty = true
+		spec = s.scenesSpec(analysisID, scope, reg, doc, throughResolved, effective, lo, hi, keepEmpty, prompt.Source,
+			ScenesStageName, ScenesStageVersion)
 		parts, err := s.partsFor(v, lo, hi)
 		switch {
 		case err == nil && len(parts) > 1:
@@ -1298,7 +1317,7 @@ func (s *Service) RunScenes(ctx context.Context, owner, analysisID, sessionID st
 	if err != nil {
 		return ScenesResult{}, err
 	}
-	parsed, _, counts, err := parsePublishedScenes(analysisID, reg, doc, throughResolved, effective, lo, hi, out.Projection)
+	parsed, _, counts, err := parsePublishedScenes(analysisID, reg, doc, throughResolved, effective, lo, hi, keepEmpty, out.Projection)
 	if err != nil {
 		return ScenesResult{}, err
 	}
@@ -1355,7 +1374,7 @@ func (s *Service) RunScenes(ctx context.Context, owner, analysisID, sessionID st
 // scenesSpec builds one scenes stage over chapters lo-hi from source, stored
 // under stage/version. reg is the same-limit cast registry; doc and through
 // bound evidence verification.
-func (s *Service) scenesSpec(analysisID string, scope store.ReadingScope, reg sceneRegistry, doc *ingest.Document, throughResolved, effective, lo, hi int, source, stage, version string) analysis.Spec {
+func (s *Service) scenesSpec(analysisID string, scope store.ReadingScope, reg sceneRegistry, doc *ingest.Document, throughResolved, effective, lo, hi int, keepEmpty bool, source, stage, version string) analysis.Spec {
 	return analysis.Spec{
 		AnalysisID: analysisID, Scope: scope, Task: analysis.Extraction,
 		Stage: stage, StageVersion: version, PromptVersion: prompts.ScenesVersion,
@@ -1365,10 +1384,10 @@ func (s *Service) scenesSpec(analysisID string, scope store.ReadingScope, reg sc
 		Instructions:     prompts.Scenes, Edition: scope.EditionHash, Source: source,
 		TaskText: sceneTaskText(reg, lo, hi),
 		Transform: func(raw json.RawMessage) (json.RawMessage, error) {
-			return transformScenes(analysisID, reg, doc, throughResolved, lo, hi, effective, raw)
+			return transformScenes(analysisID, reg, doc, throughResolved, lo, hi, effective, keepEmpty, raw)
 		},
 		Validate: func(raw json.RawMessage) error {
-			_, _, _, err := parsePublishedScenes(analysisID, reg, doc, throughResolved, effective, lo, hi, raw)
+			_, _, _, err := parsePublishedScenes(analysisID, reg, doc, throughResolved, effective, lo, hi, keepEmpty, raw)
 			return err
 		},
 	}
@@ -1379,17 +1398,34 @@ func (s *Service) scenesSpec(analysisID string, scope store.ReadingScope, reg sc
 // pays only for what is missing.
 func (s *Service) runScenesParts(v *reader.View, owner, analysisID string, reg sceneRegistry, doc *ingest.Document, ov Overview, effective, throughResolved int, parts []stagePart) (ScenesResult, error) {
 	specs := make([]analysis.Spec, len(parts))
+	// returned remembers how many scenes the model returned per part, so a
+	// part that keeps fewer than half of them can be reported. It is filled
+	// in Transform, which runs only when a part is actually made, not on a
+	// cached replay: the alert fires once, on the thin answer itself.
+	returned := make([]int, len(parts))
 	for i, p := range parts {
 		specs[i] = s.scenesSpec(analysisID, v.Scope(), reg, doc, throughResolved, effective,
-			p.Range.From, p.Range.To, p.Source, ScenesPartStage, ScenesPartVersion)
+			p.Range.From, p.Range.To, true, p.Source, ScenesPartStage, ScenesPartVersion)
 		specs[i].TaskText = partNote(i+1, len(parts), p.Span) + specs[i].TaskText
+		base := specs[i].Transform
+		specs[i].Transform = func(raw json.RawMessage) (json.RawMessage, error) {
+			if !isPublishedScenes(raw) {
+				var probe struct {
+					Scenes []json.RawMessage `json:"scenes"`
+				}
+				if json.Unmarshal(raw, &probe) == nil {
+					returned[i] = len(probe.Scenes)
+				}
+			}
+			return base(raw)
+		}
 	}
 	var all parsedScenes
 	var counts evidence.Counts
 	var last analysis.Outcome
 	waiting, failures, err := s.runParts(v.Context(), specs, func(i int, out analysis.Outcome) error {
 		parsed, _, c, err := parsePublishedScenes(analysisID, reg, doc, throughResolved, effective,
-			specs[i].RangeLo, specs[i].RangeHi, out.Projection)
+			specs[i].RangeLo, specs[i].RangeHi, true, out.Projection)
 		if err != nil {
 			return err
 		}
@@ -1408,6 +1444,12 @@ func (s *Service) runScenesParts(v *reader.View, owner, analysisID string, reg s
 		all.scenes = append(all.scenes, parsed.scenes...)
 		all.relations = append(all.relations, parsed.relations...)
 		last = out
+		// A part that keeps fewer than half of what it returned is
+		// reported instead of being committed silently. Its kept work is
+		// already stored, and a retry replays the committed part free.
+		if n := returned[i]; n > 0 && len(parsed.scenes)*2 < n {
+			return fmt.Errorf("scenes: kept %d of %d returned in part %d", len(parsed.scenes), n, i+1)
+		}
 		return nil
 	})
 	if err != nil {
@@ -1564,10 +1606,10 @@ func (s *Service) healScenes(ctx context.Context, owner, analysisID string, rawT
 		if err != nil {
 			continue
 		}
-		if _, _, _, err := parseScenesCandidate(analysisID, reg, doc, throughResolved, proj.RangeLo, proj.RangeHi, rawCand); err != nil {
+		if _, _, _, err := parseScenesCandidate(analysisID, reg, doc, throughResolved, proj.RangeLo, proj.RangeHi, true, rawCand); err != nil {
 			continue
 		}
-		parsed, _, _, err := parsePublishedScenes(analysisID, reg, doc, throughResolved, effective, proj.RangeLo, proj.RangeHi, proj.Projection)
+		parsed, _, _, err := parsePublishedScenes(analysisID, reg, doc, throughResolved, effective, proj.RangeLo, proj.RangeHi, true, proj.Projection)
 		if err != nil {
 			continue
 		}

@@ -302,10 +302,13 @@ func validateScenesRecord(rec ScenesRecord) error {
 	sceneIDs := make(map[string]bool, len(rec.Scenes))
 	ordinals := make(map[int]bool, len(rec.Scenes))
 	for _, sc := range rec.Scenes {
+		// A scene may record no participants: in a long book read in
+		// parts, its anchors can verify while no cast member is named in
+		// its span. It is still a real scene with a real range.
 		if strings.TrimSpace(sc.StableID) == "" || strings.TrimSpace(sc.LocalKey) == "" ||
 			sc.Ordinal < 0 || ordinals[sc.Ordinal] || sceneIDs[sc.StableID] ||
 			len(sc.Location) > maxSceneLocationBytes ||
-			len(sc.Participants) == 0 || len(sc.Participants) > MaxCastCharacters {
+			len(sc.Participants) > MaxCastCharacters {
 			return ErrInvalid
 		}
 		sceneIDs[sc.StableID] = true
