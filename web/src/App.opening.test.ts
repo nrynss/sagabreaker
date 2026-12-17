@@ -192,6 +192,8 @@ it('asks which chapter was reached on a return, then shows recap and that chapte
   await user.click(within(dialog).getByRole('button', { name: /Recap from chapter 2/ }))
   await vi.waitFor(() => expect(bell.limits).toEqual([{ revision: 1, through: 2 }]))
   expect((await screen.findAllByText('A woman in a green coat set down a brass token.')).length).toBeGreaterThan(0)
+  // A limited reader (coming back) gets the recap block itself, open.
+  expect(screen.getByRole('heading', { name: 'Previously on' })).toBeTruthy()
   expect(screen.queryByText(/Lúcia Vale/)).toBeNull()
   expect((await screen.findByLabelText('Chapter text')).textContent).toContain('Chapter source text.')
 })
@@ -253,6 +255,9 @@ it('changes the one limit both ways from Ask and updates every panel', async () 
   const select = await screen.findByRole('combobox', { name: 'Savant reads through chapter' })
   await user.selectOptions(select, '0')
   await vi.waitFor(() => expect(bell.limits[1]).toEqual({ revision: 2, through: 0 }))
+  // Whole-book reading: the recap is a small action; open it to read
+  // the mode it reports.
+  await user.click(await screen.findByRole('button', { name: 'Previously on…' }))
   expect(await screen.findByText('Entire work', { selector: '.mode' })).toBeTruthy()
   await user.selectOptions(
     await screen.findByRole('combobox', { name: 'Savant reads through chapter' }),
@@ -381,5 +386,9 @@ it.each([
   )
   await vi.waitFor(() => expect(started).toEqual([2, through]))
   await vi.waitFor(() => expect(screen.queryByText(/Overview stage: (pending|uncertain)/)).toBeNull())
+  // Whole-book reading keeps the recap behind its small action; open
+  // it so the scope's Wren naming is inspectable (limited scopes know
+  // Wren only by that name).
+  if (through === 0) await user.click(screen.getByRole('button', { name: 'Previously on…' }))
   expect((await screen.findAllByRole('button', { name: /Wren/ })).length).toBeGreaterThan(0)
 })

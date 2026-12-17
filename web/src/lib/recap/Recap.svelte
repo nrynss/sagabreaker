@@ -174,7 +174,7 @@
 
 <style>
   .recap {
-    margin-bottom: 18px;
+    margin: 0;
   }
   .recap-head {
     display: flex;

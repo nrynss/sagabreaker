@@ -358,6 +358,48 @@ it('shows the book text on open with the atlas one click away, and prev/next nav
   expect(document.querySelector('dialog.drawer')).toBeNull()
 })
 
+it('keeps Ask in the column and shows the recap as an action, not an empty block, on a whole-book reading (T9.30)', async () => {
+  const user = userEvent.setup()
+  render(App)
+  await openBundledDemo(user)
+  const column = screen.getByRole('complementary', { name: 'Ask' })
+  // Ask owns the column: its heading, prompts and composer are there.
+  expect(within(column).getByRole('heading', { name: 'Ask the book' })).toBeTruthy()
+  expect(within(column).getByRole('button', { name: 'Where is Teo?' })).toBeTruthy()
+  expect(within(column).getByRole('textbox', { name: 'Ask a question' })).toBeTruthy()
+  // Whole-book reading: a small recap action, never the empty block.
+  expect(within(column).queryByRole('heading', { name: 'Previously on' })).toBeNull()
+  const action = within(column).getByRole('button', { name: 'Previously on…' })
+  expect(action.getAttribute('aria-expanded')).toBe('false')
+  await user.click(action)
+  expect(within(column).getByRole('heading', { name: 'Previously on' })).toBeTruthy()
+  await user.click(within(column).getByRole('button', { name: 'Hide previously on' }))
+  expect(within(column).queryByRole('heading', { name: 'Previously on' })).toBeNull()
+  // Nothing opens a continuity list until there is something to review.
+  expect(within(column).queryByText('Hypotheses to check, not verdicts')).toBeNull()
+})
+
+it('puts continuity findings one click away and still opens their passages (T9.30)', async () => {
+  const user = userEvent.setup()
+  render(App)
+  await openBundledDemo(user)
+  const column = screen.getByRole('complementary', { name: 'Ask' })
+  const line = within(column).getByRole('button', { name: '1 possible continuity issue' })
+  expect(line.getAttribute('aria-expanded')).toBe('false')
+  await user.click(line)
+  expect(line.getAttribute('aria-expanded')).toBe('true')
+  expect(within(column).getByText('Hypotheses to check, not verdicts')).toBeTruthy()
+  await user.click(within(column).getByRole('button', { name: /Open passage A in chapter 2/ }))
+  expect(
+    within(readingPane()).getByRole('heading', { name: books[0].chapters[1].title }),
+  ).toBeTruthy()
+  await vi.waitFor(() =>
+    expect(readingPane().querySelector('mark.highlight')?.textContent).toContain(
+      'exactly six passengers',
+    ),
+  )
+})
+
 it('preserves the reading place across Ask on a phone', async () => {
   const media = window.matchMedia('(max-width: 900px)')
   vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
@@ -412,6 +454,9 @@ it('generates the demo recap locally without a network error', async () => {
   const user = userEvent.setup()
   render(App)
     await openBundledDemo(user)
+  // Whole-book reading: the recap is a small action, not an empty block.
+  expect(screen.queryByRole('heading', { name: 'Previously on' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Previously on…' }))
   await user.click(screen.getByRole('button', { name: 'Generate recap' }))
   expect(
     (await screen.findAllByText('A woman in a green coat set down a brass token.')).length,
@@ -424,6 +469,7 @@ it('selects the crossing thread in the explorer from a recap suggestion', async 
   const user = userEvent.setup()
   render(App)
     await openBundledDemo(user)
+  await user.click(screen.getByRole('button', { name: 'Previously on…' }))
   await user.click(screen.getByRole('button', { name: 'Generate recap' }))
   expect(
     (await screen.findAllByText('A woman in a green coat set down a brass token.')).length,
@@ -436,6 +482,7 @@ it('selects Mina in the explorer from the character suggestion', async () => {
   const user = userEvent.setup()
   render(App)
     await openBundledDemo(user)
+  await user.click(screen.getByRole('button', { name: 'Previously on…' }))
   await user.click(screen.getByRole('button', { name: 'Generate recap' }))
   expect(
     (await screen.findAllByText('A woman in a green coat set down a brass token.')).length,
@@ -522,6 +569,7 @@ it('refetches the stored recap on selector change in real-API mode, never fixtur
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
     await showAtlasPanel(user)
+    await user.click(screen.getByRole('button', { name: 'Previously on…' }))
     expect(await screen.findByText('Stored recap statement.')).toBeTruthy()
     expect(recapFetches).toBeGreaterThan(0)
     // Whole-work remote session: the recap selector is hidden (T9.3)
@@ -644,6 +692,7 @@ it('provisions a session-bound analysis for a remote work and uses it for atlas 
     await showAtlasPanel(user)
     // The provisioned id (no URL parameter in this test) drives both
     // the storyline overview load and the stored recap read.
+    await user.click(screen.getByRole('button', { name: 'Previously on…' }))
     expect(await screen.findByText('Provisioned recap statement.')).toBeTruthy()
     await vi.waitFor(() => expect(provisionBodies.length).toBeGreaterThan(0))
     // Opening a PRIVATE work provisions start:false only (T9.4):
@@ -1000,6 +1049,7 @@ it('never carries the previous work analysis id into a switched work requests', 
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
     await showAtlasPanel(user)
+    await user.click(screen.getByRole('button', { name: 'Previously on…' }))
     expect(await screen.findByText('Recap for ana-A.')).toBeTruthy()
 
     const mark = urls.length
@@ -1008,6 +1058,7 @@ it('never carries the previous work analysis id into a switched work requests', 
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
     await showAtlasPanel(user)
+    await user.click(screen.getByRole('button', { name: 'Previously on…' }))
     expect(await screen.findByText('Recap for ana-B.')).toBeTruthy()
     // From the switch onward, no request for work B carries A's id.
     const afterSwitch = urls.slice(mark)
@@ -1064,6 +1115,7 @@ it('shows no fixture recap, continuity or cast strings after a failed provision'
     // button is disabled with the opening label, clicking it does
     // nothing, and no bell-book fixture surface (recap, continuity
     // claim, fixture cast/legend) may appear for this real book.
+    await user.click(screen.getByRole('button', { name: 'Previously on…' }))
     const gated = screen.getByRole('button', { name: 'Opening the atlas…' }) as HTMLButtonElement
     expect(gated.disabled).toBe(true)
     await user.click(gated)
@@ -1167,6 +1219,8 @@ it('does not resurrect a broader recap from a generate that resolves after the s
     await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
     await showAtlasPanel(user)
+    // Whole-book reading: open the recap action before generating.
+    await user.click(screen.getByRole('button', { name: 'Previously on…' }))
     expect(await screen.findByRole('button', { name: 'Generate recap' })).toBeTruthy()
 
     // Generate starts a request that is held pending.
@@ -1182,6 +1236,7 @@ it('does not resurrect a broader recap from a generate that resolves after the s
     await user.type(screen.getByLabelText(/Read through chapter/), '2')
     await user.click(screen.getByRole('button', { name: 'Start reading' }))
     await showAtlasPanel(user)
+    await user.click(screen.getByRole('button', { name: 'Previously on…' }))
     expect(await screen.findByRole('button', { name: 'Generate recap' })).toBeTruthy()
 
     // The stale broader generate now resolves late. It must be
@@ -1563,6 +1618,7 @@ it('clears a recap-triggered unlock prompt in host analysis mode after unlock an
     await showAtlasPanel(user)
     // Host-analysis mode: stored recap GET 404s to the empty state;
     // Generate without a passcode is refused by the gate.
+    await user.click(screen.getByRole('button', { name: 'Previously on…' }))
     await user.click(await screen.findByRole('button', { name: 'Generate recap' }))
     expect(await screen.findByText('Recap unavailable.')).toBeTruthy()
     const passInput = await screen.findByLabelText('Unlock passcode')
@@ -1919,12 +1975,16 @@ it('opens a shelf edition from the landing with no unlock prompt, and wires chap
     expect(await screen.findByText(/Continuity stage: not run yet/)).toBeTruthy()
     expect(screen.queryByLabelText('Unlock passcode')).toBeNull()
     expect(screen.queryByText(/Scope changed\. Selection cleared\./)).toBeNull()
-    expect(screen.getByText(/Continuity check hasn't run for this edition/)).toBeTruthy()
+    // Continuity has no findings and its stage has not run: the column
+    // shows no continuity block at all (T9.30).
+    expect(screen.queryByText(/Continuity check hasn't run for this edition/)).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Possible continuity issues' })).toBeNull()
     expect(screen.queryByText(/Scene extraction hasn't run/)).toBeNull()
     expect(screen.queryByText(/Relationship extraction hasn't run/)).toBeNull()
     expect(screen.queryByRole('slider', { name: 'Relationship time' })).toBeNull()
     expect(provisionStarts).toEqual([true])
     expect(provisionPasscodes).toEqual([null])
+    await user.click(screen.getByRole('button', { name: 'Previously on…' }))
     const generate = screen.getByRole('button', { name: 'Generate recap' }) as HTMLButtonElement
     expect(generate.disabled).toBe(false)
     const askInput = screen.getByLabelText('Ask a question')
@@ -2391,6 +2451,10 @@ it('continues polling while beats or continuity run after overview commits and r
     expect(
       await screen.findByText('Continuity stage: committed', undefined, { timeout: 8000 }),
     ).toBeTruthy()
+    // Findings arrive on the compact line; the list opens on request.
+    await user.click(
+      await screen.findByRole('button', { name: /possible continuity issue/ }, { timeout: 8000 }),
+    )
     expect(
       await screen.findByText('The bell rang once and twice.', undefined, { timeout: 8000 }),
     ).toBeTruthy()

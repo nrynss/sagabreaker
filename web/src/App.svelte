@@ -8,6 +8,7 @@
     BookOpen,
     ChevronLeft,
     ChevronRight,
+    History,
     Keyboard,
     Library,
     List,
@@ -1188,6 +1189,17 @@
   let recapData = $state<Recap | null>(null)
   let recapBusy = $state(false)
   let recapError = $state('')
+  // One recap block serves both the remote reader and the bundled demo:
+  // its scope values come from here, so the markup never duplicates the
+  // panel (T9.30).
+  let recapLastSaved = $derived(
+    remote ? remote.through || remote.chapters.length : book.chapters.length,
+  )
+  let recapTotal = $derived(
+    remote ? (remote.through ? undefined : remote.chapters.length) : book.chapters.length,
+  )
+  let recapCanEntire = $derived(remote ? remote.through === 0 : true)
+  let recapGenerateDisabled = $derived(remote ? !remoteAnalysisId : false)
   // Whole-book illustrations (T9.20): chapter scenes and character
   // portraits, read from the stored GET. Under any reading limit the
   // server returns empty lists by design, so this state is simply the
@@ -1203,16 +1215,21 @@
   // findings (GET only, never a provider call). Scope changes
   // reset this alongside the recap below.
   let continuityFindings = $state<ContinuityFinding[] | null>(null)
-  let continuityBusy = $state(false)
   let continuityError = $state('')
-  // Continuity stage status from the already-fetched atlas stages
-  // ('' = loaded but no continuity row reported), so the panel can
-  // distinguish "hasn't run" from "ran, no findings" (T9.3).
+  // Continuity stage status from the already-fetched atlas stages: the
+  // stored findings are refetched when the stage moves (e.g. running →
+  // committed). The column itself no longer renders this status (T9.30:
+  // no continuity block when the check has not run).
   let continuityStageStatus = $derived.by(() =>
     remote && storylineData
       ? (storylineData.stages.find((s) => s.stage === 'continuity')?.status ?? '')
       : undefined,
   )
+  // Right column context (T9.30): Ask owns the column; the recap is a
+  // block for a reader who set a limit (they are coming back to the
+  // book) and only a small action for a whole-book reading. It never
+  // renders as an empty block on open.
+  let recapOpen = $state(false)
   function openContinuityPassage(
     _finding: ContinuityFinding,
     _which: 'a' | 'b' | 'alternative',
@@ -1222,7 +1239,6 @@
     if (match) void read(match.index, match)
   }
   function loadContinuityDemo() {
-    continuityBusy = false
     continuityError = ''
     if (remote && remoteOpenAttempted) {
       // Provisioning was attempted for this real book but yielded no
@@ -1264,8 +1280,10 @@
       recapBusy = false
       recapError = ''
       continuityFindings = null
-      continuityBusy = false
       continuityError = ''
+      // A limited reader is coming back to the book: open their recap.
+      // Whole-book reading starts with just the small action.
+      recapOpen = !!remote && remote.through > 0
       if (!spoilersGated && (!remote || !remoteAnalysisId)) loadContinuityDemo()
     }
   })
@@ -1406,18 +1424,22 @@
     const seq = ++continuityRequestSeq
     const scope = explorerScopeKey
     const current = () => seq === continuityRequestSeq && scope === explorerScopeKey
-    continuityBusy = true
     continuityError = ''
     try {
       const stored = await fetchContinuity(work, remoteAnalysisId)
       if (current()) continuityFindings = stored.findings
-    } catch {
+    } catch (error) {
       if (current()) {
         continuityFindings = null
-        continuityError = 'Continuity findings unavailable.'
+        // A 404 is "nothing recorded here" (no continuity row for this
+        // edition yet), not a failure: the column stays quiet. Other
+        // failures get the compact error line with Retry.
+        continuityError =
+          error instanceof AtlasApiError && error.status === 404
+            ? ''
+            : 'Continuity findings unavailable.'
       }
     }
-    if (current()) continuityBusy = false
   }
   $effect(() => {
     const cStatus = continuityStageStatus
@@ -1696,6 +1718,21 @@
       <ChevronRight size={17} />
     </button>
   </div>
+{/snippet}
+{#snippet recapBlock()}
+  <RecapPanel
+    recap={recapData}
+    loading={recapBusy}
+    error={recapError}
+    lastSavedChapter={recapLastSaved}
+    totalChapters={recapTotal}
+    canEntireWork={recapCanEntire}
+    generateDisabled={recapGenerateDisabled}
+    onGenerate={generateRecapDemo}
+    onSelectThrough={selectRecapThrough}
+    onSuggestion={onRecapSuggestion}
+    onOpenPassage={openRecapPassage}
+  />
 {/snippet}
 {#if view === 'reader'}
 <div class="layout">
@@ -1995,112 +2032,115 @@
           {/if}
         </div>
       {/if}
-      <!-- Keyed by scope revision: a limit change remounts Questions, so no previous-scope answer or suggestions can render. -->
+      <!-- Context is secondary to Ask (T9.30): the recap is a block only
+           for a limited reader (or on request) and continuity appears only
+           with findings. Ask keeps the column's height. -->
       {#key remote.session + ':' + remote.revision}
-        <RecapPanel
-          recap={recapData}
-          loading={recapBusy}
-          error={recapError}
-          lastSavedChapter={remote.through || remote.chapters.length}
-          totalChapters={remote.through ? undefined : remote.chapters.length}
-          canEntireWork={!remote.through}
-          generateDisabled={!remoteAnalysisId}
-          onGenerate={generateRecapDemo}
-          onSelectThrough={selectRecapThrough}
-          onSuggestion={onRecapSuggestion}
-          onOpenPassage={openRecapPassage}
-        />
-        <ContinuityPanel
-          findings={continuityFindings}
-          loading={continuityBusy}
-          error={continuityError}
-          stageStatus={continuityStageStatus}
-          onRetry={loadContinuityRemote}
-          onOpenPassage={openContinuityPassage}
-        />
-        <Questions
-          bind:this={questions}
-          bind:passcode
-          work={remote}
-          askDisabled={!remoteAnalysisId}
-          onPasscodeRequired={() => needUnlock()}
-          onLimitChange={handleLimitChange}
-          {limitBusy}
-          {limitError}
-          {chapter}
-          {read}
-          {explorer}
-          resolveMentions={resolveAnswerMentions}
-        />
+        <div class="ask-body">
+          <Questions
+            bind:this={questions}
+            bind:passcode
+            work={remote}
+            askDisabled={!remoteAnalysisId}
+            onPasscodeRequired={() => needUnlock()}
+            onLimitChange={handleLimitChange}
+            {limitBusy}
+            {limitError}
+            {chapter}
+            {read}
+            {explorer}
+            resolveMentions={resolveAnswerMentions}
+          />
+        </div>
+        <div class="context">
+          <button
+            class="context-action"
+            aria-expanded={recapOpen}
+            onclick={() => (recapOpen = !recapOpen)}
+          >
+            <History size={15} />
+            {recapOpen ? 'Hide previously on' : 'Previously on…'}
+          </button>
+          {#if recapOpen}
+            {@render recapBlock()}
+          {/if}
+          <ContinuityPanel
+            findings={continuityFindings}
+            error={continuityError}
+            onRetry={loadContinuityRemote}
+            onOpenPassage={openContinuityPassage}
+          />
+        </div>
       {/key}
     {:else}
-      {#if selection.work === 0}
-        <RecapPanel
-          recap={recapData}
-          loading={recapBusy}
-          error={recapError}
-          lastSavedChapter={book.chapters.length}
-          totalChapters={book.chapters.length}
-          canEntireWork={true}
-          onGenerate={generateRecapDemo}
-          onSelectThrough={selectRecapThrough}
-          onSuggestion={onRecapSuggestion}
-          onOpenPassage={openRecapPassage}
-        />
-        <ContinuityPanel
-          findings={continuityFindings}
-          loading={continuityBusy}
-          error={continuityError}
-          stageStatus="committed"
-          onRetry={loadContinuityRemote}
-          onOpenPassage={openContinuityPassage}
-        />
-      {/if}
-      <div class="history" bind:this={history} aria-live="polite">
-        {#if messages.length === 0}
-          <div class="welcome">
-            <Orbit size={35} strokeWidth={1.35} />
-            <h3>Explore the story</h3>
-            <p>Find a passage about a character, place or moment in the book.</p>
-            {#each prompts as prompt}
-              <button class="prompt" onclick={() => ask(prompt)}>
-                {prompt}<ArrowUpRight size={16} />
+      <div class="ask-body">
+        <div class="history" bind:this={history} aria-live="polite">
+          {#if messages.length === 0}
+            <div class="welcome">
+              <Orbit size={35} strokeWidth={1.35} />
+              <h3>Explore the story</h3>
+              <p>Find a passage about a character, place or moment in the book.</p>
+              {#each prompts as prompt}
+                <button class="prompt" onclick={() => ask(prompt)}>
+                  {prompt}<ArrowUpRight size={16} />
+                </button>
+              {/each}
+            </div>
+          {/if}
+          {#each messages as message}
+            <p class="question">{message.question}</p>
+            {#if message.match}
+              {@const match = message.match}
+              <blockquote>{match.paragraph}</blockquote>
+              <button class="cite" onclick={() => read(match.index, match)}>
+                Chapter {match.index + 1}<ArrowUpRight size={15} />
               </button>
-            {/each}
+            {:else}
+              <p>
+                {message.error ?? 'No matching passage found. Try a name or phrase from the text.'}
+              </p>
+            {/if}
+          {/each}
+        </div>
+        <form
+          onsubmit={(e) => {
+            e.preventDefault()
+            ask(draft)
+          }}
+        >
+          <input
+            aria-label="Ask a question"
+            placeholder="Ask a question…"
+            bind:this={input}
+            bind:value={draft}
+          />
+          <button aria-label="Send question" disabled={!draft.trim()}>
+            <ArrowUp size={19} />
+          </button>
+        </form>
+        <small>Whole book · Offline passage search</small>
+        {#if selection.work === 0}
+          <div class="context">
+            <button
+              class="context-action"
+              aria-expanded={recapOpen}
+              onclick={() => (recapOpen = !recapOpen)}
+            >
+              <History size={15} />
+              {recapOpen ? 'Hide previously on' : 'Previously on…'}
+            </button>
+            {#if recapOpen}
+              {@render recapBlock()}
+            {/if}
+            <ContinuityPanel
+              findings={continuityFindings}
+              error={continuityError}
+              onRetry={loadContinuityRemote}
+              onOpenPassage={openContinuityPassage}
+            />
           </div>
         {/if}
-        {#each messages as message}
-          <p class="question">{message.question}</p>
-          {#if message.match}
-            {@const match = message.match}
-            <blockquote>{match.paragraph}</blockquote>
-            <button class="cite" onclick={() => read(match.index, match)}>
-              Chapter {match.index + 1}<ArrowUpRight size={15} />
-            </button>
-          {:else}
-            <p>
-              {message.error ?? 'No matching passage found. Try a name or phrase from the text.'}
-            </p>
-          {/if}
-        {/each}
       </div>
-      <form
-        onsubmit={(e) => {
-          e.preventDefault()
-          ask(draft)
-        }}
-      >
-        <input
-          aria-label="Ask a question"
-          placeholder="Ask a question…"
-          bind:this={input}
-          bind:value={draft}
-        />
-        <button aria-label="Send question" disabled={!draft.trim()}>
-          <ArrowUp size={19} />
-        </button>
-      </form>
-      <small>Whole book · Offline passage search</small>
     {/if}
   </div>
 </div>

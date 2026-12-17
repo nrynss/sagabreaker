@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowUpRight } from '@lucide/svelte'
+  import { ArrowUpRight, ChevronDown, ChevronUp } from '@lucide/svelte'
   import {
     continuityKindLabel,
     type ContinuityEvidence,
@@ -8,25 +8,13 @@
 
   let {
     findings = null,
-    loading = false,
     error = '',
-    stageStatus,
     onOpenPassage,
     onRetry,
   }: {
     /** Tentative findings at the current stopping point; null = not loaded yet. */
     findings?: ContinuityFinding[] | null
-    loading?: boolean
     error?: string
-    /**
-     * Continuity stage status at this scope. Only a committed stage
-     * counts as "ran" for the empty copy; anything else — a pending
-     * stage, no stage row (''), or undefined when the host has not
-     * provisioned/loaded an atlas yet — means the check hasn't run
-     * for this edition (T9.3 round 2). Demo hosts with ran fixture
-     * data pass "committed".
-     */
-    stageStatus?: string
     /** Host opens a passage: (finding, which anchor, evidence). */
     onOpenPassage?: (
       finding: ContinuityFinding,
@@ -36,6 +24,14 @@
     onRetry?: () => void | Promise<void>
   } = $props()
 
+  // On demand (T9.30): the column shows one compact line for real
+  // findings only. None, a check that has not run, and a check still
+  // loading all render nothing at all, so no book carries an empty
+  // continuity block. The list opens in place, one click away, and its
+  // passage buttons stay wired to the host reader.
+  let open = $state(false)
+  const count = $derived(findings?.length ?? 0)
+
   function evidenceLabel(evidence: ContinuityEvidence, which: string): string {
     return (
       'Open passage ' + which + ' in chapter ' + evidence.chapter + ': ' + (evidence.quote || 'evidence')
@@ -43,115 +39,155 @@
   }
 </script>
 
-<section class="continuity" aria-label="Possible continuity issues">
-  <div class="continuity-head">
-    <h3>Possible continuity issues</h3>
-    <span class="note">Hypotheses to check, not verdicts</span>
-  </div>
-  {#if loading}
-    <p role="status">Checking passages against each other…</p>
-  {:else if error}
-    <p role="alert">{error}</p>
+{#if count > 0}
+  <section class="continuity" aria-label="Possible continuity issues">
+    <button
+      class="continuity-line"
+      aria-expanded={open}
+      onclick={() => (open = !open)}
+    >
+      <span class="count">{count}</span>
+      <span>possible continuity {count === 1 ? 'issue' : 'issues'}</span>
+      <span class="chev">
+        {#if open}<ChevronUp size={15} aria-hidden="true" />{:else}<ChevronDown
+            size={15}
+            aria-hidden="true"
+          />{/if}
+      </span>
+    </button>
+    {#if open}
+      <div class="continuity-body">
+        <p class="note">Hypotheses to check, not verdicts</p>
+        <ul>
+          {#each findings as finding (finding.id)}
+            <li class="card">
+              <div class="badges">
+                <span class="kind" data-kind={finding.kind}>{continuityKindLabel(finding.kind)}</span>
+                <span class="tentative">Tentative</span>
+                {#if finding.character_names.length > 0}
+                  <span class="who">{finding.character_names.join(', ')}</span>
+                {/if}
+              </div>
+              <p class="claim">{finding.claim}</p>
+              <div class="anchors">
+                {#if onOpenPassage}
+                  <button
+                    class="cite"
+                    aria-label={evidenceLabel(finding.evidence_a, 'A')}
+                    onclick={() =>
+                      onOpenPassage(finding, 'a', finding.evidence_a)}
+                  >
+                    A · Chapter {finding.evidence_a.chapter}<ArrowUpRight size={14} />
+                  </button>
+                  <button
+                    class="cite"
+                    aria-label={evidenceLabel(finding.evidence_b, 'B')}
+                    onclick={() =>
+                      onOpenPassage(finding, 'b', finding.evidence_b)}
+                  >
+                    B · Chapter {finding.evidence_b.chapter}<ArrowUpRight size={14} />
+                  </button>
+                {:else}
+                  <span class="static">A · Chapter {finding.evidence_a.chapter}</span>
+                  <span class="static">B · Chapter {finding.evidence_b.chapter}</span>
+                {/if}
+              </div>
+              <p class="quote">{finding.evidence_a.quote}</p>
+              <p class="quote">{finding.evidence_b.quote}</p>
+              {#if finding.alternative}
+                <div class="alternative">
+                  <p class="alt-head">
+                    Possible explanation
+                    {#if finding.alternative.recollection}
+                      <span class="recollection" data-recollection="true">Recollection scene</span>
+                    {/if}
+                  </p>
+                  <p class="alt-text">{finding.alternative.text}</p>
+                  {#if onOpenPassage && finding.alternative.chapter !== undefined}
+                    <button
+                      class="cite"
+                      aria-label={evidenceLabel(
+                        {
+                          quote: finding.alternative.quote ?? '',
+                          chapter: finding.alternative.chapter,
+                          passage: finding.alternative.passage,
+                        },
+                        'alternative',
+                      )}
+                      onclick={() =>
+                        onOpenPassage(finding, 'alternative', {
+                          quote: finding.alternative?.quote ?? '',
+                          chapter: finding.alternative?.chapter ?? 0,
+                          passage: finding.alternative?.passage,
+                          evidence_id: finding.alternative?.evidence_id,
+                        })}
+                    >
+                      Explanation · Chapter {finding.alternative.chapter}<ArrowUpRight size={14} />
+                    </button>
+                  {/if}
+                </div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
+  </section>
+{:else if error}
+  <p class="continuity-error" role="alert">
+    {error}
     {#if onRetry}
       <button class="retry" onclick={() => void onRetry()}>Retry</button>
     {/if}
-  {:else if !findings || findings.length === 0}
-    <p class="empty">
-      {stageStatus === 'running' || stageStatus === 'validated'
-        ? 'Continuity check is running in the background.'
-        : stageStatus === 'failed'
-          ? 'Continuity check did not finish for this edition.'
-          : stageStatus !== 'committed'
-            ? "Continuity check hasn't run for this edition."
-            : 'No tentative continuity findings at this stopping point.'}
-    </p>
-  {:else}
-    <ul>
-      {#each findings as finding (finding.id)}
-        <li class="card">
-          <div class="badges">
-            <span class="kind" data-kind={finding.kind}>{continuityKindLabel(finding.kind)}</span>
-            <span class="tentative">Tentative</span>
-            {#if finding.character_names.length > 0}
-              <span class="who">{finding.character_names.join(', ')}</span>
-            {/if}
-          </div>
-          <p class="claim">{finding.claim}</p>
-          <div class="anchors">
-            {#if onOpenPassage}
-              <button
-                class="cite"
-                aria-label={evidenceLabel(finding.evidence_a, 'A')}
-                onclick={() =>
-                  onOpenPassage(finding, 'a', finding.evidence_a)}
-              >
-                A · Chapter {finding.evidence_a.chapter}<ArrowUpRight size={14} />
-              </button>
-              <button
-                class="cite"
-                aria-label={evidenceLabel(finding.evidence_b, 'B')}
-                onclick={() =>
-                  onOpenPassage(finding, 'b', finding.evidence_b)}
-              >
-                B · Chapter {finding.evidence_b.chapter}<ArrowUpRight size={14} />
-              </button>
-            {:else}
-              <span class="static">A · Chapter {finding.evidence_a.chapter}</span>
-              <span class="static">B · Chapter {finding.evidence_b.chapter}</span>
-            {/if}
-          </div>
-          <p class="quote">{finding.evidence_a.quote}</p>
-          <p class="quote">{finding.evidence_b.quote}</p>
-          {#if finding.alternative}
-            <div class="alternative">
-              <p class="alt-head">
-                Possible explanation
-                {#if finding.alternative.recollection}
-                  <span class="recollection" data-recollection="true">Recollection scene</span>
-                {/if}
-              </p>
-              <p class="alt-text">{finding.alternative.text}</p>
-              {#if onOpenPassage && finding.alternative.chapter !== undefined}
-                <button
-                  class="cite"
-                  aria-label={evidenceLabel(
-                    {
-                      quote: finding.alternative.quote ?? '',
-                      chapter: finding.alternative.chapter,
-                      passage: finding.alternative.passage,
-                    },
-                    'alternative',
-                  )}
-                  onclick={() =>
-                    onOpenPassage(finding, 'alternative', {
-                      quote: finding.alternative?.quote ?? '',
-                      chapter: finding.alternative?.chapter ?? 0,
-                      passage: finding.alternative?.passage,
-                      evidence_id: finding.alternative?.evidence_id,
-                    })}
-                >
-                  Explanation · Chapter {finding.alternative.chapter}<ArrowUpRight size={14} />
-                </button>
-              {/if}
-            </div>
-          {/if}
-        </li>
-      {/each}
-    </ul>
-  {/if}
-</section>
+  </p>
+{/if}
 
 <style>
   .continuity {
-    margin-bottom: 18px;
+    margin: 0;
   }
-  .continuity-head {
+  .continuity-line {
     display: flex;
-    align-items: baseline;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    min-height: 36px;
+    padding: 7px 11px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--ground);
+    font-size: 13px;
+    font-weight: 600;
+    text-align: left;
+    justify-content: flex-start;
+    color: var(--text);
+  }
+  .continuity-line:hover {
+    background: var(--sunken);
+  }
+  .continuity-line .count {
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+  .chev {
+    display: flex;
+    margin-left: auto;
+    color: var(--dim);
+  }
+  .continuity-error {
+    display: flex;
+    align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+    margin: 0;
+    font-size: 13px;
+    color: var(--dim);
+  }
+  .continuity-body {
+    padding: 10px 2px 0;
   }
   .note {
+    margin: 0 0 8px;
     font-size: 12px;
     font-weight: 600;
     color: var(--dim);
@@ -187,7 +223,7 @@
     padding: 10px 12px;
     margin: 0 0 10px;
   }
-  .continuity ul {
+  ul {
     list-style: none;
     margin: 0;
     padding: 0;
@@ -235,10 +271,6 @@
     margin: 0 0 6px;
     font: 14px/1.5 var(--serif);
     white-space: pre-wrap;
-  }
-  .empty {
-    color: var(--dim);
-    font-size: 14px;
   }
   .static {
     font-size: 13px;

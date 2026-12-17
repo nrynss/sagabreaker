@@ -397,10 +397,59 @@ form button:enabled:hover {
   min-height: 0;
   gap: 12px;
   padding-bottom: 18px;
+  overflow: hidden;
 }
 .qa h2 {
   gap: 10px;
   font-size: 22px;
+}
+.qa > h2 {
+  flex: none;
+}
+/* Ask owns the right column (T9.30): its body takes every height the
+   compact context does not need, so the prompts and composer stay
+   visible instead of living in a small scrolling box at the bottom.
+   The context is capped and scrolls on its own; a limited reader's
+   recap block therefore never squeezes Ask out. */
+.ask-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.context {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(42%, 380px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 2px;
+}
+.context-action {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ground);
+  color: var(--dim);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+.context-action:hover {
+  background: var(--sunken);
+  color: var(--text);
+}
+.context-action svg {
+  color: var(--accent);
 }
 .history {
   flex: 1;
@@ -1002,6 +1051,12 @@ dialog.peek-warning .actions button:hover {
     font-size: 12.5px;
     /* No opacity: --dim on the page surface already clears 4.5:1,
        while .72 dropped recessed tab labels to ~3.1:1 (1.4.3). */
+  }
+  /* With the recap open below Ask on a phone, the welcome's generous
+     padding is what tips the history into a scrollbar. Tighten it so
+     every prompt still fits. */
+  .welcome {
+    padding: 6px 0;
   }
 }
 .work {
