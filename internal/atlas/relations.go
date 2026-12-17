@@ -120,11 +120,11 @@ type parsedRelation struct {
 
 func relationIDFor(analysisID, anchorToken string, passage *evidence.Passage, anchorOffset, ordinal int) (string, error) {
 	if strings.TrimSpace(analysisID) == "" || passage == nil || ordinal < 0 || anchorOffset < 0 {
-		return "", fieldErr("relation id anchor inputs")
+		return "", scenesErr("relation id anchor inputs")
 	}
 	norm, err := normalizedMatch(anchorToken)
 	if err != nil || norm == "" {
-		return "", fieldErr("relation id anchor token")
+		return "", scenesErr("relation id anchor token")
 	}
 	sum := identityHash(analysisID, "relation",
 		fmt.Sprintf("%d:%d", passage.Chapter, passage.Normalized.Start+anchorOffset), norm)
@@ -227,7 +227,7 @@ func parseRelationsCandidate(analysisID string, reg sceneRegistry, sceneByKey ma
 		pr := &out[i]
 		token, off, err := firstTokenOffset(pr.cand.Quote)
 		if err != nil {
-			return nil, fmt.Errorf("relation %q: %w", pr.cand.Key, err)
+			return nil, scenesErr("relation %q: %v", pr.cand.Key, err)
 		}
 		base, err := relationIDFor(analysisID, token, pr.passage, off, 0)
 		if err != nil {
@@ -247,7 +247,7 @@ func parseRelationsCandidate(analysisID string, reg sceneRegistry, sceneByKey ma
 				ex.SceneID == pr.sceneID && ex.Chapter == pr.effectiveChapter &&
 				ex.Passage != nil && anchorOf(ex.Passage) == anchorOf(pr.passage)
 			if !identical {
-				return nil, fieldErr("relation %q collides with a differently recorded transition", pr.cand.Key)
+				return nil, scenesErr("relation %q collides with a differently recorded transition", pr.cand.Key)
 			}
 		}
 	}

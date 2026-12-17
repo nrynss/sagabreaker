@@ -24,8 +24,28 @@ import (
 )
 
 // ErrInvalid marks a model candidate or published projection that
-// failed local validation. Nothing from it is published.
-var ErrInvalid = errors.New("atlas: invalid overview candidate")
+// failed local validation. Nothing from it is published. Its message is
+// stage-neutral: each stage wraps it with StageInvalidError, which names
+// the stage that actually rejected the candidate.
+var ErrInvalid = errors.New("atlas: invalid stage candidate")
+
+// StageInvalidError attributes a candidate rejection to one atlas stage
+// while keeping ErrInvalid as the sentinel callers check with errors.Is.
+// Err is the validation detail only; the stage prefix is added by Error.
+type StageInvalidError struct {
+	Stage string
+	Err   error
+}
+
+func (e *StageInvalidError) Error() string {
+	if e.Err == nil {
+		return fmt.Sprintf("atlas: invalid %s candidate", e.Stage)
+	}
+	return fmt.Sprintf("atlas: invalid %s candidate: %v", e.Stage, e.Err)
+}
+
+// Unwrap keeps errors.Is(err, ErrInvalid) true for every stage.
+func (e *StageInvalidError) Unwrap() error { return ErrInvalid }
 
 const (
 	MaxCharacters = store.MaxCastCharacters
@@ -342,8 +362,15 @@ func validKey(s string) bool {
 	return true
 }
 
+// stageFieldErr builds a validation error attributed to stage. The
+// detail must not repeat the stage prefix; StageInvalidError adds it.
+func stageFieldErr(stage, format string, args ...any) error {
+	return &StageInvalidError{Stage: stage, Err: fmt.Errorf(format, args...)}
+}
+
+// fieldErr is the overview stage's validation error.
 func fieldErr(format string, args ...any) error {
-	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, args...))
+	return stageFieldErr(StageName, format, args...)
 }
 
 // --- Word-boundary token matching on normalized text ---
