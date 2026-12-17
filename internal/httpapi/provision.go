@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"unicode/utf8"
@@ -444,7 +445,14 @@ func (a *AtlasAPI) runExtraStages(ctx context.Context, key, owner string, scope 
 		case atlas.IllustrationsStageName:
 			_, _ = a.atlas.RunIllustrations(ctx, owner, analysisID, scope.ID, atlas.IllustrationsRequest{RangeLo: 1, RangeHi: chapters})
 		case atlas.ScenesStageName:
-			_, _ = a.atlas.RunScenes(ctx, owner, analysisID, scope.ID, atlas.ScenesRequest{RangeLo: 1, RangeHi: chapters})
+			// A thin part is an alert, not a stop: the kept scenes are
+			// already committed and the chain continues. Discarding the
+			// error would lose the only report of it, so record it in the
+			// server log (ids and counts only, never book text).
+			_, err := a.atlas.RunScenes(ctx, owner, analysisID, scope.ID, atlas.ScenesRequest{RangeLo: 1, RangeHi: chapters})
+			if ctx.Err() == nil {
+				warnStage(atlas.ScenesStageName, scope, analysisID, err)
+			}
 		case atlas.BeatsStageName:
 			_, _ = a.atlas.RunDetail(ctx, owner, analysisID, scope.ID, atlas.DetailRequest{
 				RangeLo: 1, RangeHi: chapters, Task: analysis.Extraction,
@@ -455,6 +463,18 @@ func (a *AtlasAPI) runExtraStages(ctx context.Context, key, owner string, scope 
 			})
 		}
 	}
+}
+
+// warnStage records a stage error the chain deliberately continues past
+// (a part that kept fewer scenes than Savant returned, for example). Its
+// kept work is already committed, so this is a warning, not a failure:
+// ids and the stage's own message only, never book text.
+func warnStage(stage string, scope store.ReadingScope, analysisID string, err error) {
+	if err == nil {
+		return
+	}
+	slog.Warn("atlas stage reported a problem",
+		"stage", stage, "work", scope.WorkID, "analysis_id", analysisID, "error", err)
 }
 
 func (a *AtlasAPI) kickExtraStages(ctx context.Context, owner string, scope store.ReadingScope, analysisID string) {

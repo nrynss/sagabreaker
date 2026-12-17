@@ -3,7 +3,9 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1311,6 +1313,35 @@ func TestGatePolicyMatrixPaidPosts(t *testing.T) {
 	}
 	if limited == 0 {
 		t.Fatal("public question spam was never rate-limited")
+	}
+}
+
+// A stage error the chain continues past (a thin scenes part) is
+// recorded, not discarded: the kept work is committed, but the short
+// answer must leave a trace. Ids and counts only, never book text.
+func TestWarnStageRecordsSwallowedError(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(previous)
+
+	scope := store.ReadingScope{WorkID: "w-thin"}
+	warnStage(atlas.ScenesStageName, scope, "ana-thin", errors.New("scenes: kept 1 of 3 returned in part 2"))
+	line := buf.String()
+	for _, want := range []string{
+		"level=WARN", "stage=scenes", "work=w-thin", "analysis_id=ana-thin",
+		"kept 1 of 3 returned in part 2",
+	} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("log line %q lacks %q", line, want)
+		}
+	}
+
+	// A clean stage records nothing.
+	buf.Reset()
+	warnStage(atlas.ScenesStageName, scope, "ana-thin", nil)
+	if buf.Len() != 0 {
+		t.Fatalf("nil error logged: %q", buf.String())
 	}
 }
 

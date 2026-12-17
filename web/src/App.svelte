@@ -1108,7 +1108,7 @@
         const stageStatus = loaded.stages.find((s) => s.stage === 'overview')?.status ?? ''
         const extraRunning = loaded.stages.some(
           (s) =>
-            (s.stage === 'beats' || s.stage === 'continuity') &&
+            (s.stage === 'beats' || s.stage === 'continuity' || s.stage === 'illustrations') &&
             (s.status === 'running' || s.status === 'validated'),
         )
         const terminal =
@@ -1165,11 +1165,23 @@
   // scope, no inference. The peek's whole-book session is the only
   // scope that can return drawings; a limited session returns empties
   // from the server, so no client-side spoiler gate is needed here.
+  // The stage status is tracked from the already-fetched atlas stages so
+  // a fresh whole-book reader refetches when the chain commits the
+  // drawings: the first GET runs while the stage is still running (empty),
+  // and without this dependency the committed drawings never arrived
+  // without a reload or scope change.
+  let illustrationsStageStatus = $derived(
+    remote && storylineData
+      ? (storylineData.stages.find((s) => s.stage === 'illustrations')?.status ?? '')
+      : '',
+  )
   let illustrationsSeq = 0
   $effect(() => {
     const work = peekActive && peekWork ? peekWork : remote
     const analysisId = peekActive && peekWork ? peekAnalysisId : remoteAnalysisId
     const gated = spoilersGated
+    const stageStatus = illustrationsStageStatus
+    void stageStatus
     illustrationsData = null
     if (!work || !analysisId || gated) return
     const controller = new AbortController()

@@ -151,6 +151,7 @@
 
   const STAGE_LABELS: Record<string, string> = {
     overview: 'Overview',
+    illustrations: 'Illustrations',
     beats: 'Beats',
     scenes: 'Scenes',
     continuity: 'Continuity',

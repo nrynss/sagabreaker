@@ -29,9 +29,9 @@ once. Still weak:
 
 - In a scene with many characters, lanes dive far down the chart and back,
   which reads as noise. Cap the drop, or bundle minor characters.
-- Names sit in a left column, away from where their lanes begin. Labelling
-  each lane where it enters, or highlighting a lane when its name is
-  hovered, would tie them together.
+- Gutter names now sit level with their own lines (T9.25). Labelling each
+  lane where it enters, or highlighting a lane when its name is hovered,
+  would still tie them together.
 
 ### Relationship diagram
 
@@ -52,8 +52,9 @@ of the main characters. Two gaps remain:
   reader has not reached. Cut each drawing to what its scene has revealed,
   so a limited reader sees a chapter's scene once they reach it and a
   portrait once its character appears.
-- The drawings are simple storybook shapes. Richer drawings come later,
-  once the limit-safe version exists.
+- The drawings are richer now (layered background, gradients, one palette
+  across the book, T9.24), but no live run has checked them yet. Verify
+  the richness live, together with the limit-safe version.
 
 ### Sparse relationships
 

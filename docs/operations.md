@@ -355,10 +355,12 @@ body, which style directives each prompt carries, and per-file cleaned
 SVG stats (bytes, elements, gradients, groups, paths, colours, how many
 drawings fall in 4–16 KB). `-new-svg` stays empty until the live run.
 
-**Live side-by-side (owner; spends provider money).** The stage has
-no committed HTTP or CLI trigger, so the previous live run wired it in
-a throwaway worktree; do the same or call
-`atlas.Service.RunIllustrations` from a Go harness.
+**Live side-by-side (owner; spends provider money).** The illustrations
+stage runs in the whole-book chain after the overview
+(`extraStageOrder`, `internal/httpapi/provision.go`), so opening the
+book as a whole-book reading starts it; no throwaway wiring is needed.
+`atlas.Service.RunIllustrations` can still be called from a Go harness
+for a single stage.
 
 1. Import and precompute the book's overview (stop the service first,
    as the corpus contract above requires):
@@ -369,12 +371,12 @@ a throwaway worktree; do the same or call
        -edition a-christmas-carol -budget-nanos <N>
    ```
 
-2. Run the illustrations stage for that book's analysis and whole-book
-   session (temporarily add `atlas.IllustrationsStageName` to
-   `extraStageOrder` and call `RunIllustrations` in `runExtraStages`,
-   `internal/httpapi/provision.go`, in the throwaway worktree). A
+2. Open the book as a reader and let the chain run the illustrations
+   stage for that book's analysis and whole-book session. A
    reader-provisioned analysis for the same public edition replays the
-   overview from the shared stage cache at no provider call.
+   overview from the shared stage cache at no provider call. (The chain
+   also runs the scenes, beats and continuity stages at their own cost;
+   `RunIllustrations` from a harness runs only the drawings.)
 
 3. Where the SVGs land: the `illustrations` table in
    `<data-dir>/sagabreaker/sagabreaker.db` (whole-book rows have

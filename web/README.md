@@ -18,7 +18,7 @@ Start `go run ./cmd/sagabreaker` in the repository root, then run `npm run dev` 
 
 Choose **Open book** to paste or upload UTF-8 plain text up to 5 MiB. A chapter limit is optional. Use **Book ID** to open an indexed public work or reopen your own upload with the same browser cookie. Copy the ID from the reader before switching books. Clearing cookies loses access to private uploads. The service stores the original privately. It never sends the text to a model during import or passage search.
 
-For imported books, choose **Find phrase**, search for an exact phrase, then select its chapter link. The server supplies the original highlighted text. Repeated phrases need more context. The client discards old requests when switching books.
+For imported books, choose **Find phrase**, search for an exact phrase, then select its chapter link. The server supplies the original highlighted text. A repeated phrase lists every match in book order (the list is capped at 50, while the total keeps counting), and occurrences beyond the reading limit are counted without being shown. The client discards old requests when switching books.
 
 
 ## Ask an imported book

@@ -196,6 +196,19 @@ func TestFindListsMatchesWithinLimit(t *testing.T) {
 		}
 	}
 
+	// Anchors constrain the hidden count exactly as they constrain the
+	// listed matches: only the occurrence whose surroundings agree counts.
+	anchored := func(body string) findResult {
+		w := send(t, mux, c, "POST", fmt.Sprintf("%s/find?revision=%d", base, limited.Revision), "application/json", body, 200)
+		return read[findResult](t, w)
+	}
+	if hit := anchored(`{"quote":"Dhananjaya","after":"hidden"}`); hit.Beyond != 1 {
+		t.Fatalf("anchored beyond count: %+v", hit)
+	}
+	if miss := anchored(`{"quote":"Dhananjaya","after":"spoke"}`); miss.Beyond != 0 {
+		t.Fatalf("anchored beyond count counted an unanchored repeat: %+v", miss)
+	}
+
 	// A unique phrase keeps the single-match response exactly as before.
 	_, single := find(limited.Revision, "prince")
 	if single.Status != evidence.Exact || single.Passage == nil || single.Matches != nil || single.Total != 0 {

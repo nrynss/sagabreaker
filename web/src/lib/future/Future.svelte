@@ -41,7 +41,7 @@
         {
           title: 'Illustrations that keep to a spoiler limit',
           now: 'The scenes and portraits Savant draws come from the whole book, so they are hidden entirely once a spoiler limit is set: a drawing may show something you have not read yet.',
-          next: 'Each drawing will be checked against the limit, so a chapter’s scene appears once you reach it and a portrait once its character does. The drawings will also grow richer: more detail, and a wider range of subjects.',
+          next: 'Each drawing will be checked against the limit, so a chapter’s scene appears once you reach it and a portrait once its character does. The richer drawing style has shipped; a live run still has to check how it reads.',
         },
         {
           title: 'More relationships, and a scene in every chapter',

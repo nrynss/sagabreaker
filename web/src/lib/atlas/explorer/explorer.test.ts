@@ -414,6 +414,14 @@ it('scope switch clears selection, labels, thread title, suggestions and moves f
   expect(screen.getByRole('button', { name: 'Select Wren in the atlas' })).toBeTruthy()
 })
 
+it('names the illustrations stage', async () => {
+  const props = wholeProps()
+  const data = fixtureExplorerData('whole')
+  data.stages = [{ stage: 'illustrations', status: 'running', through_chapter: 0 }]
+  render(Explorer, { ...props, data })
+  expect(await screen.findByText('Illustrations stage: running')).toBeTruthy()
+})
+
 it('missing stages are shown clearly and detail is requested only on the explicit click', async () => {
   const user = userEvent.setup()
   const onRequestDetail = vi.fn(async () => {})

@@ -269,7 +269,7 @@ func (a *api) find(w http.ResponseWriter, r *http.Request) {
 	// Count, never show, what the reading limit hides. Normalize reads the
 	// stored suffix only; nothing from it enters Matches or the passage.
 	if limitEnd < beyondEnd {
-		beyond, err := evidence.CountQuote(doc, ingest.Range{Start: limitEnd, End: beyondEnd}, candidate.Quote)
+		beyond, err := evidence.CountQuote(doc, ingest.Range{Start: limitEnd, End: beyondEnd}, candidate)
 		if err != nil {
 			fail(w, err)
 			return

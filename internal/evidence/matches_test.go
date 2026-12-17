@@ -82,7 +82,7 @@ func TestWrappedQuotesUseTheSameCleanup(t *testing.T) {
 				t.Fatalf("%q range %d differs", wrapped, i)
 			}
 		}
-		n, err := evidence.CountQuote(d, ingest.Range{Start: d.Chapters[1].Start, End: d.Body.End}, wrapped)
+		n, err := evidence.CountQuote(d, ingest.Range{Start: d.Chapters[1].Start, End: d.Body.End}, evidence.Candidate{Quote: wrapped})
 		check(t, err)
 		if n != 1 {
 			t.Fatalf("%q counted %d beyond the first chapter", wrapped, n)
@@ -113,19 +113,53 @@ func TestFindAllSnippetStaysShort(t *testing.T) {
 func TestCountQuoteReturnsOnlyACount(t *testing.T) {
 	d, err := ingest.Parse([]byte("Chapter I. One\nMina met Mina.\nChapter II. Two\nMina left."))
 	check(t, err)
-	n, err := evidence.CountQuote(d, d.Body, "Mina")
+	n, err := evidence.CountQuote(d, d.Body, evidence.Candidate{Quote: "Mina"})
 	check(t, err)
 	if n != 3 {
 		t.Fatalf("counted %d", n)
 	}
-	n, err = evidence.CountQuote(d, ingest.Range{Start: d.Chapters[1].Start, End: d.Body.End}, "Mina")
+	n, err = evidence.CountQuote(d, ingest.Range{Start: d.Chapters[1].Start, End: d.Body.End}, evidence.Candidate{Quote: "Mina"})
 	check(t, err)
 	if n != 1 {
 		t.Fatalf("counted %d in the second chapter", n)
 	}
-	n, err = evidence.CountQuote(d, d.Body, "")
+	n, err = evidence.CountQuote(d, d.Body, evidence.Candidate{Quote: ""})
 	check(t, err)
 	if n != 0 {
 		t.Fatalf("empty quote counted %d", n)
+	}
+}
+
+// TestCountQuoteAppliesAnchors pins that the beyond-limit count uses the
+// same surrounding anchors as the listed matches: an anchored search
+// counts only occurrences FindAll would list, never every bare repeat.
+func TestCountQuoteAppliesAnchors(t *testing.T) {
+	d, err := ingest.Parse([]byte("Chapter I. One\nMina met Mina. Mina left."))
+	check(t, err)
+	all, err := evidence.CountQuote(d, d.Body, evidence.Candidate{Quote: "Mina"})
+	check(t, err)
+	if all != 3 {
+		t.Fatalf("unanchored counted %d", all)
+	}
+	cases := []struct {
+		after string
+		want  int
+	}{
+		{"met", 1},
+		{"left", 1},
+		{"never", 0},
+	}
+	for _, tc := range cases {
+		got, err := evidence.CountQuote(d, d.Body, evidence.Candidate{Quote: "Mina", After: tc.after})
+		check(t, err)
+		if got != tc.want {
+			t.Fatalf("after %q counted %d, want %d", tc.after, got, tc.want)
+		}
+	}
+	// A before anchor behaves the same way.
+	got, err := evidence.CountQuote(d, d.Body, evidence.Candidate{Quote: "Mina", Before: "met"})
+	check(t, err)
+	if got != 1 {
+		t.Fatalf("before %q counted %d, want 1", "met", got)
 	}
 }

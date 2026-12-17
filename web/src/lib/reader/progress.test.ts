@@ -41,6 +41,16 @@ describe('scopeTokens', () => {
     expect(scopeTokens({ ...noSize, through: 1 })).toBe(Math.ceil(100 / 3))
   })
 
+  it('estimates from bytes when an EPUB chapter end is past the archive size', () => {
+    // size_bytes is the compressed EPUB archive, while chapter offsets are
+    // extracted text bytes: the scope end can be larger than the whole
+    // "size". Scaling then would clamp to 1 and show the whole-book figure
+    // for a one-chapter limit, so the scope's own bytes are estimated.
+    const epub: Work = { ...work, size_bytes: 50, estimated_tokens: 4_000_000 }
+    expect(scopeTokens({ ...epub, through: 1 })).toBe(Math.ceil(100 / 3))
+    expect(scopeTokens({ ...epub, through: 1 })).not.toBe(4_000_000)
+  })
+
   it('has no estimate without any size', () => {
     const { estimated_tokens: _, size_bytes: __, ...sizeless } = work
     expect(scopeTokens({ ...sizeless, chapters: [] })).toBeUndefined()

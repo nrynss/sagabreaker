@@ -821,6 +821,129 @@ it('polls the storyline while extraction runs and stops at the committed stage',
   }
 }, 60000)
 
+// #139 makes the illustrations stage part of the normal whole-book chain,
+// so a fresh reader's first drawings GET runs while that stage is still
+// running and returns nothing. The stage status from the storyline load is
+// a dependency of the GET: when the chain commits the drawings they appear
+// with no reload and no remount.
+it('refetches whole-book illustrations when the chain commits them', async () => {
+  window.history.replaceState({}, '', '/')
+  const user = userEvent.setup()
+  const workPayload = {
+    id: 'w-draw',
+    title: 'Drawing tale',
+    session: 's-draw',
+    revision: 1,
+    through: 0,
+    ready: true,
+    chapters: [{ ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false }],
+  }
+  const scene = {
+    id: 'il-1',
+    ordinal: 0,
+    kind: 'scene',
+    chapter: 1,
+    caption: 'Scene one',
+    svg: '<svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8"/></svg>',
+    quote: 'Stored text.',
+    passage: {
+      chapter: 1,
+      original: { Start: 0, End: 11 },
+      normalized: { Start: 0, End: 11 },
+      before: '',
+      highlight: 'Stored text.',
+      after: '',
+    },
+  }
+  let atlasGets = 0
+  let committedSeen = false
+  let illustrationReads = 0
+  let readsAfterCommit = 0
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/illustrations')) {
+      illustrationReads++
+      if (committedSeen) readsAfterCommit++
+      // Nothing is stored until the stage commits; afterwards the scene
+      // is served from the stored drawings.
+      return Response.json(
+        committedSeen
+          ? { through_chapter: 0, scenes: [scene], portraits: [] }
+          : { through_chapter: 0, scenes: [], portraits: [] },
+      )
+    }
+    if (url.includes('/analyses')) {
+      return Response.json({
+        analysis_id: 'ana-draw',
+        work_id: 'w-draw',
+        session_id: 's-draw',
+        created: true,
+        extraction: 'started',
+      })
+    }
+    if (url.includes('/atlas')) {
+      atlasGets++
+      if (atlasGets >= 2) committedSeen = true
+      return Response.json({
+        work_id: 'w-draw',
+        analysis_id: 'ana-draw',
+        session_id: 's-draw',
+        scope_revision: 1,
+        through_chapter: 0,
+        through_resolved_chapter: 1,
+        revision: 1,
+        partial: false,
+        overview: {
+          through_chapter: 0,
+          characters: [{ id: 'mina-draw', name: 'Drawn Mina', aliases: [] }],
+          beats: [],
+          threads: [],
+        },
+        detail_beats: [],
+        scenes: [],
+        stages: [
+          { stage: 'overview', status: 'committed', through_chapter: 0 },
+          { stage: 'illustrations', status: committedSeen ? 'committed' : 'running', through_chapter: 0 },
+        ],
+      })
+    }
+    if (url.includes('/continuity')) return Response.json({ findings: [] })
+    if (url.includes('/recap')) return Response.json({ error: { message: 'not found' } }, { status: 404 })
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.startsWith('/works') && init?.method === 'POST') return Response.json(workPayload)
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    await openBundledDemo(user)
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.showModal = () => {
+        d.open = true
+      }
+      d.close = () => {
+        d.open = false
+      }
+    })
+    await user.click(screen.getByRole('button', { name: 'Open book' }))
+    await user.type(screen.getByLabelText('Title'), 'Drawing tale')
+    await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
+    await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
+    // The stage moves running -> committed in the polled storyline.
+    expect(
+      await screen.findByText('Illustrations stage: committed', undefined, { timeout: 8000 }),
+    ).toBeTruthy()
+    // The commit re-ran the stored GET, and the scene rendered in place.
+    expect(await screen.findByRole('region', { name: 'Scene for chapter 1' })).toBeTruthy()
+    expect(illustrationReads).toBeGreaterThan(1)
+    expect(readsAfterCommit).toBeGreaterThan(0)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}, 60000)
+
 it('keeps polling past the old 60s budget until a late commit lands', async () => {
   window.history.replaceState({}, '', '/')
   vi.useFakeTimers()

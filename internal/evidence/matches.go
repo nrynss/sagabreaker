@@ -128,20 +128,24 @@ func findAll(d *ingest.Document, through int, c Candidate, limit int) (MatchList
 	return out, nil
 }
 
-// CountQuote counts occurrences of quote in the normalized text of r,
-// overlapping ones included, without returning any of that text. It is how
-// matches beyond the reading limit are reported: a count, never a passage.
-// It tries the same quoteAttempts clean-up as Resolve and FindAll, so a
-// hidden phrase wrapped in quotation marks is counted like the plain words.
-func CountQuote(d *ingest.Document, r ingest.Range, quote string) (int, error) {
+// CountQuote counts occurrences of the candidate's quote in the normalized
+// text of r, overlapping ones included, without returning any of that text.
+// It is how matches beyond the reading limit are reported: a count, never a
+// passage. It applies the candidate's surrounding anchors exactly as FindAll
+// does, so a listed match and a counted one agree on what is an occurrence;
+// the chapter hint is ignored because r is an explicit range. It tries the
+// same quoteAttempts clean-up as Resolve and FindAll, so a hidden phrase
+// wrapped in quotation marks is counted like the plain words.
+func CountQuote(d *ingest.Document, r ingest.Range, c Candidate) (int, error) {
 	if d == nil {
 		return 0, ingest.ErrRange
 	}
 	if r.Start >= r.End {
 		return 0, nil
 	}
-	for _, q := range quoteAttempts(quote) {
-		n, err := countQuote(d, r, q)
+	for _, q := range quoteAttempts(c.Quote) {
+		c.Quote = q
+		n, err := countQuote(d, r, c)
 		if err != nil {
 			return 0, err
 		}
@@ -153,12 +157,33 @@ func CountQuote(d *ingest.Document, r ingest.Range, quote string) (int, error) {
 }
 
 // countQuote is CountQuote for one already-cleaned quote spelling.
-func countQuote(d *ingest.Document, r ingest.Range, quote string) (int, error) {
-	q, err := ingest.Normalize(quote)
+func countQuote(d *ingest.Document, r ingest.Range, c Candidate) (int, error) {
+	// Whitespace-only anchors say nothing about where the quote is.
+	if strings.TrimSpace(c.Before) == "" {
+		c.Before = ""
+	}
+	if strings.TrimSpace(c.After) == "" {
+		c.After = ""
+	}
+	q, err := ingest.Normalize(c.Quote)
 	if err != nil {
 		return 0, err
 	}
 	if q.Value == "" || r.Start >= r.End {
+		return 0, nil
+	}
+	before, err := ingest.Normalize(c.Before)
+	if err != nil {
+		return 0, err
+	}
+	if c.Before != "" && before.Value == "" {
+		return 0, nil
+	}
+	after, err := ingest.Normalize(c.After)
+	if err != nil {
+		return 0, err
+	}
+	if c.After != "" && after.Value == "" {
 		return 0, nil
 	}
 	text, err := d.Normalize(r)
@@ -171,8 +196,12 @@ func countQuote(d *ingest.Document, r ingest.Range, quote string) (int, error) {
 		if i < 0 {
 			break
 		}
+		start := offset + i
+		offset = start + 1
+		if !anchorsMatch(text, ingest.Range{Start: start, End: start + len(q.Value)}, before.Value, after.Value) {
+			continue
+		}
 		count++
-		offset += i + 1
 	}
 	return count, nil
 }

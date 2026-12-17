@@ -27,10 +27,13 @@ export function scopeTokens(work: Work): number | undefined {
   if (!scopeEnd || scopeEnd <= 0) return undefined
   if (work.estimated_tokens && work.estimated_tokens > 0) {
     if (work.through === 0) return work.estimated_tokens
-    // Without the whole-book size the scope cannot be placed inside the
-    // whole-book estimate, so estimate from bytes instead of overstating.
-    if (work.size_bytes && work.size_bytes > 0) {
-      const fraction = Math.min(1, scopeEnd / work.size_bytes)
+    // Scale only when the scope end lies inside the stored size. For an
+    // EPUB, size_bytes is the compressed archive while chapter offsets are
+    // extracted bytes, so the chapter end can exceed it; the fraction would
+    // clamp to 1 and hand a limited scope the whole-book estimate. Estimate
+    // from the scope's own bytes instead.
+    if (work.size_bytes && work.size_bytes > 0 && scopeEnd <= work.size_bytes) {
+      const fraction = scopeEnd / work.size_bytes
       return Math.max(1, Math.round(work.estimated_tokens * fraction))
     }
   }
