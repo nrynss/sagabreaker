@@ -95,6 +95,10 @@ type Spec struct {
 	Source          string
 	TaskText        string
 	MaxOutputTokens int
+	// ReasoningEffort is the provider reasoning effort for this stage:
+	// empty means savant.ReasoningEffortLow. Only a stage that needs
+	// more deliberation (illustrations) raises it.
+	ReasoningEffort string
 	Timeout         time.Duration // Of each call; zero means savant.CallTimeout.
 	MaxAttempts     int           // Total provider attempts, including shrink retries.
 	Admin           bool
@@ -255,6 +259,9 @@ func (spec Spec) normalize() (Spec, error) {
 		spec.MaxAttempts = defaultMaxAttempts
 	}
 	if spec.MaxAttempts < 1 || spec.MaxAttempts > maxAttemptsCap {
+		return Spec{}, store.ErrInvalid
+	}
+	if spec.ReasoningEffort != "" && !savant.ValidReasoningEffort(spec.ReasoningEffort) {
 		return Spec{}, store.ErrInvalid
 	}
 	return spec, nil
@@ -542,6 +549,7 @@ func (s *Stages) make(ctx context.Context, p prepared) (keelcache.Result, error)
 			CacheKey:        p.key,
 			MaxOutputTokens: spec.MaxOutputTokens,
 			Schema:          spec.Schema,
+			ReasoningEffort: spec.ReasoningEffort,
 			Timeout:         spec.Timeout,
 		}
 		billing := store.Billing{Ref: callID, Reader: owner, Work: spec.Scope.WorkID, Admin: spec.Admin, Hold: spec.Hold}

@@ -318,6 +318,84 @@ Contract:
   data volume; `DELETE /works/{id}` only erases the caller's
   footprint on it (next section).
 
+## Illustrations drawing style and live comparison (T9.24)
+
+The illustrations stage draws chapter/part scenes and character
+portraits as SVG (`docs/atlas-api.md`). T9.24 makes the drawings
+richer: the prompt asks for layered background/middle ground/
+foreground, linear gradients for light and shadow, one named 6–8
+colour palette across the book, posture and costume from the quoted
+passage, one 320×200 canvas with a light parchment background
+standard, and a 4–16 KB budget per drawing. Each call now draws
+**five** units (was ten), so a reply has room for them.
+
+**Reasoning effort.** `savant.Request.ReasoningEffort` sets the
+provider's `reasoning.effort`; empty means `low` (every other stage)
+and the illustrations stage alone asks for `medium`
+(`atlas.IllustrationsReasoningEffort`), carried through
+`analysis.Spec.ReasoningEffort`. Cost visibility is unchanged in
+shape: reasoning is part of the output tokens the provider reports
+(`Usage.Reasoning`, included in `output`), the request is still
+bounded by the stage's output cap, and the reservation still prices
+that cap. The settled charge shows the actual reasoning spend.
+
+**Offline comparison harness** (no provider call):
+
+```sh
+# Renders old vs new request bodies (old prompt from git HEAD unless
+# -old names a file) and cleans any SVG directories given.
+go run ./scripts/illustrations-compare \
+  -old-svg /tmp/sb-test-report/svg \
+  -new-svg /tmp/sb-t924/svg \
+  -write-bodies /tmp/sb-t924/requests
+```
+
+It prints prompt and request-body sizes, the reasoning effort in each
+body, which style directives each prompt carries, and per-file cleaned
+SVG stats (bytes, elements, gradients, groups, paths, colours, how many
+drawings fall in 4–16 KB). `-new-svg` stays empty until the live run.
+
+**Live side-by-side (owner; spends provider money).** The stage has
+no committed HTTP or CLI trigger, so the previous live run wired it in
+a throwaway worktree; do the same or call
+`atlas.Service.RunIllustrations` from a Go harness.
+
+1. Import and precompute the book's overview (stop the service first,
+   as the corpus contract above requires):
+
+   ```sh
+   SUBQ_API_KEY=… SAGABREAKER_RATES_NANOS=input,cached,output \
+     go run ./scripts/corpus -execute -precompute \
+       -edition a-christmas-carol -budget-nanos <N>
+   ```
+
+2. Run the illustrations stage for that book's analysis and whole-book
+   session (temporarily add `atlas.IllustrationsStageName` to
+   `extraStageOrder` and call `RunIllustrations` in `runExtraStages`,
+   `internal/httpapi/provision.go`, in the throwaway worktree). A
+   reader-provisioned analysis for the same public edition replays the
+   overview from the shared stage cache at no provider call.
+
+3. Where the SVGs land: the `illustrations` table in
+   `<data-dir>/sagabreaker/sagabreaker.db` (whole-book rows have
+   `through_chapter = 0`), also served by
+   `GET …/atlas/illustrations?analysis_id=…`. Dump them with:
+
+   ```sh
+   mkdir -p /tmp/sb-t924/svg
+   sqlite3 -noheader <data-dir>/sagabreaker/sagabreaker.db \
+     "select stable_id,hex(svg) from illustrations where through_chapter=0 and analysis_id='<analysis-id>'" |
+   while IFS='|' read -r id hex; do printf '%s' "$hex" | xxd -r -p > "/tmp/sb-t924/svg/$id.svg"; done
+   ```
+
+4. Compare with the harness above. Look at: per-drawing cleaned bytes
+   against 4–16 KB (the pre-T9.24 Carol samples were 0.6–1.0 KB),
+   gradients and layer groups, the same palette across chapters, no
+   dark/light flip between adjacent scenes, posture/costume matching
+   each caption and quote, and the stage's evidence counts plus
+   reported output/reasoning tokens. Record calls and tokens for the
+   comparison, as the issue asks.
+
 ## Provider outage and budget exhaustion
 
 Observed behaviour (from `internal/savant`, `internal/analysis`,

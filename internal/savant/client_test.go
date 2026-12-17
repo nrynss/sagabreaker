@@ -114,6 +114,34 @@ func TestStablePrefixAndStrictFormat(t *testing.T) {
 	}
 }
 
+// Reasoning effort is per request: low stays the default, a deliberate
+// stage can ask for medium, and an unknown level is refused before sending.
+func TestReasoningEffortPerRequest(t *testing.T) {
+	body := func(r Request) string {
+		t.Helper()
+		p, err := prepare(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(p.body)
+	}
+	if got := body(extraction()); !strings.Contains(got, `"reasoning":{"effort":"low"}`) {
+		t.Fatalf("default effort not low: %s", got)
+	}
+	req := extraction()
+	req.ReasoningEffort = ReasoningEffortMedium
+	if got := body(req); !strings.Contains(got, `"reasoning":{"effort":"medium"}`) {
+		t.Fatalf("medium effort not sent: %s", got)
+	}
+	req.ReasoningEffort = "extreme"
+	if _, err := prepare(req); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown effort err = %v, want ErrInvalid", err)
+	}
+	if !ValidReasoningEffort(ReasoningEffortHigh) || ValidReasoningEffort("") {
+		t.Fatal("effort validation drift")
+	}
+}
+
 func TestRejectBeforeDispatch(t *testing.T) {
 	c := &Client{transport: transport(func(*http.Request) (*http.Response, error) { t.Fatal("request sent"); return nil, nil })}
 	for _, schema := range []string{

@@ -102,6 +102,23 @@ func TestIllustrationsWholeBookRunReplayAndRestricted(t *testing.T) {
 			t.Fatalf("illustration incomplete: %+v", il)
 		}
 	}
+	// Reasoning effort is per stage: illustration calls ask for medium,
+	// every other call keeps the low default.
+	sawIllustration := false
+	for i := 0; i < ft.count(); i++ {
+		body := ft.body(i)
+		want := `"reasoning":{"effort":"low"}`
+		if strings.Contains(body, "Draw from the supplied source only") {
+			want = `"reasoning":{"effort":"medium"}`
+			sawIllustration = true
+		}
+		if !strings.Contains(body, want) {
+			t.Fatalf("call %d missing %s: %s", i, want, body)
+		}
+	}
+	if !sawIllustration {
+		t.Fatal("no illustration call was dispatched")
+	}
 
 	// Read path is provider-free and returns the same drawings.
 	beforeRead := ft.count()
@@ -181,11 +198,12 @@ func TestIllustrationUnitsPartRule(t *testing.T) {
 		}
 	}
 	batches := illustrationBatches(units, illustrationBatchUnits)
-	if len(batches) != 3 {
-		t.Fatalf("batches = %d, want 3 for 22 units at 10 per call", len(batches))
+	if len(batches) != 5 {
+		t.Fatalf("batches = %d, want 5 for 22 units at 5 per call", len(batches))
 	}
-	if batches[2].RangeLo != 201 || batches[2].RangeHi != 220 {
-		t.Fatalf("last batch = %+v, want chapters 201-220", batches[2])
+	last := batches[len(batches)-1]
+	if last.RangeLo != 201 || last.RangeHi != 220 {
+		t.Fatalf("last batch = %+v, want chapters 201-220", last)
 	}
 
 	// A short book stays per chapter.
@@ -502,7 +520,7 @@ func TestIllustrationsSchemaCompiles(t *testing.T) {
 	}
 }
 
-// A book over one batch runs the stage once per ten chapters, shares the
+// A book over one batch runs the stage once per five chapters, shares the
 // whole-book prefix, and replays every batch for free.
 func TestIllustrationsBatchesAndReplays(t *testing.T) {
 	var src strings.Builder
@@ -558,8 +576,8 @@ func TestIllustrationsBatchesAndReplays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ft.count() != 3 { // overview + two batches
-		t.Fatalf("calls = %d, want overview + 2 illustration batches", ft.count())
+	if ft.count() != 4 { // overview + three batches of five chapters
+		t.Fatalf("calls = %d, want overview + 3 illustration batches", ft.count())
 	}
 	if len(res.Scenes) != 12 || len(res.Portraits) != 1 {
 		t.Fatalf("published = %d scenes / %d portraits, want 12 / 1", len(res.Scenes), len(res.Portraits))
@@ -578,11 +596,11 @@ func TestIllustrationsBatchesAndReplays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ft.count() != 3 || !replay.CacheHit || len(replay.Scenes) != 12 {
+	if ft.count() != 4 || !replay.CacheHit || len(replay.Scenes) != 12 {
 		t.Fatalf("replay calls=%d cacheHit=%v scenes=%d, want no new call and 12 scenes", ft.count(), replay.CacheHit, len(replay.Scenes))
 	}
 	// Batch-local ordinals never order the read: the API list is strictly
-	// chapter-ascending across both batches.
+	// chapter-ascending across all three batches.
 	view, err := h.svc.ListIllustrations(ctx, "alice", analysisID, 0)
 	if err != nil {
 		t.Fatal(err)

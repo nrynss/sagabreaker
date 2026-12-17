@@ -22,8 +22,9 @@ import (
 // most important scene of each chapter as SVG with a verbatim quote and a
 // one-line caption, plus portraits of the main characters with a
 // describing quote. The whole book is the source of every call (the
-// cached prefix), so chapters are batched about ten units per stage row to
-// keep each reply under the output cap. A book with hundreds of chapters
+// cached prefix), so chapters are batched five units per stage row to
+// keep each reply under the output cap and leave room for a richly
+// layered drawing per unit. A book with hundreds of chapters
 // (the Mahabharata, the Bible) gets one scene per part/book instead of one
 // per chapter: when a document has more than IllustrationLongBookChapters
 // chapters, the unit is the volume (ingest.Volume: Part/Book/Volume), not
@@ -49,8 +50,22 @@ const (
 
 	MaxSceneIllustrations    = 10
 	MaxPortraitIllustrations = 10
-	illustrationBatchUnits   = 10
-	maxIllustrationCaption   = 512
+	// illustrationBatchUnits is the number of scene units per provider
+	// call. Five (not ten) leaves each reply room for the richer drawings
+	// the prompt asks for: one layered 4-16 KB SVG per unit, not a handful
+	// of shapes.
+	illustrationBatchUnits = 5
+	maxIllustrationCaption = 512
+
+	// IllustrationsReasoningEffort is the provider reasoning effort for
+	// this stage only. Drawing a layered scene is more deliberate than
+	// extraction, so it asks for medium instead of the low default.
+	// Cost stays visible: reasoning is part of the output tokens the
+	// provider reports (Usage.Reasoning), bounded by the stage's output
+	// cap, and the reservation still prices that cap. Effort is not part
+	// of the stage cache key, so a change to it must also bump
+	// IllustrationsStageVersion or the prompt version.
+	IllustrationsReasoningEffort = savant.ReasoningEffortMedium
 )
 
 // IllustrationsSchema is the strict extraction schema.
@@ -1213,7 +1228,8 @@ func (s *Service) RunIllustrations(ctx context.Context, owner, analysisID, sessi
 			RegistryHash:     registryHash,
 			EffectiveThrough: &effective,
 			Instructions:     prompts.Illustrations, Edition: scope.EditionHash, Source: prompt.Source,
-			TaskText: illustrationTaskText(reg, batch, portraits, batchIndex, batchCount),
+			ReasoningEffort: IllustrationsReasoningEffort,
+			TaskText:        illustrationTaskText(reg, batch, portraits, batchIndex, batchCount),
 			Transform: func(raw json.RawMessage) (json.RawMessage, error) {
 				return transformIllustrations(analysisID, reg, doc, throughResolved, batch.RangeLo, batch.RangeHi, effective, portraits, batch.Required, raw)
 			},
