@@ -365,8 +365,16 @@ drawings at the session's limit:
   than 200 chapters it is the volume (Part/Book/Volume), so the
   Mahabharata or the Bible gets one scene per part instead of hundreds.
   If a long book has no volume headings, the whole book is one unit and
-  gets one scene. Chapters are batched ten units per stage call, each
+  gets one scene. Chapters are batched five units per stage call, each
   call receiving the whole book as its cached source prefix.
+- **Illustrated, not icons.** Every drawing is a 320×200 SVG with a
+  background, middle ground and foreground, at least one linear
+  gradient for light and shadow, and a named 6–8 colour palette shared
+  across the book. Characters carry posture and costume from their
+  quoted passage. The prompt targets 4–16 KB per drawing, and the stage
+  is the one stage that requests medium reasoning effort (see
+  `docs/operations.md`); the cleaner still caps one stored SVG at
+  64 KB, 512 elements and 32 levels of depth.
 - **Short replies are completed, never published short.** When a batch
   omits a unit, that unit is retried alone (one bounded retry per
   missing unit, required in the retry's reply). If the retry also omits

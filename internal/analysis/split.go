@@ -216,7 +216,7 @@ func (spec Spec) request() (savant.Request, error) {
 	return savant.Request{
 		Instructions: spec.Instructions, Edition: spec.Edition, Source: spec.Source,
 		Task: spec.TaskText + spec.RegistryHash, CacheKey: "size", MaxOutputTokens: spec.MaxOutputTokens,
-		Schema: spec.Schema,
+		Schema: spec.Schema, ReasoningEffort: spec.ReasoningEffort,
 	}, nil
 }
 

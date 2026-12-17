@@ -53,11 +53,31 @@ type Request struct {
 	CacheKey                            string
 	MaxOutputTokens                     int
 	Schema                              *Schema // nil for questions
+	// ReasoningEffort is the provider reasoning effort for this call:
+	// ReasoningEffortLow (the default when empty), Medium or High. A
+	// stage that needs more deliberation (drawing an illustration)
+	// raises it; the answer's reasoning tokens are still part of the
+	// output and of the reported usage.
+	ReasoningEffort string
 	// Timeout ends the call, not the wait for a slot. Zero means CallTimeout.
 	Timeout time.Duration
 	// IdleTimeout ends the attempt when no connection or stream progress
 	// happens for that long. Zero means IdleTimeout.
 	IdleTimeout time.Duration
+}
+
+// Reasoning effort levels accepted by the provider. Low is the default
+// for every request; only a stage with a reason to deliberate more asks
+// for Medium or High.
+const (
+	ReasoningEffortLow    = "low"
+	ReasoningEffortMedium = "medium"
+	ReasoningEffortHigh   = "high"
+)
+
+// ValidReasoningEffort reports whether effort is a provider effort level.
+func ValidReasoningEffort(effort string) bool {
+	return effort == ReasoningEffortLow || effort == ReasoningEffortMedium || effort == ReasoningEffortHigh
 }
 
 // CallTimeout is the outer wall-clock ceiling for one call. Streaming calls
@@ -115,10 +135,17 @@ func prepare(req Request) (prepared, error) {
 	if err != nil {
 		return prepared{}, ErrInvalid
 	}
+	effort := req.ReasoningEffort
+	if effort == "" {
+		effort = ReasoningEffortLow
+	}
+	if !ValidReasoningEffort(effort) {
+		return prepared{}, ErrInvalid
+	}
 	payload := map[string]any{
 		"model": Model, "instructions": req.Instructions, "input": string(input),
 		"prompt_cache_key": req.CacheKey, "max_output_tokens": req.MaxOutputTokens,
-		"stream": true, "reasoning": map[string]string{"effort": "low"},
+		"stream": true, "reasoning": map[string]string{"effort": effort},
 	}
 	var p prepared
 	if req.Schema != nil {
