@@ -27,7 +27,7 @@ func TestStageInvalidErrorsNameTheirStage(t *testing.T) {
 			return err
 		}},
 		{"scenes", func() error {
-			_, _, _, err := parseScenesCandidate("a1", sceneRegistry{}, doc, 1, 1, 1, []byte(`{}`))
+			_, _, _, err := parseScenesCandidate("a1", sceneRegistry{}, doc, 1, 1, 1, false, []byte(`{}`))
 			return err
 		}},
 		{"beats", func() error {
