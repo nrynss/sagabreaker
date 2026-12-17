@@ -39,9 +39,9 @@
           next: 'Unconnected characters will be listed beneath the diagram, and you will be able to zoom in, zoom out and fit it to the screen.',
         },
         {
-          title: 'A 3D constellation worth opening',
-          now: 'The stars are grey and unnamed, placed at random on a disc, and the camera only follows a fixed flythrough. With a handful of relationships per book, it is mostly scattered dots.',
-          next: 'Each star will carry its character’s name, connected characters will sit near each other, and you will be able to turn, zoom and pick a star to follow that character in the storyline. If it still adds nothing a flat diagram cannot show, it will go.',
+          title: 'Illustrations that keep to a spoiler limit',
+          now: 'The scenes and portraits Savant draws come from the whole book, so they are hidden entirely once a spoiler limit is set: a drawing may show something you have not read yet.',
+          next: 'Each drawing will be checked against the limit, so a chapter’s scene appears once you reach it and a portrait once its character does. The drawings will also grow richer: more detail, and a wider range of subjects.',
         },
         {
           title: 'More relationships, and a scene in every chapter',

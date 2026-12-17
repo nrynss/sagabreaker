@@ -41,18 +41,19 @@ has 20 nodes but 4 edges, giving a 3,240 px diagram). Leave unconnected
 characters out of the drawing or list them beneath it, and add zoom in,
 zoom out and fit, as the storyline has.
 
-### The 3D constellation
+### Illustrations under a reading limit
 
-The three.js view is the weakest part of the atlas. Its spheres are all
-the same grey with no names (names appear only in the 2D fallback and the
-list beneath), nodes sit at seeded random points on a disc with depth by
-first chapter, so connected characters are not placed near each other, and
-the camera only follows a scripted flythrough: no drag, zoom or picking.
-With 0 to 6 relationships per book it is mostly unconnected dots among 320
-decorative stars. Either rebuild it (labels, a force layout over the
-relationship graph, orbit controls, picking that selects the character in
-the storyline) or remove it and put the effort into the 2D relationship
-diagram.
+The 3D constellation is gone: T9.20 (#137) replaced it with Savant-drawn
+SVG scenes, one per chapter (or part of a very long book), and portraits
+of the main characters. Two gaps remain:
+
+- The drawings are whole-book only, so the layer is hidden entirely under
+  any reading limit: a scene drawn from the whole book may show what the
+  reader has not reached. Cut each drawing to what its scene has revealed,
+  so a limited reader sees a chapter's scene once they reach it and a
+  portrait once its character appears.
+- The drawings are simple storybook shapes. Richer drawings come later,
+  once the limit-safe version exists.
 
 ### Sparse relationships
 

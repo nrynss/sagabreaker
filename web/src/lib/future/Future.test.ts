@@ -21,6 +21,8 @@ it('lists each gap with what happens today and what comes next', () => {
     expect(item.textContent).toContain('Next')
   }
   expect(screen.getByRole('heading', { name: 'Say where the chapters are' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Illustrations that keep to a spoiler limit' })).toBeTruthy()
+  expect(screen.queryByRole('heading', { name: /constellation/i })).toBeNull()
 })
 
 it('keeps internal notes off the public page', () => {
