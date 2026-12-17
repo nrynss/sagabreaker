@@ -30,8 +30,8 @@
       items: [
         {
           title: 'A calmer storyline',
-          now: 'In a crowded scene, character lines dive far down the chart and back, and the names sit in a column away from where their lines begin.',
-          next: 'Lines for minor characters will be grouped, and each line will be named where it enters, or lit up when you point at its name.',
+          now: 'Minor characters fold into one muted band, each line is named where it enters, and pointing at a name lights its whole line.',
+          next: 'The dense-case layout continues to be measured in a real browser as more books are added.',
         },
         {
           title: 'A relationship diagram you can zoom',
