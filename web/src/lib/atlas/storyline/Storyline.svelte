@@ -98,8 +98,7 @@
   // without covering the next scene.
   const LABEL_CHARS = $derived(compact ? 10 : 20)
   const INLINE_CHARS = $derived(compact ? 10 : 16)
-  // Minimum vertical distance between two label baselines.
-  const LABEL_GAP = 14
+  // Minimum vertical distance between two in-chart label baselines.
   const INLINE_GAP = 14
 
   // Portraits drawn for the cast, keyed by character. Rendered as tiny
@@ -369,6 +368,7 @@
         points,
         d: points.length > 1 ? (path(points) ?? '') : '',
         labelY: labelPoint && inRange(labelPoint.unit) ? yForRank(labelPoint.rank) : null,
+        labelRank: labelPoint && inRange(labelPoint.unit) ? labelPoint.rank : null,
         opacity,
         emphasized,
         grouped,
@@ -383,25 +383,31 @@
     [...laneRenders].sort((a, b) => Number(b.lane.minor) - Number(a.lane.minor)),
   )
   const minorLanes = $derived(laneRenders.filter((lr) => lr.lane.minor))
-  // Gutter labels: the leading characters stay named in the left
-  // column; the grouped tail joins them once expanded, or while one of
-  // them is selected. Names are pushed apart so they never overlap
-  // (the chart grows to fit).
+  // Gutter labels: only a character whose line occupies a row at the
+  // chart's LEFT EDGE is named in the left column; everyone else is
+  // left to the in-chart name (#138). The leftmost visible scene's order
+  // says who is on each row, so a name can never be pushed beside
+  // another character's row. When a row has several candidates the
+  // left-edge occupant wins; the character ID makes that tie-break
+  // deterministic. The grouped tail joins in once expanded, or while
+  // one of them is selected.
   const labelPlacements = $derived.by(() => {
+    const leftScene = visibleScenes[0]
+    if (!leftScene) return new Map<string, number>()
+    const occupantByRank = new Map<number, string>()
+    leftScene.presentVisibleIds.forEach((id, rank) => occupantByRank.set(rank, id))
+    const placed = new Map<string, number>()
     const wanted = laneRenders
       .filter(
         (lr) =>
           lr.labelY !== null &&
+          lr.labelRank !== null &&
           (!lr.lane.minor || minorExpanded || lr.lane.characterId === selectedCharacterId),
       )
-      .map((lr) => ({ id: lr.lane.characterId, y: lr.labelY as number }))
-      .sort((a, b) => a.y - b.y || (a.id < b.id ? -1 : 1))
-    const placed = new Map<string, number>()
-    let last = -Infinity
-    for (const want of wanted) {
-      const y = Math.max(want.y, last + LABEL_GAP)
-      placed.set(want.id, y)
-      last = y
+      .sort((a, b) => (a.lane.characterId < b.lane.characterId ? -1 : 1))
+    for (const lr of wanted) {
+      if (occupantByRank.get(lr.labelRank as number) !== lr.lane.characterId) continue
+      placed.set(lr.lane.characterId, lr.labelY as number)
     }
     return placed
   })
@@ -846,6 +852,7 @@
               stroke={lr.color}
               stroke-width={lr.emphasized ? 3 : 2}
               opacity={lr.opacity}
+              data-character={lr.lane.characterId}
             />
           {/each}
         {/each}
@@ -859,6 +866,7 @@
               class:emphasized={lr.emphasized}
               aria-hidden="true"
               opacity={lr.opacity}
+              data-character={lr.lane.characterId}
               onmouseenter={() => emphasize(lr.lane.characterId)}
               onmouseleave={() => releaseEmphasis(lr.lane.characterId)}
             >{shortName(lr.lane.name)}</text>
