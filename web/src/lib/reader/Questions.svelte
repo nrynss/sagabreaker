@@ -1,8 +1,15 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte'
   import { ArrowUp, ArrowUpRight, BookOpen, MessageCircle, Search, Square } from '@lucide/svelte'
-  import { find, formatCount, TOO_LONG_MESSAGE, type Match, type Work } from '../ingest/client'
-  import { estimateLatency, estimateLine, formatElapsed, scopeTokens } from './progress'
+  import {
+    find,
+    formatCount,
+    TOO_LONG_MESSAGE,
+    type FindMatch,
+    type Match,
+    type Work,
+  } from '../ingest/client'
+  import { estimateLatency, estimateLine, formatElapsed, scopeTokens } from './progress' 
   import {
     createQuestion,
     followQuestion,
@@ -90,6 +97,11 @@
     id?: string
     answer?: Answer
     match?: Match
+    /** Several matches for one Find-phrase search, capped by the server. */
+    matches?: FindMatch[]
+    total?: number
+    /** Matches after the reading limit: counted, never shown. */
+    beyond?: number
     error?: string
     stopped?: boolean
     needPasscode?: boolean
@@ -183,10 +195,23 @@
   // the wait clock and Stop keep belonging to the answer still streaming.
   async function search(turn: Turn, announce: boolean) {
     try {
-      turn.match = await find(work, turn.question, signal)
-      if (!turn.match) turn.error = 'No exact match. Try a longer passage or check the spelling.'
-      // A no-match is already an alert; only announce the success here.
-      else if (announce) announcement = 'Passage found.'
+      const found = await find(work, turn.question, signal)
+      turn.match = found.match
+      turn.matches = found.matches
+      turn.total = found.total
+      turn.beyond = found.beyond
+      const listed = found.matches.length
+      if (!turn.match && !listed && !turn.beyond)
+        turn.error = 'No exact match. Try a longer passage or check the spelling.'
+      // A no-match is already an alert; only announce a result here.
+      if (!announce) return
+      if (turn.match) announcement = 'Passage found.'
+      else if (listed)
+        announcement =
+          `${found.total} match${found.total === 1 ? '' : 'es'} found.` +
+          (found.beyond ? ` ${found.beyond} more beyond your chapter limit.` : '')
+      else if (turn.beyond)
+        announcement = `${turn.beyond} more match${turn.beyond === 1 ? '' : 'es'} beyond your chapter limit.`
     } catch (error) {
       if (!signal.aborted) turn.error = error instanceof Error ? error.message : 'Search failed.'
     }
@@ -329,6 +354,7 @@
   {/if}
   {#each turns as turn}
     {@const answer = turn.answer}
+    {@const matches = turn.matches ?? []}
     <p class="question">{turn.question}</p>
     {#if turn.match}
       {@const match = turn.match}
@@ -336,6 +362,37 @@
       <button class="cite" onclick={() => read(match.index, match)}>
         Chapter {match.index + 1}<ArrowUpRight size={15} />
       </button>
+    {/if}
+    {#if matches.length}
+      <p class="note">
+        {turn.total ?? matches.length} match{turn.total === 1 ? '' : 'es'}{matches.length <
+        (turn.total ?? matches.length)
+          ? `, showing the first ${matches.length}`
+          : ''}.
+      </p>
+      <ul class="matches" aria-label="Matching passages">
+        {#each matches as match}
+          <li>
+            <button
+              class="cite match"
+              title={match.title}
+              onclick={() =>
+                read(match.chapter - 1, {
+                  index: match.chapter - 1,
+                  paragraph: match.snippet,
+                  range: match.original,
+                })}
+            >
+              <span class="chapter">Chapter {match.chapter}:</span> {match.snippet}
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    {#if turn.beyond}
+      <p class="note">
+        {turn.beyond} more match{turn.beyond === 1 ? '' : 'es'} beyond your chapter limit
+      </p>
     {/if}
     {#if answer}
       {#if answer.answer}
@@ -570,6 +627,36 @@
   .note {
     color: var(--dim);
     font-size: 13px;
+  }
+  .matches {
+    list-style: none;
+    margin: 2px 0 10px;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .match {
+    display: block;
+    text-align: left;
+    padding: 7px 10px;
+    border-left: 2px solid var(--line);
+    border-radius: 0 7px 7px 0;
+    background: var(--ground);
+    width: 100%;
+    font: 14px/1.45 var(--serif);
+    color: var(--text);
+  }
+  .match:hover,
+  .match:focus-visible {
+    border-left-color: var(--teal);
+    background: var(--sunken);
+  }
+  .match .chapter {
+    font:
+      600 12px 'DM Sans Variable',
+      sans-serif;
+    color: var(--accent);
   }
   .note:empty {
     display: none;

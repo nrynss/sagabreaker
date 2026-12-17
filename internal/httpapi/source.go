@@ -199,6 +199,20 @@ func (a *api) source(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, out)
 }
 
+// findMatchLimit caps the listed matches. The total keeps counting, so a
+// reader sees how many there are without rendering a whole concordance.
+const findMatchLimit = 50
+
+// findResult is additive over evidence.Result: a single match keeps the
+// exact status and passage, while several add the bounded list. Beyond
+// counts matches after the reading limit, text never included.
+type findResult struct {
+	evidence.Result
+	Matches []evidence.Match `json:"matches,omitempty"`
+	Total   int              `json:"total,omitempty"`
+	Beyond  int              `json:"beyond_count,omitempty"`
+}
+
 // find is literal passage search for the offline reader, never inference.
 func (a *api) find(w http.ResponseWriter, r *http.Request) {
 	raw, err := readBody(w, r, 8192)
@@ -225,19 +239,46 @@ func (a *api) find(w http.ResponseWriter, r *http.Request) {
 	}
 	// This document belongs only to this request. Search the same ranges
 	// returned by source, without changing the stored heading coordinates.
+	// The stored end of the last permitted chapter is also where the
+	// beyond-limit suffix starts, so take both bounds before replacing
+	// the table. The suffix ends at the last chapter, not the body's
+	// trailing matter, which is not a chapter anyone may read.
+	through := v.Through()
+	limitEnd := doc.Chapters[through-1].End
+	beyondEnd := doc.Chapters[len(doc.Chapters)-1].End
 	doc.Chapters, err = v.ReadingChapters()
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	result, err := evidence.Resolve(doc, v.Through(), candidate)
+	result, err := evidence.Resolve(doc, through, candidate)
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	out := findResult{Result: result}
+	if result.Status == evidence.Ambiguous {
+		list, err := evidence.FindAll(doc, through, candidate, findMatchLimit)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		out.Matches = list.Matches
+		out.Total = list.Total
+	}
+	// Count, never show, what the reading limit hides. Normalize reads the
+	// stored suffix only; nothing from it enters Matches or the passage.
+	if limitEnd < beyondEnd {
+		beyond, err := evidence.CountQuote(doc, ingest.Range{Start: limitEnd, End: beyondEnd}, candidate.Quote)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		out.Beyond = beyond
 	}
 	if err := v.Check(); err != nil {
 		fail(w, err)
 		return
 	}
-	respond(w, 200, result)
+	respond(w, 200, out)
 }

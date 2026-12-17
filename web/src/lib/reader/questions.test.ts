@@ -1,5 +1,5 @@
 import * as chaaya from '@nrynss/chaaya/sse'
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { followQuestion, savantScopeLine, type Answer } from '../api/questions'
@@ -416,6 +416,69 @@ it('shows no Savant line on offline Find-phrase results', async () => {
   await user.type(screen.getByRole('textbox'), 'River runs deep{Enter}')
   expect((await screen.findByRole('blockquote')).textContent).toContain('River runs deep')
   expect(screen.queryByText(/Savant read/)).toBeNull()
+})
+
+it('lists several find matches with chapters, snippets and the beyond-limit count', async () => {
+  const user = userEvent.setup()
+  const read = vi.fn()
+  vi.spyOn(window, 'fetch').mockResolvedValueOnce(
+    Response.json({
+      status: 'ambiguous',
+      matches: [
+        { chapter: 1, title: 'Arrival', snippet: 'Mina at the door', original: { Start: 3, End: 7 } },
+        { chapter: 2, title: 'Crossing', snippet: 'Mina again', original: { Start: 20, End: 24 } },
+      ],
+      total: 3,
+      beyond_count: 2,
+    }),
+  )
+  render(Questions, { work, chapter: 0, read })
+  await user.click(screen.getByRole('button', { name: 'Find phrase' }))
+  await user.type(screen.getByRole('textbox'), 'Mina{Enter}')
+  const list = await screen.findByRole('list', { name: 'Matching passages' })
+  expect(within(list).getAllByRole('button')).toHaveLength(2)
+  expect(screen.getByRole('status').textContent).toContain('3 matches found.')
+  expect(screen.getByRole('status').textContent).toContain('2 more beyond your chapter limit.')
+  expect(screen.getByText('2 more matches beyond your chapter limit')).toBeTruthy()
+  await user.click(within(list).getByRole('button', { name: /Chapter 2/ }))
+  expect(read).toHaveBeenCalledWith(1, {
+    index: 1,
+    paragraph: 'Mina again',
+    range: { Start: 20, End: 24 },
+  })
+})
+
+it('caps the listed matches and says how many of the total are shown', async () => {
+  const user = userEvent.setup()
+  const matches = Array.from({ length: 50 }, (_, i) => ({
+    chapter: (i % 2) + 1,
+    snippet: `Snippet ${i}`,
+    original: { Start: i * 10, End: i * 10 + 4 },
+  }))
+  vi.spyOn(window, 'fetch').mockResolvedValueOnce(
+    Response.json({ status: 'ambiguous', matches, total: 60 }),
+  )
+  render(Questions, { work, chapter: 0, read: vi.fn() })
+  await user.click(screen.getByRole('button', { name: 'Find phrase' }))
+  await user.type(screen.getByRole('textbox'), 'Mina{Enter}')
+  expect(await screen.findByText('60 matches, showing the first 50.')).toBeTruthy()
+  expect(screen.getByRole('status').textContent).toContain('60 matches found.')
+})
+
+it('counts matches beyond the reading limit without showing any of them', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(window, 'fetch').mockResolvedValueOnce(
+    Response.json({ status: 'rejected', beyond_count: 2 }),
+  )
+  render(Questions, { work, chapter: 0, read: vi.fn() })
+  await user.click(screen.getByRole('button', { name: 'Find phrase' }))
+  await user.type(screen.getByRole('textbox'), 'Mina{Enter}')
+  expect(screen.getByRole('status').textContent).toContain(
+    '2 more matches beyond your chapter limit.',
+  )
+  expect(screen.queryByRole('list', { name: 'Matching passages' })).toBeNull()
+  expect(screen.queryByRole('blockquote')).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 it.each(['complete', 'failed'])('clears a failed stop once the answer is %s', async (state) => {
