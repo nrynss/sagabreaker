@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte'
   import { ArrowUp, ArrowUpRight, BookOpen, MessageCircle, Search, Square } from '@lucide/svelte'
-  import { find, TOO_LONG_MESSAGE, type Match, type Work } from '../ingest/client'
+  import { find, formatCount, TOO_LONG_MESSAGE, type Match, type Work } from '../ingest/client'
+  import { estimateLatency, estimateLine, formatElapsed, scopeTokens } from './progress'
   import {
     createQuestion,
     followQuestion,
@@ -118,6 +119,28 @@
   let active = $state.raw<{ turn: Turn }>()
   let busy = $derived(active !== undefined)
   let stopping = $state(false)
+  // The wait clock ticks in the visual line only (aria-hidden), never inside
+  // the polite status region: a screen reader hears the size estimate once,
+  // then the terminal announcement, not one update per second.
+  let startedAt = $state(0)
+  let elapsed = $state(0)
+  $effect(() => {
+    if (!busy) return
+    const start = startedAt
+    const update = () => (elapsed = Math.max(0, Math.floor((Date.now() - start) / 1000)))
+    update()
+    const timer = setInterval(update, 1000)
+    return () => clearInterval(timer)
+  })
+  // Size of the live scope (the limit select is disabled while busy, so it
+  // is effectively frozen), for the honest estimate while Savant reads.
+  let readingTokens = $derived(scopeTokens(work))
+  let expected = $derived(readingTokens === undefined ? undefined : estimateLatency(readingTokens))
+  let showFindHint = $derived(busy && !literal && expected !== undefined && expected.high >= 60)
+  // Opaque reasoning is shown only as a character count, outside the live
+  // region. The server does not forward reasoning events today. Kept in its
+  // own state because only the count is needed, not the answer object.
+  let reasoning = $state(0)
   let input: HTMLInputElement
   let history: HTMLDivElement
   let detach: (() => void) | undefined
@@ -140,7 +163,12 @@
 
   function send(value: string) {
     const question = value.trim()
-    if (!question || busy) return
+    if (!question) return
+    if (busy) {
+      // A local phrase search can run beside a live question; nothing else.
+      if (literal) void findAlongside(question)
+      return
+    }
     if (!literal && askDisabled) return
     draft = ''
     // Reset between turns so an identical next answer still changes the
@@ -151,11 +179,40 @@
     run(turns[turns.length - 1])
   }
 
+  // One local search. It never touches the live question's `active` turn, so
+  // the wait clock and Stop keep belonging to the answer still streaming.
+  async function search(turn: Turn, announce: boolean) {
+    try {
+      turn.match = await find(work, turn.question, signal)
+      if (!turn.match) turn.error = 'No exact match. Try a longer passage or check the spelling.'
+      // A no-match is already an alert; only announce the success here.
+      else if (announce) announcement = 'Passage found.'
+    } catch (error) {
+      if (!signal.aborted) turn.error = error instanceof Error ? error.message : 'Search failed.'
+    }
+  }
+
+  async function findAlongside(question: string) {
+    draft = ''
+    turns.push({ question })
+    // Mutate the array's own (proxied) object, not the pushed literal, or
+    // the match lands without a re-render.
+    await search(turns[turns.length - 1], false)
+    scroll()
+  }
+
+  function suggestFind() {
+    literal = true
+    focus()
+  }
+
   async function run(turn: Turn) {
     if (busy) return
     detach?.()
     literal = !turn.request
     current = turn
+    startedAt = Date.now()
+    reasoning = 0
     active = { turn }
     stopping = false
     turn.error = undefined
@@ -164,10 +221,7 @@
     focus()
     try {
       if (!turn.request) {
-        turn.match = await find(work, turn.question, signal)
-        if (!turn.match) turn.error = 'No exact match. Try a longer passage or check the spelling.'
-        // A no-match is already an alert; only announce the success here.
-        if (turn.match) announcement = 'Passage found.'
+        await search(turn, true)
         active = undefined
         scroll()
         return
@@ -182,6 +236,7 @@
         turn.id,
         (answer) => {
           turn.answer = answer
+          reasoning = answer.reasoning ?? 0
           if (answer.state === 'complete') explorer?.setSuggestions(answer.suggestions ?? [])
           if (answer.state === 'complete' || answer.state === 'failed') {
             active = undefined
@@ -242,7 +297,6 @@
 
 <div class="modes" role="group" aria-label="Reading tools">
   <button
-    disabled={busy}
     aria-pressed={!literal}
     onclick={() => {
       literal = false
@@ -252,7 +306,6 @@
     <MessageCircle size={15} /> Ask
   </button>
   <button
-    disabled={busy}
     aria-pressed={literal}
     onclick={() => {
       literal = true
@@ -363,18 +416,43 @@
     {/if}
   {/each}
 </div>
-<!-- One polite status region for the whole question lifecycle: busy text,
-     then a single terminal announcement. Focus stays on the input, which
-     is fine because the result is announced here (4.1.3). -->
-<div role="status" aria-live="polite" aria-atomic="true" class="note">
+<!-- One polite status region for the whole question lifecycle: busy text and
+     a stable size estimate, then a single terminal announcement. Focus stays
+     on the input, which is fine because the result is announced here (4.1.3).
+     The ticking clock sits outside it and is hidden from assistive
+     technology, so it never announces once per second. -->
+<div class="status-line">
+  <span role="status" aria-live="polite" aria-atomic="true" class="note">
+    {#if busy}
+      {active?.turn.request
+        ? stopping
+          ? 'Stopping…'
+          : 'Checking the visible text…'
+        : 'Searching…'}
+      {#if active?.turn.request && !stopping && readingTokens !== undefined}
+        <span class="estimate">{estimateLine(readingTokens)}</span>
+      {/if}
+    {:else if announcement}
+      {announcement}
+    {:else if current?.answer?.state === 'complete'}
+      Answer complete
+    {/if}
+  </span>
   {#if busy}
-    {literal ? 'Searching…' : stopping ? 'Stopping…' : 'Checking the visible text…'}
-  {:else if announcement}
-    {announcement}
-  {:else if current?.answer?.state === 'complete'}
-    Answer complete
+    <span class="elapsed" aria-hidden="true">{formatElapsed(elapsed)}</span>
   {/if}
 </div>
+{#if reasoning > 0 && busy}
+  <!-- Count only, never reasoning text, and not a live region: it updates
+       as deltas arrive without being announced each time. -->
+  <p class="note progress-detail">Reasoning · {formatCount(reasoning)} characters</p>
+{/if}
+{#if showFindHint}
+  <p class="hint">
+    For exact words, <button type="button" class="link" onclick={suggestFind}>Find phrase in the visible text</button>
+    runs beside this answer.
+  </p>
+{/if}
 <form
   onsubmit={(event) => {
     event.preventDefault()
@@ -387,6 +465,15 @@
     bind:this={input}
     bind:value={draft}
     maxlength="4096"
+    onkeydown={(event) => {
+      // While an answer streams the form's default button is Stop, so route
+      // Enter for a Find-phrase search here instead of relying on implicit
+      // submission.
+      if (event.key === 'Enter' && busy && literal) {
+        event.preventDefault()
+        send(draft)
+      }
+    }}
   />
   {#if active?.turn.id}
     <button type="button" disabled={stopping} onclick={stop}>
@@ -486,6 +573,42 @@
   }
   .note:empty {
     display: none;
+  }
+  .status-line {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .status-line .note {
+    flex: 1;
+  }
+  .estimate {
+    display: block;
+    margin-top: 2px;
+    color: var(--dim);
+  }
+  .elapsed {
+    color: var(--dim);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .progress-detail {
+    margin: 2px 0 0;
+  }
+  .hint {
+    margin: 4px 0 0;
+    color: var(--dim);
+    font-size: 13px;
+  }
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
   .limit {
     display: flex;

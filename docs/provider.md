@@ -18,6 +18,78 @@ SAGABREAKER_LIVE_CHECK=two-paid-requests go test -count=1 -v -run '^TestLiveMode
 
 The check first calls [List models](https://docs.subq.ai/endpoints/models-api/) and stops unless the key has access. It then sends two identical synthetic extraction requests using one cache key. They are streamed with a strict schema, so this is also the cheapest check that the provider accepts that combination. They run with at most 1,024 output tokens each. It prints token counts and never logs a key, story or output. Compare the two cached input counts. A zero count is a valid observation because the provider does not promise a cache hit. Unset the opt-in environment variable before other tests.
 
+## Prompt cache on large prefixes
+
+SubQ's documentation says only that a shared prefix is "more likely" to be served from cache. It promises no hit and publishes no size limit, minimum time between requests, or routing condition. Our measurements:
+
+- **Production question charges, 17 December (read-only ledger).** Across all 36 question calls: 21.8M input tokens, 228k cached (1%). Large books got no hits at all:
+
+  | Book (input tokens) | Questions | With cached tokens |
+  |---|---:|---:|
+  | Mahabharata (3.6M) | 4 | 0 |
+  | King James Bible (1.2M) | 5 | 0 |
+  | Sherlock Holmes (222k) | 2 | 0 |
+  | ~61k-token book | 7 | 3 (61,312 cached) |
+  | ~15k-token book | 6 | 2 |
+
+- **One live hit on a small prefix.** An identical 1,290-token overview input cached 1,152 input tokens on a later rerun the same day ([evaluation](evaluation.md#live-savant-runs-t86)).
+
+**Unverified / open question.** We do not know whether the cache has a size limit, a minimum interval between requests, or a routing condition that large prefixes miss. Our own large-prefix measurement has not run yet (no live call was made for this record), so no cached count for a 1M-token prefix is recorded here. Fill the table below from a run, and record SubQ's reply when it arrives.
+
+### Measuring a 1M-token prefix
+
+`TestLiveModelAndCache` (`internal/savant/live_test.go`) already sends two identical requests under one cache key and logs input/cached/output/reasoning for each. With `SAGABREAKER_LIVE_CACHE_TOKENS` set it also sizes a synthetic source to that many estimated input tokens (using the same `Estimate` as admission), sends it twice with the same cache key five seconds apart, and logs the same counts. The source is one repeated sentence; no book is sent.
+
+**This check can incur charges: four requests in total when the second variable is set.** Use an authorized administrator key and budget, and run it once from the repository root:
+
+```sh
+SAGABREAKER_LIVE_CHECK=two-paid-requests SAGABREAKER_LIVE_CACHE_TOKENS=1000000 \
+  go test -count=1 -v -run '^TestLiveModelAndCache$' ./internal/savant
+```
+
+Record both probes here. A zero cached count is a valid observation.
+
+| Probe | Input tokens | Cached tokens | Output | Reasoning | Verdict |
+|---|---:|---:|---:|---:|---|
+| 1M prefix, first | _not run_ | _not run_ | _not run_ | _not run_ | unverified |
+| 1M prefix, repeat after 5 s | _not run_ | _not run_ | _not run_ | _not run_ | unverified |
+
+### Field report for SubQ (open)
+
+Question for SubQ: **Does prompt caching on the Responses API have a size limit, a minimum interval between requests, or a routing condition that a large prefix (hundreds of thousands to millions of input tokens) misses?** We see cache hits on small books and none on large ones (table above), with the same stable prefix and `prompt_cache_key` per book and limit.
+
+The report needs two back-to-back King James Bible questions. Their response IDs are **not yet filled in**: this record was written without production access, and an ID must never be guessed or invented. Collect them read-only from the production data volume (host `python3`; the image itself has no `sqlite3`):
+
+```sh
+# VOLUME is the host path of the sagabreaker data volume, e.g.
+# /var/lib/docker/volumes/sagabreaker_sagabreaker-data/_data
+VOLUME=/path/to/sagabreaker-data
+python3 - "$VOLUME/sagabreaker/sagabreaker.db" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True)
+for row in con.execute("""
+  SELECT q.id,
+         json_extract(q.input, '$.question') AS question,
+         coalesce(nullif(ch.response_id, ''), json_extract(CAST(q.raw_reply AS TEXT), '$.id')) AS response_id,
+         ch.input, coalesce(ch.cached, 0), ch.http_status
+  FROM questions q
+  JOIN reading_sessions s ON s.id = q.session_id
+  JOIN works w ON w.id = s.work_id
+  LEFT JOIN inference_charges ch ON ch.ref = q.id
+  WHERE w.title LIKE '%Bible%' AND q.raw_reply IS NOT NULL
+  ORDER BY q.rowid DESC LIMIT 2
+"""):
+    print(row)
+PY
+```
+
+The charge reference for a question that ran as one call is the question ID. Questions read in parts have per-part holds, so prefer pairs whose `http_status` is set and whose `input` is around 1.2M.
+
+| # | Question | Response ID | Input | Cached |
+|---|---|---|---:|---:|
+| 1 | _to collect_ | **placeholder: not collected** | _to collect_ | _to collect_ |
+| 2 | _to collect_ | **placeholder: not collected** | _to collect_ | _to collect_ |
+
 ## Request and response contract
 
 - Start with the scoped reader prompt. Keep instructions, edition metadata, volume markers, source bytes and the opaque scope cache key stable. Append changing history, registry, question or extraction task in `Task`. The client serializes the input fields in edition, source, task order.
