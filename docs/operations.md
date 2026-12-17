@@ -3878,3 +3878,11 @@ npm ci && npm run check && npm test
 ```
 
 The Docker check still builds the web app.
+
+## Release 2026-12-17: nine-issue batch (#139-#147) and E2E remediation
+
+- **Source:** `5a2d606` on `main` (issues #139 illustrations chain, #140 constellation notes, #141 richer drawings, #142 gutter names, #143 cast other names, #144 stage-named errors, #145 Ask progress, #146 Find match list, #147 Ask-first column, plus the E2E remediation commit).
+- **Image:** `sagabreaker:t9-batch`, digest `sha256:bd82dbf1a293dcb6b1eb0140143457bf0b7549b9806e83afd316dfbdc1b214e3`, retagged `:local` and force-recreated with the production override.
+- **Pre-deploy backup:** `/srv/sagabreaker/deploy/sagabreaker-backup-20261217172419.tgz` (prod compose form).
+- **Rollback:** previous release `t935` = `sha256:5a16bf27…` is retained; retag it to `:local` and `up -d --force-recreate` (additive migrations only, so an image rollback suffices).
+- **Verification:** container healthy, `/healthz` and `/readyz` report `configured`, landing and `/architecture` return 200 at the edge, `GET /works/public` lists 19 editions, and the eight sibling containers kept their uptimes.
