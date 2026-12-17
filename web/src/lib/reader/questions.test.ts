@@ -592,3 +592,101 @@ it('keeps the unread chapters when the whole answer fails', async () => {
   await vi.waitFor(() => expect(update.mock.lastCall?.[0].state).toBe('failed'))
   expect(update.mock.lastCall?.[0].reading).toEqual(reading)
 })
+
+it('ticks the elapsed wait outside the live region and drops it when done', async () => {
+  vi.useFakeTimers()
+  try {
+    const live = connection()
+    vi.spyOn(window, 'fetch')
+      .mockResolvedValueOnce(Response.json({ id: 'q' }))
+      .mockResolvedValueOnce(live.response)
+      .mockResolvedValueOnce(Response.json(snapshot))
+    render(Questions, {
+      work: { ...work, through: 0, estimated_tokens: 3_600_000 },
+      chapter: 0,
+      read: vi.fn(),
+    })
+    const textbox = screen.getByRole('textbox')
+    await fireEvent.input(textbox, { target: { value: 'Where?' } })
+    await fireEvent.submit(textbox.closest('form')!)
+    expect(await screen.findByText('0:00')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(65_000)
+    const clock = screen.getByText('1:05')
+    expect(clock.getAttribute('aria-hidden')).toBe('true')
+    // The status region carries the stable estimate once, never the clock.
+    const status = screen.getByRole('status')
+    expect(status.textContent).toContain(
+      'Savant is reading ~3.6M tokens. This usually takes 2–3 minutes.',
+    )
+    expect(status.textContent).not.toContain('1:05')
+    live.emit('complete', 3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(screen.queryByText('1:05')).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('suggests Find phrase during a long question and searches beside it', async () => {
+  const user = userEvent.setup()
+  const live = connection()
+  const fetch = vi
+    .spyOn(window, 'fetch')
+    .mockResolvedValueOnce(Response.json({ id: 'q' }))
+    .mockResolvedValueOnce(live.response)
+    .mockResolvedValueOnce(Response.json(snapshot))
+    .mockResolvedValueOnce(
+      Response.json({
+        status: 'exact',
+        passage: {
+          chapter: 1,
+          before: '',
+          highlight: 'River runs deep',
+          after: '',
+          original: { Start: 0, End: 15 },
+        },
+      }),
+    )
+  render(Questions, {
+    work: { ...work, through: 0, estimated_tokens: 3_600_000 },
+    chapter: 0,
+    read: vi.fn(),
+  })
+  await user.type(screen.getByRole('textbox'), 'Where?{Enter}')
+  await user.click(await screen.findByRole('button', { name: 'Find phrase in the visible text' }))
+  const textbox = screen.getByRole('textbox')
+  expect(document.activeElement).toBe(textbox)
+  expect(textbox.getAttribute('placeholder')).toBe('Find an exact phrase…')
+  await user.type(textbox, 'River runs deep{Enter}')
+  expect((await screen.findByRole('blockquote')).textContent).toContain('River runs deep')
+  expect(fetch.mock.calls[3][0]).toContain('/find?revision=3')
+  live.emit('complete', 3)
+})
+
+it('keeps the Find phrase hint off a short book', async () => {
+  const user = userEvent.setup()
+  mockLiveAsk({ ...completeSnapshot(work), state: 'running', answer: '' })
+  render(Questions, { work, chapter: 0, read: vi.fn() })
+  await user.type(screen.getByRole('textbox'), 'Where?{Enter}')
+  await screen.findByText('Checking the visible text…')
+  expect(
+    screen.queryByRole('button', { name: 'Find phrase in the visible text' }),
+  ).toBeNull()
+})
+
+it('shows reasoning progress by count only, outside the live region', async () => {
+  const user = userEvent.setup()
+  const live = mockLiveAsk({ ...completeSnapshot(work), state: 'running', answer: '' })
+  render(Questions, { work, chapter: 0, read: vi.fn() })
+  await user.type(screen.getByRole('textbox'), 'Where?{Enter}')
+  await screen.findByText('Checking the visible text…')
+  live.emit('reasoning', 3, { text: 'pondering the question' })
+  const detail = await screen.findByText(/Reasoning · 22 characters/)
+  expect(detail.getAttribute('role')).toBeNull()
+  const status = screen.getByRole('status')
+  expect(status.textContent).not.toContain('Reasoning')
+  expect(status.textContent).not.toContain('pondering')
+  live.emit('reasoning', 4, { text: ' again' })
+  expect(await screen.findByText(/Reasoning · 28 characters/)).toBeTruthy()
+  live.emit('complete', 5)
+})

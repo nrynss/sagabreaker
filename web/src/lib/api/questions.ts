@@ -16,6 +16,12 @@ export interface Answer {
   reason?: string
   /** Set when the text was too long for one call and was read in parts. */
   reading?: Reading
+  /**
+   * Characters of opaque reasoning seen so far. Only the count is kept:
+   * reasoning text is never stored, shown or announced. Absent unless the
+   * server forwards reasoning deltas (it does not today).
+   */
+  reasoning?: number
 }
 
 /** `missing` lists the chapters of parts that could not be read (inclusive, whole-book numbers). */
@@ -53,7 +59,7 @@ export function missingChapters(missing: { from: number; to: number }[]): string
 
 interface Delta {
   revision: number
-  kind: 'running' | 'reading' | 'text' | 'citations' | 'complete' | 'failed'
+  kind: 'running' | 'reading' | 'reasoning' | 'text' | 'citations' | 'complete' | 'failed'
   text?: string
   citations?: Citation[]
   suggestions?: string[]
@@ -123,6 +129,9 @@ function apply(current: Answer, delta: Delta): Answer {
       return { ...next, state: 'running' }
     case 'reading':
       return { ...next, reading: delta.reading }
+    case 'reasoning':
+      // Opaque reasoning is counted and dropped, never kept as text.
+      return { ...next, reasoning: (current.reasoning ?? 0) + (delta.text?.length ?? 0) }
     case 'text':
       return { ...next, answer: current.answer + delta.text }
     case 'citations':
@@ -171,7 +180,7 @@ export function followQuestion(
 
   const stream = createEventStream(url + '/events', {
     maxEvents: 0,
-    events: ['reset', 'running', 'reading', 'text', 'citations', 'complete', 'failed'],
+    events: ['reset', 'running', 'reading', 'reasoning', 'text', 'citations', 'complete', 'failed'],
     terminal: ['complete', 'failed'],
     requestInit: { cache: 'no-store' },
     async catchUp() {
