@@ -303,11 +303,11 @@ type parsedScenes struct {
 
 func sceneIDFor(analysisID, anchorToken string, passage *evidence.Passage, anchorOffset, ordinal int) (string, error) {
 	if strings.TrimSpace(analysisID) == "" || passage == nil || ordinal < 0 || anchorOffset < 0 {
-		return "", fieldErr("scene id anchor inputs")
+		return "", scenesErr("scene id anchor inputs")
 	}
 	norm, err := normalizedMatch(anchorToken)
 	if err != nil || norm == "" {
-		return "", fieldErr("scene id anchor token")
+		return "", scenesErr("scene id anchor token")
 	}
 	sum := identityHash(analysisID, "scene",
 		fmt.Sprintf("%d:%d", passage.Chapter, passage.Normalized.Start+anchorOffset), norm)
@@ -337,7 +337,7 @@ func sceneSpanText(doc *ingest.Document, startP, endP *evidence.Passage) (string
 			}
 		}
 		if ch == nil {
-			return "", fieldErr("scene chapter %d not in document", ord)
+			return "", scenesErr("scene chapter %d not in document", ord)
 		}
 		text, err := doc.Normalize(ch.Range)
 		if err != nil {
@@ -351,7 +351,7 @@ func sceneSpanText(doc *ingest.Document, startP, endP *evidence.Passage) (string
 			hi = endP.Normalized.End
 		}
 		if lo < 0 || hi < lo || hi > len(text.Value) {
-			return "", fieldErr("scene span offsets")
+			return "", scenesErr("scene span offsets")
 		}
 		b.WriteString(text.Value[lo:hi])
 		b.WriteString(" ")
@@ -373,6 +373,11 @@ func charGroundedIn(text string, c regChar) bool {
 	return false
 }
 
+// scenesErr attributes a scenes-stage validation failure to its stage.
+func scenesErr(format string, args ...any) error {
+	return stageFieldErr(ScenesStageName, format, args...)
+}
+
 // parseScenesCandidate validates a raw or rebased candidate against
 // the caller's registry and the document inside the limit and
 // range. It is pure and runs identically on maker, cache-hit and
@@ -383,17 +388,17 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 	var counts evidence.Counts
 	if doc == nil || strings.TrimSpace(analysisID) == "" || through < 1 || through > len(doc.Chapters) ||
 		lo < 1 || hi < lo || hi > through {
-		return empty, emptyCand, counts, fieldErr("document, limit or range")
+		return empty, emptyCand, counts, scenesErr("document, limit or range")
 	}
 	var cand candScenes
 	if err := jsonv2.Unmarshal(raw, &cand, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return empty, emptyCand, counts, fieldErr("malformed scenes candidate")
+		return empty, emptyCand, counts, scenesErr("malformed scenes candidate")
 	}
 	if cand.Scenes == nil || cand.Relations == nil {
-		return empty, emptyCand, counts, fieldErr("missing scenes arrays")
+		return empty, emptyCand, counts, scenesErr("missing scenes arrays")
 	}
 	if len(cand.Scenes) == 0 {
-		return empty, emptyCand, counts, fieldErr("scenes size out of bounds")
+		return empty, emptyCand, counts, scenesErr("scenes size out of bounds")
 	}
 	// Items past a cap are cut off rather than failing the answer.
 	if len(cand.Scenes) > MaxScenes {
@@ -406,14 +411,14 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 	resolve := func(quote string, chapter int, before, after string) (*evidence.Passage, error) {
 		if chapter < 0 || chapter > through {
 			counts.Rejected++
-			return nil, fieldErr("chapter hint out of range")
+			return nil, scenesErr("chapter hint out of range")
 		}
 		res, err := evidence.Resolve(doc, through, evidence.Candidate{
 			Quote: quote, Chapter: chapter, Before: before, After: after,
 		})
 		if err != nil {
 			counts.Rejected++
-			return nil, fieldErr("evidence resolution failed")
+			return nil, scenesErr("evidence resolution failed")
 		}
 		switch res.Status {
 		case evidence.Exact:
@@ -424,10 +429,10 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 			counts.Rejected++
 		}
 		if res.Status != evidence.Exact || res.Passage == nil {
-			return nil, fieldErr("quote is %s inside the limit", res.Status)
+			return nil, scenesErr("quote is %s inside the limit", res.Status)
 		}
 		if res.Passage.Chapter < lo || res.Passage.Chapter > hi {
-			return nil, fieldErr("quote outside the requested range")
+			return nil, scenesErr("quote outside the requested range")
 		}
 		return res.Passage, nil
 	}
@@ -575,7 +580,7 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 	}
 	scenes = kept
 	if len(scenes) == 0 {
-		return empty, emptyCand, counts, fieldErr("no scene in the answer could be grounded")
+		return empty, emptyCand, counts, scenesErr("no scene in the answer could be grounded")
 	}
 	order = make([]int, len(scenes))
 	for i := range order {
@@ -593,7 +598,7 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 		ps := &scenes[idx]
 		token, off, err := firstTokenOffset(ps.cand.StartQuote)
 		if err != nil {
-			return empty, emptyCand, counts, fmt.Errorf("scene %q: %w", ps.cand.Key, err)
+			return empty, emptyCand, counts, scenesErr("scene %q: %v", ps.cand.Key, err)
 		}
 		base, err := sceneIDFor(analysisID, token, ps.startPassage, off, 0)
 		if err != nil {
@@ -623,7 +628,7 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 				}
 			}
 			if !identical {
-				return empty, emptyCand, counts, fieldErr("scene %q collides with a differently recorded scene", ps.cand.Key)
+				return empty, emptyCand, counts, scenesErr("scene %q collides with a differently recorded scene", ps.cand.Key)
 			}
 			identicalReplay[ps.id] = true
 		}
@@ -647,7 +652,7 @@ func parseScenesCandidate(analysisID string, reg sceneRegistry, doc *ingest.Docu
 			}
 			if ps.startPassage.Original.Start < ex.EndPassage.Original.End &&
 				ex.StartPassage.Original.Start < ps.endPassage.Original.End {
-				return empty, emptyCand, counts, fieldErr("scene %q overlaps a previously recorded scene", ps.cand.Key)
+				return empty, emptyCand, counts, scenesErr("scene %q overlaps a previously recorded scene", ps.cand.Key)
 			}
 		}
 	}
@@ -741,7 +746,7 @@ func buildPublishedScenes(parsed parsedScenes, effectiveThrough int) PublishedSc
 func publishedScenesToCandidateRaw(pub PublishedScenes) (candScenes, error) {
 	var empty candScenes
 	if pub.Scenes == nil || pub.Relations == nil {
-		return empty, fieldErr("published scenes shape")
+		return empty, scenesErr("published scenes shape")
 	}
 	cand := candScenes{
 		Scenes:    make([]candScene, 0, len(pub.Scenes)),
@@ -749,7 +754,7 @@ func publishedScenesToCandidateRaw(pub PublishedScenes) (candScenes, error) {
 	}
 	for _, s := range pub.Scenes {
 		if s.ID == "" || s.Participants == nil {
-			return empty, fieldErr("published scene shape")
+			return empty, scenesErr("published scene shape")
 		}
 		cs := candScene{
 			Key: s.LocalKey, Location: s.Location,
@@ -766,11 +771,11 @@ func publishedScenesToCandidateRaw(pub PublishedScenes) (candScenes, error) {
 	}
 	for _, r := range pub.Relations {
 		if r.ID == "" {
-			return empty, fieldErr("published relation shape")
+			return empty, scenesErr("published relation shape")
 		}
 		sceneKey := r.SceneLocalKey
 		if r.SceneID != "" && sceneKey == "" {
-			return empty, fieldErr("published relation scene shape")
+			return empty, scenesErr("published relation scene shape")
 		}
 		cand.Relations = append(cand.Relations, candRelation{
 			Key: r.LocalKey, FromRef: r.FromRef, ToRef: r.ToRef,
@@ -806,7 +811,7 @@ func publishedScenesToCandidate(pub PublishedScenes, reg sceneRegistry) (candSce
 		if count == 1 {
 			return match, nil
 		}
-		return "", fieldErr("published character %q cannot be rebased", ref)
+		return "", scenesErr("published character %q cannot be rebased", ref)
 	}
 	for i, s := range pub.Scenes {
 		for j, p := range s.Participants {
@@ -843,10 +848,10 @@ func parsePublishedScenes(analysisID string, reg sceneRegistry, doc *ingest.Docu
 	var counts evidence.Counts
 	var pub PublishedScenes
 	if err := jsonv2.Unmarshal(raw, &pub, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return empty, emptyCand, counts, fieldErr("malformed published scenes")
+		return empty, emptyCand, counts, scenesErr("malformed published scenes")
 	}
 	if pub.Through != effectiveThrough {
-		return empty, emptyCand, counts, fieldErr("published scenes through does not match caller effective through")
+		return empty, emptyCand, counts, scenesErr("published scenes through does not match caller effective through")
 	}
 	conv, err := publishedScenesToCandidateRaw(pub)
 	if err != nil {
@@ -854,7 +859,7 @@ func parsePublishedScenes(analysisID string, reg sceneRegistry, doc *ingest.Docu
 	}
 	rawCand, err := json.Marshal(conv)
 	if err != nil {
-		return empty, emptyCand, counts, fieldErr("candidate rebuild")
+		return empty, emptyCand, counts, scenesErr("candidate rebuild")
 	}
 	parsed, cand2, counts2, err := parseScenesCandidate(analysisID, reg, doc, through, lo, hi, rawCand)
 	if err != nil {
@@ -862,7 +867,7 @@ func parsePublishedScenes(analysisID string, reg sceneRegistry, doc *ingest.Docu
 	}
 	counts = counts2
 	if len(parsed.scenes) != len(pub.Scenes) || len(parsed.relations) != len(pub.Relations) {
-		return empty, emptyCand, counts, fieldErr("published scenes size mismatch")
+		return empty, emptyCand, counts, scenesErr("published scenes size mismatch")
 	}
 	byKey := make(map[string]parsedScene, len(parsed.scenes))
 	for _, ps := range parsed.scenes {
@@ -871,19 +876,19 @@ func parsePublishedScenes(analysisID string, reg sceneRegistry, doc *ingest.Docu
 	for _, psPub := range pub.Scenes {
 		ps, ok := byKey[psPub.LocalKey]
 		if !ok {
-			return empty, emptyCand, counts, fieldErr("published scene id or anchor mismatch")
+			return empty, emptyCand, counts, scenesErr("published scene id or anchor mismatch")
 		}
 		if ps.id != psPub.ID || ps.ordinal != psPub.Ordinal || ps.cand.Location != psPub.Location ||
 			ps.startPassage.Chapter != psPub.StartChapter || anchorOf(ps.startPassage) != psPub.StartAnchor ||
 			ps.endPassage.Chapter != psPub.EndChapter || anchorOf(ps.endPassage) != psPub.EndAnchor ||
 			len(ps.participants) != len(psPub.Participants) {
-			return empty, emptyCand, counts, fieldErr("published scene id or anchor mismatch")
+			return empty, emptyCand, counts, scenesErr("published scene id or anchor mismatch")
 		}
 		for j, p := range psPub.Participants {
 			pp := ps.participants[j]
 			if p.Ref != pp.char.Ref || p.ID != pp.char.ID || p.Name != pp.char.Name ||
 				p.FirstChapter != pp.char.FirstChapter || p.Role != pp.role {
-				return empty, emptyCand, counts, fieldErr("published scene participant mismatch")
+				return empty, emptyCand, counts, scenesErr("published scene participant mismatch")
 			}
 		}
 	}
@@ -895,7 +900,7 @@ func parsePublishedScenes(analysisID string, reg sceneRegistry, doc *ingest.Docu
 			pr.cand.Kind != prPub.Kind || pr.cand.Direction != prPub.Direction ||
 			pr.sceneID != prPub.SceneID || pr.sceneLocal != prPub.SceneLocalKey ||
 			pr.effectiveChapter != prPub.Chapter || anchorOf(pr.passage) != prPub.Anchor {
-			return empty, emptyCand, counts, fieldErr("published relation id, anchor or refs mismatch")
+			return empty, emptyCand, counts, scenesErr("published relation id, anchor or refs mismatch")
 		}
 	}
 	return parsed, cand2, counts, nil
@@ -922,7 +927,7 @@ func transformScenes(analysisID string, reg sceneRegistry, doc *ingest.Document,
 	if published {
 		var pub PublishedScenes
 		if err := jsonv2.Unmarshal(raw, &pub, jsonv2.RejectUnknownMembers(true)); err != nil {
-			return nil, fieldErr("malformed published scenes")
+			return nil, scenesErr("malformed published scenes")
 		}
 		conv, convErr := publishedScenesToCandidate(pub, reg)
 		if convErr != nil {
@@ -930,7 +935,7 @@ func transformScenes(analysisID string, reg sceneRegistry, doc *ingest.Document,
 		}
 		rawCand, mErr := json.Marshal(conv)
 		if mErr != nil {
-			return nil, fieldErr("candidate rebuild")
+			return nil, scenesErr("candidate rebuild")
 		}
 		parsed, _, _, err = parseScenesCandidate(analysisID, reg, doc, through, lo, hi, rawCand)
 	} else {
@@ -941,7 +946,7 @@ func transformScenes(analysisID string, reg sceneRegistry, doc *ingest.Document,
 	}
 	out, err := json.Marshal(buildPublishedScenes(parsed, effectiveThrough))
 	if err != nil {
-		return nil, fieldErr("published scenes marshal")
+		return nil, scenesErr("published scenes marshal")
 	}
 	return out, nil
 }

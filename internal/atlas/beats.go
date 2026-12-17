@@ -645,11 +645,11 @@ type parsedDetail struct {
 
 func detailBeatID(analysisID, anchorToken string, passage *evidence.Passage, anchorOffset, ordinal int) (string, error) {
 	if strings.TrimSpace(analysisID) == "" || passage == nil || ordinal < 0 || anchorOffset < 0 {
-		return "", fieldErr("detail beat id anchor inputs")
+		return "", beatsErr("detail beat id anchor inputs")
 	}
 	norm, err := normalizedMatch(anchorToken)
 	if err != nil || norm == "" {
-		return "", fieldErr("detail beat id anchor token")
+		return "", beatsErr("detail beat id anchor token")
 	}
 	sum := identityHash(analysisID, "detail_beat",
 		fmt.Sprintf("%d:%d", passage.Chapter, passage.Normalized.Start+anchorOffset), norm)
@@ -662,11 +662,11 @@ func detailBeatID(analysisID, anchorToken string, passage *evidence.Passage, anc
 
 func detailEventID(analysisID, anchorToken string, passage *evidence.Passage, anchorOffset, ordinal int) (string, error) {
 	if strings.TrimSpace(analysisID) == "" || passage == nil || ordinal < 0 || anchorOffset < 0 {
-		return "", fieldErr("detail event id anchor inputs")
+		return "", beatsErr("detail event id anchor inputs")
 	}
 	norm, err := normalizedMatch(anchorToken)
 	if err != nil || norm == "" {
-		return "", fieldErr("detail event id anchor token")
+		return "", beatsErr("detail event id anchor token")
 	}
 	sum := identityHash(analysisID, "detail_event",
 		fmt.Sprintf("%d:%d", passage.Chapter, passage.Normalized.Start+anchorOffset), norm)
@@ -677,12 +677,20 @@ func detailEventID(analysisID, anchorToken string, passage *evidence.Passage, an
 	return id, nil
 }
 
+// firstTokenOffset finds the anchor token of a quote. It is shared by
+// every stage, so its error is a plain detail: the calling stage wraps it
+// with its own stage error.
 func firstTokenOffset(quote string) (string, int, error) {
 	toks, err := tokensOf(quote)
 	if err != nil || len(toks) == 0 {
-		return "", -1, fieldErr("quote anchor token")
+		return "", -1, errors.New("quote anchor token")
 	}
 	return toks[0].text, toks[0].offset, nil
+}
+
+// beatsErr attributes a beats-stage validation failure to its stage.
+func beatsErr(format string, args ...any) error {
+	return stageFieldErr(BeatsStageName, format, args...)
 }
 
 // parseDetailCandidate validates a raw or rebased candidate against
@@ -695,14 +703,14 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 	var counts evidence.Counts
 	if doc == nil || strings.TrimSpace(analysisID) == "" || through < 1 || through > len(doc.Chapters) ||
 		lo < 1 || hi < lo || hi > through {
-		return empty, emptyCand, counts, fieldErr("document, limit or range")
+		return empty, emptyCand, counts, beatsErr("document, limit or range")
 	}
 	var cand candDetail
 	if err := jsonv2.Unmarshal(raw, &cand, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return empty, emptyCand, counts, fieldErr("malformed detail candidate")
+		return empty, emptyCand, counts, beatsErr("malformed detail candidate")
 	}
 	if cand.Beats == nil || cand.Events == nil || cand.ThreadLinks == nil || cand.ThreadUpdates == nil {
-		return empty, emptyCand, counts, fieldErr("missing detail arrays")
+		return empty, emptyCand, counts, beatsErr("missing detail arrays")
 	}
 	// Items past a cap are cut off rather than failing the whole
 	// answer. Events, links and updates that name a cut beat are
@@ -736,20 +744,20 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 	// merges it as a no-op recording.
 	if len(cand.Beats) == 0 && len(cand.Events) == 0 && len(cand.ThreadUpdates) == 0 &&
 		len(reg.existing) == 0 && len(reg.existingEvents) == 0 {
-		return empty, emptyCand, counts, fieldErr("detail candidate adds no beats, events or thread updates")
+		return empty, emptyCand, counts, beatsErr("detail candidate adds no beats, events or thread updates")
 	}
 
 	resolve := func(quote string, chapter int, before, after string) (*evidence.Passage, bool, error) {
 		if chapter < 0 || chapter > through {
 			counts.Rejected++
-			return nil, false, fieldErr("chapter hint out of range")
+			return nil, false, beatsErr("chapter hint out of range")
 		}
 		res, err := evidence.Resolve(doc, through, evidence.Candidate{
 			Quote: quote, Chapter: chapter, Before: before, After: after,
 		})
 		if err != nil {
 			counts.Rejected++
-			return nil, false, fieldErr("evidence resolution failed")
+			return nil, false, beatsErr("evidence resolution failed")
 		}
 		switch res.Status {
 		case evidence.Exact:
@@ -763,7 +771,7 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 			return nil, true, nil
 		}
 		if res.Passage.Chapter < lo || res.Passage.Chapter > hi {
-			return nil, false, fieldErr("quote outside the requested range")
+			return nil, false, beatsErr("quote outside the requested range")
 		}
 		return res.Passage, false, nil
 	}
@@ -934,7 +942,7 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 		pb := &beats[i]
 		token, off, err := firstTokenOffset(pb.cand.Quote)
 		if err != nil {
-			return empty, emptyCand, counts, fmt.Errorf("detail beat %q: %w", pb.cand.Key, err)
+			return empty, emptyCand, counts, beatsErr("detail beat %q: %v", pb.cand.Key, err)
 		}
 		base, err := detailBeatID(analysisID, token, pb.passage, off, 0)
 		if err != nil {
@@ -942,10 +950,10 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 		}
 		pb.id = nextID(base)
 		if parentID != "" && pb.id == parentID {
-			return empty, emptyCand, counts, fieldErr("detail beat %q is its own parent", pb.cand.Key)
+			return empty, emptyCand, counts, beatsErr("detail beat %q is its own parent", pb.cand.Key)
 		}
 		if _, clash := reg.overviewByID[pb.id]; clash {
-			return empty, emptyCand, counts, fieldErr("detail beat %q collides with a published beat", pb.cand.Key)
+			return empty, emptyCand, counts, beatsErr("detail beat %q collides with a published beat", pb.cand.Key)
 		}
 		if ex, ok := existingByID[pb.id]; ok {
 			wantThreads := append([]string{}, pb.threadIDs...)
@@ -970,7 +978,7 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 				equalStringsForDetail(ex.CharacterIDs, pb.charIDs) &&
 				equalStringSetForDetail(ex.ThreadIDs, wantThreads)
 			if !identical {
-				return empty, emptyCand, counts, fieldErr("detail beat %q collides with a differently recorded beat", pb.cand.Key)
+				return empty, emptyCand, counts, beatsErr("detail beat %q collides with a differently recorded beat", pb.cand.Key)
 			}
 		}
 	}
@@ -983,7 +991,7 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 		pe.beatID = beats[beatKeys[pe.cand.BeatKey]].id
 		token, off, err := firstTokenOffset(pe.cand.Quote)
 		if err != nil {
-			return empty, emptyCand, counts, fmt.Errorf("detail event %q: %w", pe.cand.Key, err)
+			return empty, emptyCand, counts, beatsErr("detail event %q: %v", pe.cand.Key, err)
 		}
 		base, err := detailEventID(analysisID, token, pe.passage, off, 0)
 		if err != nil {
@@ -995,7 +1003,7 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 				ex.Title == pe.cand.Title && ex.Chapter == pe.passage.Chapter &&
 				ex.Passage != nil && anchorOf(ex.Passage) == anchorOf(pe.passage)
 			if !identical {
-				return empty, emptyCand, counts, fieldErr("detail event %q collides with a differently recorded event", pe.cand.Key)
+				return empty, emptyCand, counts, beatsErr("detail event %q collides with a differently recorded event", pe.cand.Key)
 			}
 		}
 	}
@@ -1054,7 +1062,7 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 		keptLinks = append(keptLinks, *l)
 	}
 	if len(links) > MaxThreadLinks {
-		return empty, emptyCand, counts, fieldErr("thread membership out of bounds")
+		return empty, emptyCand, counts, beatsErr("thread membership out of bounds")
 	}
 
 	var updates []parsedUpdate
@@ -1120,7 +1128,7 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 	}
 	if len(beats) == 0 && len(events) == 0 && len(updates) == 0 &&
 		len(reg.existing) == 0 && len(reg.existingEvents) == 0 {
-		return empty, emptyCand, counts, fieldErr("detail candidate adds no beats, events or thread updates")
+		return empty, emptyCand, counts, beatsErr("detail candidate adds no beats, events or thread updates")
 	}
 	if keptBeats == nil {
 		keptBeats = []candDetailBeat{}
@@ -1155,7 +1163,7 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 			edges[store.BeatSourceDetail+":"+beats[i].id] = [2]string{reg.parent.Source, reg.parent.ID}
 		}
 		if detailHasCycle(edges) {
-			return empty, emptyCand, counts, fieldErr("detail hierarchy contains a cycle")
+			return empty, emptyCand, counts, beatsErr("detail hierarchy contains a cycle")
 		}
 	}
 
@@ -1415,7 +1423,7 @@ func buildPublishedDetail(parsed parsedDetail, cand candDetail, effectiveThrough
 func publishedDetailToCandidateRaw(pub PublishedDetail) (candDetail, error) {
 	var empty candDetail
 	if pub.Beats == nil || pub.Events == nil || pub.ThreadLinks == nil || pub.ThreadUpdates == nil {
-		return empty, fieldErr("published detail shape")
+		return empty, beatsErr("published detail shape")
 	}
 	cand := candDetail{
 		Beats:         make([]candDetailBeat, 0, len(pub.Beats)),
@@ -1425,7 +1433,7 @@ func publishedDetailToCandidateRaw(pub PublishedDetail) (candDetail, error) {
 	}
 	for _, b := range pub.Beats {
 		if b.ID == "" || b.CharacterIDs == nil || b.Participants == nil || b.ThreadIDs == nil || b.ThreadRefs == nil {
-			return empty, fieldErr("published detail beat shape")
+			return empty, beatsErr("published detail beat shape")
 		}
 		cb := candDetailBeat{
 			Key: b.LocalKey, Title: b.Title, Kind: b.Kind, Importance: b.Importance,
@@ -1443,7 +1451,7 @@ func publishedDetailToCandidateRaw(pub PublishedDetail) (candDetail, error) {
 	}
 	for _, e := range pub.Events {
 		if e.ID == "" {
-			return empty, fieldErr("published detail event shape")
+			return empty, beatsErr("published detail event shape")
 		}
 		cand.Events = append(cand.Events, candDetailEvent{
 			Key: e.LocalKey, BeatKey: e.BeatLocalKey, Title: e.Title,
@@ -1452,7 +1460,7 @@ func publishedDetailToCandidateRaw(pub PublishedDetail) (candDetail, error) {
 	}
 	for _, l := range pub.ThreadLinks {
 		if l.BeatSource == "" || l.BeatID == "" {
-			return empty, fieldErr("published thread link shape")
+			return empty, beatsErr("published thread link shape")
 		}
 		// Links already implied by a beat's own thread refs are
 		// re-derived by the parser; including every published link
@@ -1465,7 +1473,7 @@ func publishedDetailToCandidateRaw(pub PublishedDetail) (candDetail, error) {
 	}
 	for _, u := range pub.ThreadUpdates {
 		if u.ThreadID == "" {
-			return empty, fieldErr("published thread update shape")
+			return empty, beatsErr("published thread update shape")
 		}
 		cand.ThreadUpdates = append(cand.ThreadUpdates, candThreadUpdate{
 			ThreadRef: u.ThreadRef, Status: u.Status, ResolvedChapter: u.ResolvedChapter,
@@ -1501,7 +1509,7 @@ func publishedDetailToCandidate(pub PublishedDetail, reg detailRegistry) (candDe
 		if count == 1 {
 			return match, nil
 		}
-		return "", fieldErr("published participant %q cannot be rebased", p.Ref)
+		return "", beatsErr("published participant %q cannot be rebased", p.Ref)
 	}
 	mapThread := func(ref, title string, chapter int) (string, error) {
 		if idx, ok := reg.threadByRef[ref]; ok && reg.threads[idx].Title == title {
@@ -1519,11 +1527,11 @@ func publishedDetailToCandidate(pub PublishedDetail, reg detailRegistry) (candDe
 			return match, nil
 		}
 		// No salted-ID fallback: content match only (see above).
-		return "", fieldErr("published thread %q cannot be rebased", ref)
+		return "", beatsErr("published thread %q cannot be rebased", ref)
 	}
 	for i, b := range pub.Beats {
 		if len(b.Participants) != len(cand.Beats[i].CharacterRefs) {
-			return candDetail{}, fieldErr("published participant shape")
+			return candDetail{}, beatsErr("published participant shape")
 		}
 		for j, p := range b.Participants {
 			ref, err := mapChar(p)
@@ -1561,7 +1569,7 @@ func publishedDetailToCandidate(pub PublishedDetail, reg detailRegistry) (candDe
 				ok = count == 1
 			}
 			if !ok {
-				return candDetail{}, fieldErr("published thread link beat cannot be rebased")
+				return candDetail{}, beatsErr("published thread link beat cannot be rebased")
 			}
 			cand.ThreadLinks[i].BeatRef = mapped
 		}
@@ -1587,21 +1595,21 @@ func parsePublishedDetail(analysisID string, reg detailRegistry, doc *ingest.Doc
 	var counts evidence.Counts
 	var pub PublishedDetail
 	if err := jsonv2.Unmarshal(raw, &pub, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return empty, emptyCand, counts, fieldErr("malformed published detail")
+		return empty, emptyCand, counts, beatsErr("malformed published detail")
 	}
 	if pub.Through != effectiveThrough {
-		return empty, emptyCand, counts, fieldErr("published detail through does not match caller effective through")
+		return empty, emptyCand, counts, beatsErr("published detail through does not match caller effective through")
 	}
 	if reg.parent == nil {
 		if pub.Parent != nil {
-			return empty, emptyCand, counts, fieldErr("published detail parent does not match caller")
+			return empty, emptyCand, counts, beatsErr("published detail parent does not match caller")
 		}
 	} else if pub.Parent == nil || pub.Parent.ID != reg.parent.ID || pub.Parent.Source != reg.parent.Source ||
 		pub.Parent.Title != reg.parent.Title || pub.Parent.Kind != reg.parent.Kind ||
 		pub.Parent.Importance != reg.parent.Importance || pub.Parent.Chapter != reg.parent.Chapter ||
 		pub.Parent.RevealChapter != reg.parent.RevealChapter ||
 		pub.Parent.Key != parentContentKey(*reg.parent) {
-		return empty, emptyCand, counts, fieldErr("published detail parent does not match caller")
+		return empty, emptyCand, counts, beatsErr("published detail parent does not match caller")
 	}
 	// Overview thread links need their registry refs (beatN) for the
 	// strict rebuild; fill any missing ref from this caller's
@@ -1621,7 +1629,7 @@ func parsePublishedDetail(analysisID string, reg detailRegistry, doc *ingest.Doc
 	}
 	rawCand, err := json.Marshal(conv)
 	if err != nil {
-		return empty, emptyCand, counts, fieldErr("candidate rebuild")
+		return empty, emptyCand, counts, beatsErr("candidate rebuild")
 	}
 	parsed, cand2, counts2, err := parseDetailCandidate(analysisID, reg, doc, through, lo, hi, rawCand)
 	if err != nil {
@@ -1630,7 +1638,7 @@ func parsePublishedDetail(analysisID string, reg detailRegistry, doc *ingest.Doc
 	counts = counts2
 	if len(parsed.beats) != len(pub.Beats) || len(parsed.events) != len(pub.Events) ||
 		len(parsed.updates) != len(pub.ThreadUpdates) {
-		return empty, emptyCand, counts, fieldErr("published detail size mismatch")
+		return empty, emptyCand, counts, beatsErr("published detail size mismatch")
 	}
 	for i, pbPub := range pub.Beats {
 		pb := parsed.beats[i]
@@ -1640,18 +1648,18 @@ func parsePublishedDetail(analysisID string, reg detailRegistry, doc *ingest.Doc
 			!equalStringsForDetail(pb.charIDs, pbPub.CharacterIDs) ||
 			!equalStringsForDetail(pb.threadIDs, pbPub.ThreadIDs) ||
 			len(pb.chars) != len(pbPub.Participants) || len(pb.threads) != len(pbPub.ThreadRefs) {
-			return empty, emptyCand, counts, fieldErr("published detail beat id, anchor or refs mismatch")
+			return empty, emptyCand, counts, beatsErr("published detail beat id, anchor or refs mismatch")
 		}
 		for j, p := range pbPub.Participants {
 			c := pb.chars[j]
 			if p.Ref != c.Ref || p.ID != c.ID || p.Name != c.Name || p.FirstChapter != c.FirstChapter {
-				return empty, emptyCand, counts, fieldErr("published detail participant mismatch")
+				return empty, emptyCand, counts, beatsErr("published detail participant mismatch")
 			}
 		}
 		for j, t := range pbPub.ThreadRefs {
 			th := pb.threads[j]
 			if t.Ref != th.Ref || t.ID != th.ID || t.Title != th.Title || t.Chapter != th.Chapter {
-				return empty, emptyCand, counts, fieldErr("published detail thread ref mismatch")
+				return empty, emptyCand, counts, beatsErr("published detail thread ref mismatch")
 			}
 		}
 	}
@@ -1659,7 +1667,7 @@ func parsePublishedDetail(analysisID string, reg detailRegistry, doc *ingest.Doc
 		pe := parsed.events[i]
 		if pe.id != pePub.ID || pe.beatID != pePub.BeatID || pe.passage.Chapter != pePub.Chapter ||
 			anchorOf(pe.passage) != pePub.Anchor {
-			return empty, emptyCand, counts, fieldErr("published detail event id or anchor mismatch")
+			return empty, emptyCand, counts, beatsErr("published detail event id or anchor mismatch")
 		}
 	}
 	// Links: compare as sets over (thread, source, beat).
@@ -1668,12 +1676,12 @@ func parsePublishedDetail(analysisID string, reg detailRegistry, doc *ingest.Doc
 		derived[l.thread.ID+"\x00"+l.beatSource+"\x00"+l.beatID]++
 	}
 	if len(derived) != len(pub.ThreadLinks) {
-		return empty, emptyCand, counts, fieldErr("published thread link count mismatch")
+		return empty, emptyCand, counts, beatsErr("published thread link count mismatch")
 	}
 	for _, l := range pub.ThreadLinks {
 		k := l.ThreadID + "\x00" + l.BeatSource + "\x00" + l.BeatID
 		if derived[k] != 1 {
-			return empty, emptyCand, counts, fieldErr("published thread link mismatch")
+			return empty, emptyCand, counts, beatsErr("published thread link mismatch")
 		}
 		derived[k]--
 	}
@@ -1685,7 +1693,7 @@ func parsePublishedDetail(analysisID string, reg detailRegistry, doc *ingest.Doc
 		}
 		if pu.thread.ID != puPub.ThreadID || pu.cand.Status != puPub.Status ||
 			pu.resolvedChapter != puPub.ResolvedChapter || wantAnchor != puPub.Anchor {
-			return empty, emptyCand, counts, fieldErr("published thread update mismatch")
+			return empty, emptyCand, counts, beatsErr("published thread update mismatch")
 		}
 	}
 	return parsed, cand2, counts, nil
@@ -1713,17 +1721,17 @@ func transformDetail(analysisID string, reg detailRegistry, doc *ingest.Document
 	if published {
 		var pub PublishedDetail
 		if err := jsonv2.Unmarshal(raw, &pub, jsonv2.RejectUnknownMembers(true)); err != nil {
-			return nil, fieldErr("malformed published detail")
+			return nil, beatsErr("malformed published detail")
 		}
 		if reg.parent == nil {
 			if pub.Parent != nil {
-				return nil, fieldErr("published detail parent does not match caller")
+				return nil, beatsErr("published detail parent does not match caller")
 			}
 		} else if pub.Parent == nil || pub.Parent.Source != reg.parent.Source ||
 			pub.Parent.Title != reg.parent.Title || pub.Parent.Kind != reg.parent.Kind ||
 			pub.Parent.Importance != reg.parent.Importance || pub.Parent.Chapter != reg.parent.Chapter ||
 			pub.Parent.RevealChapter != reg.parent.RevealChapter {
-			return nil, fieldErr("published detail parent does not match caller")
+			return nil, beatsErr("published detail parent does not match caller")
 		}
 		conv, convErr := publishedDetailToCandidate(pub, reg)
 		if convErr != nil {
@@ -1731,7 +1739,7 @@ func transformDetail(analysisID string, reg detailRegistry, doc *ingest.Document
 		}
 		rawCand, mErr := json.Marshal(conv)
 		if mErr != nil {
-			return nil, fieldErr("candidate rebuild")
+			return nil, beatsErr("candidate rebuild")
 		}
 		parsed, cand, _, err = parseDetailCandidate(analysisID, reg, doc, through, lo, hi, rawCand)
 	} else {
@@ -1742,7 +1750,7 @@ func transformDetail(analysisID string, reg detailRegistry, doc *ingest.Document
 	}
 	out, err := json.Marshal(buildPublishedDetail(parsed, cand, effectiveThrough))
 	if err != nil {
-		return nil, fieldErr("published detail marshal")
+		return nil, beatsErr("published detail marshal")
 	}
 	return out, nil
 }

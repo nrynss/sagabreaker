@@ -325,11 +325,11 @@ type parsedContinuity struct {
 
 func continuityIDFor(analysisID, anchorToken string, passage *evidence.Passage, anchorOffset, ordinal int) (string, error) {
 	if strings.TrimSpace(analysisID) == "" || passage == nil || ordinal < 0 || anchorOffset < 0 {
-		return "", fieldErr("continuity id anchor inputs")
+		return "", continuityErr("continuity id anchor inputs")
 	}
 	norm, err := normalizedMatch(anchorToken)
 	if err != nil || norm == "" {
-		return "", fieldErr("continuity id anchor token")
+		return "", continuityErr("continuity id anchor token")
 	}
 	sum := identityHash(analysisID, "continuity",
 		fmt.Sprintf("%d:%d", passage.Chapter, passage.Normalized.Start+anchorOffset), norm)
@@ -527,6 +527,11 @@ func (g contGrounding) checkTextGrounded(text string) bool {
 	return true
 }
 
+// continuityErr attributes a continuity-stage validation failure to its stage.
+func continuityErr(format string, args ...any) error {
+	return stageFieldErr(ContinuityStageName, format, args...)
+}
+
 // parseContinuityCandidate validates a raw or rebased candidate.
 // Unlike beats/scenes it is filtering per finding (see the file
 // header): findings failing any gate are dropped and counted in
@@ -540,21 +545,21 @@ func parseContinuityCandidate(analysisID string, reg continuityRegistry, doc *in
 	var counts evidence.Counts
 	if doc == nil || strings.TrimSpace(analysisID) == "" || through < 1 || through > len(doc.Chapters) ||
 		lo < 1 || hi < lo || hi > through {
-		return empty, emptyCand, counts, fieldErr("document, limit or range")
+		return empty, emptyCand, counts, continuityErr("document, limit or range")
 	}
 	var cand candContinuity
 	if err := jsonv2.Unmarshal(raw, &cand, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return empty, emptyCand, counts, fieldErr("malformed continuity candidate")
+		return empty, emptyCand, counts, continuityErr("malformed continuity candidate")
 	}
 	if cand.Findings == nil {
-		return empty, emptyCand, counts, fieldErr("missing findings array")
+		return empty, emptyCand, counts, continuityErr("missing findings array")
 	}
 	if len(cand.Findings) > MaxContinuityFindings {
-		return empty, emptyCand, counts, fieldErr("continuity findings out of bounds")
+		return empty, emptyCand, counts, continuityErr("continuity findings out of bounds")
 	}
 	ground, err := buildContGrounding(doc, lo, hi, reg)
 	if err != nil {
-		return empty, emptyCand, counts, fieldErr("chapter normalization")
+		return empty, emptyCand, counts, continuityErr("chapter normalization")
 	}
 
 	resolve := func(quote string, chapter int, before, after string) *evidence.Passage {
@@ -873,12 +878,12 @@ func buildPublishedContinuity(parsed parsedContinuity, effectiveThrough int) Pub
 func publishedContinuityToCandidateRaw(pub PublishedContinuity) (candContinuity, error) {
 	var empty candContinuity
 	if pub.Findings == nil {
-		return empty, fieldErr("published continuity shape")
+		return empty, continuityErr("published continuity shape")
 	}
 	cand := candContinuity{Findings: make([]candFinding, 0, len(pub.Findings))}
 	for _, f := range pub.Findings {
 		if f.ID == "" || f.Participants == nil || f.CharacterIDs == nil {
-			return empty, fieldErr("published finding shape")
+			return empty, continuityErr("published finding shape")
 		}
 		cf := candFinding{
 			Key: f.LocalKey, Kind: f.Kind, Claim: f.Claim,
@@ -928,7 +933,7 @@ func publishedContinuityToCandidate(pub PublishedContinuity, reg continuityRegis
 		if count == 1 {
 			return match, nil
 		}
-		return "", fieldErr("published character %q cannot be rebased", ref)
+		return "", continuityErr("published character %q cannot be rebased", ref)
 	}
 	for i, f := range pub.Findings {
 		for j, p := range f.Participants {
@@ -955,10 +960,10 @@ func parsePublishedContinuity(analysisID string, reg continuityRegistry, doc *in
 	var counts evidence.Counts
 	var pub PublishedContinuity
 	if err := jsonv2.Unmarshal(raw, &pub, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return empty, emptyCand, counts, fieldErr("malformed published continuity")
+		return empty, emptyCand, counts, continuityErr("malformed published continuity")
 	}
 	if pub.Through != effectiveThrough {
-		return empty, emptyCand, counts, fieldErr("published continuity through does not match caller effective through")
+		return empty, emptyCand, counts, continuityErr("published continuity through does not match caller effective through")
 	}
 	conv, err := publishedContinuityToCandidateRaw(pub)
 	if err != nil {
@@ -966,7 +971,7 @@ func parsePublishedContinuity(analysisID string, reg continuityRegistry, doc *in
 	}
 	rawCand, err := json.Marshal(conv)
 	if err != nil {
-		return empty, emptyCand, counts, fieldErr("candidate rebuild")
+		return empty, emptyCand, counts, continuityErr("candidate rebuild")
 	}
 	parsed, cand2, counts2, err := parseContinuityCandidate(analysisID, reg, doc, through, lo, hi, rawCand)
 	if err != nil {
@@ -974,7 +979,7 @@ func parsePublishedContinuity(analysisID string, reg continuityRegistry, doc *in
 	}
 	counts = counts2
 	if len(parsed.findings) != len(pub.Findings) {
-		return empty, emptyCand, counts, fieldErr("published continuity size mismatch")
+		return empty, emptyCand, counts, continuityErr("published continuity size mismatch")
 	}
 	byKey := make(map[string]parsedFinding, len(parsed.findings))
 	for _, pf := range parsed.findings {
@@ -983,19 +988,19 @@ func parsePublishedContinuity(analysisID string, reg continuityRegistry, doc *in
 	for _, pfPub := range pub.Findings {
 		pf, ok := byKey[pfPub.LocalKey]
 		if !ok {
-			return empty, emptyCand, counts, fieldErr("published finding id or anchor mismatch")
+			return empty, emptyCand, counts, continuityErr("published finding id or anchor mismatch")
 		}
 		if pf.id != pfPub.ID || pfPub.Status != FindingTentative || pf.cand.Kind != pfPub.Kind ||
 			pf.cand.Claim != pfPub.Claim || pf.ordinal != indexOfFinding(pub, pfPub.LocalKey) ||
 			anchorOf(pf.passageA) != pfPub.AnchorA || anchorOf(pf.passageB) != pfPub.AnchorB ||
 			!equalStringSlices(pf.charIDs, pfPub.CharacterIDs) ||
 			len(pf.chars) != len(pfPub.Participants) {
-			return empty, emptyCand, counts, fieldErr("published finding id or anchor mismatch")
+			return empty, emptyCand, counts, continuityErr("published finding id or anchor mismatch")
 		}
 		for j, p := range pfPub.Participants {
 			pp := pf.chars[j]
 			if p.Ref != pp.Ref || p.ID != pp.ID || p.Name != pp.Name || p.FirstChapter != pp.FirstChapter {
-				return empty, emptyCand, counts, fieldErr("published finding participant mismatch")
+				return empty, emptyCand, counts, continuityErr("published finding participant mismatch")
 			}
 		}
 		// The published recollection flag is a cached derivation
@@ -1005,12 +1010,12 @@ func parsePublishedContinuity(analysisID string, reg continuityRegistry, doc *in
 		// recomputes the flag from current scenes spans.
 		if pf.altPassage == nil {
 			if pfPub.HasAlt || pfPub.AltText != "" {
-				return empty, emptyCand, counts, fieldErr("published finding alternative mismatch")
+				return empty, emptyCand, counts, continuityErr("published finding alternative mismatch")
 			}
 		} else {
 			if !pfPub.HasAlt || pfPub.AltText != pf.altText ||
 				anchorOf(pf.altPassage) != pfPub.AltAnchor {
-				return empty, emptyCand, counts, fieldErr("published finding alternative mismatch")
+				return empty, emptyCand, counts, continuityErr("published finding alternative mismatch")
 			}
 		}
 	}
@@ -1047,7 +1052,7 @@ func transformContinuity(analysisID string, reg continuityRegistry, doc *ingest.
 	if published {
 		var pub PublishedContinuity
 		if err := jsonv2.Unmarshal(raw, &pub, jsonv2.RejectUnknownMembers(true)); err != nil {
-			return nil, fieldErr("malformed published continuity")
+			return nil, continuityErr("malformed published continuity")
 		}
 		conv, convErr := publishedContinuityToCandidate(pub, reg)
 		if convErr != nil {
@@ -1055,7 +1060,7 @@ func transformContinuity(analysisID string, reg continuityRegistry, doc *ingest.
 		}
 		rawCand, mErr := json.Marshal(conv)
 		if mErr != nil {
-			return nil, fieldErr("candidate rebuild")
+			return nil, continuityErr("candidate rebuild")
 		}
 		parsed, _, _, err = parseContinuityCandidate(analysisID, reg, doc, through, lo, hi, rawCand)
 	} else {
@@ -1066,7 +1071,7 @@ func transformContinuity(analysisID string, reg continuityRegistry, doc *ingest.
 	}
 	out, err := json.Marshal(buildPublishedContinuity(parsed, effectiveThrough))
 	if err != nil {
-		return nil, fieldErr("published continuity marshal")
+		return nil, continuityErr("published continuity marshal")
 	}
 	return out, nil
 }

@@ -403,7 +403,7 @@ type parsedIllustrations struct {
 
 func illustrationIDFor(analysisID, kind, anchorToken string, passage *evidence.Passage, anchorOffset, ordinal int) (string, error) {
 	if strings.TrimSpace(analysisID) == "" || passage == nil || ordinal < 0 || anchorOffset < 0 {
-		return "", fieldErr("illustration id anchor inputs")
+		return "", illustrationsErr("illustration id anchor inputs")
 	}
 	prefix := "ill_"
 	if kind == store.IllustrationPortrait {
@@ -411,7 +411,7 @@ func illustrationIDFor(analysisID, kind, anchorToken string, passage *evidence.P
 	}
 	norm, err := normalizedMatch(anchorToken)
 	if err != nil || norm == "" {
-		return "", fieldErr("illustration id anchor token")
+		return "", illustrationsErr("illustration id anchor token")
 	}
 	sum := identityHash(analysisID, kind, fmt.Sprintf("%d:%d", passage.Chapter, passage.Normalized.Start+anchorOffset), norm)
 	out := prefix + sum[:32]
@@ -435,6 +435,12 @@ func illustrationAnchorLess(p, q *evidence.Passage) bool {
 	return p.Original.End < q.Original.End
 }
 
+// illustrationsErr attributes an illustrations-stage validation failure
+// to its stage.
+func illustrationsErr(format string, args ...any) error {
+	return stageFieldErr(IllustrationsStageName, format, args...)
+}
+
 // parseIllustrationsCandidate validates one raw or rebased candidate. It
 // filters per illustration (a bad drawing or an unresolvable quote drops
 // that illustration), keeps at most one scene per unit, and requires a
@@ -447,17 +453,17 @@ func parseIllustrationsCandidate(analysisID string, reg illustrationRegistry, do
 	var counts evidence.Counts
 	if doc == nil || strings.TrimSpace(analysisID) == "" || through < 1 || through > len(doc.Chapters) ||
 		lo < 1 || hi < lo || hi > through {
-		return empty, emptyCand, counts, fieldErr("document, limit or range")
+		return empty, emptyCand, counts, illustrationsErr("document, limit or range")
 	}
 	var cand candIllustrations
 	if err := jsonv2.Unmarshal(raw, &cand, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return empty, emptyCand, counts, fieldErr("malformed illustrations candidate")
+		return empty, emptyCand, counts, illustrationsErr("malformed illustrations candidate")
 	}
 	if cand.Scenes == nil || cand.Portraits == nil {
-		return empty, emptyCand, counts, fieldErr("missing illustration arrays")
+		return empty, emptyCand, counts, illustrationsErr("missing illustration arrays")
 	}
 	if len(cand.Scenes) > MaxSceneIllustrations || len(cand.Portraits) > MaxPortraitIllustrations {
-		return empty, emptyCand, counts, fieldErr("illustration counts out of bounds")
+		return empty, emptyCand, counts, illustrationsErr("illustration counts out of bounds")
 	}
 	units := illustrationUnitsInRange(doc, lo, hi)
 
@@ -565,7 +571,7 @@ func parseIllustrationsCandidate(analysisID string, reg illustrationRegistry, do
 			}
 		}
 		if len(missing) > 0 {
-			return empty, emptyCand, counts, fieldErr("missing scene for %s", strings.Join(missing, ", "))
+			return empty, emptyCand, counts, illustrationsErr("missing scene for %s", strings.Join(missing, ", "))
 		}
 	}
 
@@ -738,14 +744,14 @@ func buildPublishedIllustrations(parsed parsedIllustrations, effectiveThrough in
 func publishedIllustrationsToCandidateRaw(pub PublishedIllustrations) (candIllustrations, error) {
 	var empty candIllustrations
 	if pub.Scenes == nil || pub.Portraits == nil {
-		return empty, fieldErr("published illustrations shape")
+		return empty, illustrationsErr("published illustrations shape")
 	}
 	cand := candIllustrations{Scenes: make([]candIllustration, 0, len(pub.Scenes)), Portraits: make([]candIllustration, 0, len(pub.Portraits))}
 	convert := func(items []PublishedIllustration) ([]candIllustration, error) {
 		out := make([]candIllustration, 0, len(items))
 		for _, it := range items {
 			if it.ID == "" || it.LocalKey == "" {
-				return nil, fieldErr("published illustration shape")
+				return nil, illustrationsErr("published illustration shape")
 			}
 			out = append(out, candIllustration{
 				Key: it.LocalKey, Chapter: it.ChapterHint, Caption: it.Caption, SVG: it.SVG,
@@ -788,7 +794,7 @@ func publishedIllustrationsToCandidate(pub PublishedIllustrations, reg illustrat
 		if count == 1 {
 			return match, nil
 		}
-		return "", fieldErr("published character %q cannot be rebased", ref)
+		return "", illustrationsErr("published character %q cannot be rebased", ref)
 	}
 	for i, it := range pub.Portraits {
 		ref, err := mapChar(it.CharacterRef, it.CharacterName, it.FirstChapter)
@@ -813,10 +819,10 @@ func parsePublishedIllustrations(analysisID string, reg illustrationRegistry, do
 	var counts evidence.Counts
 	var pub PublishedIllustrations
 	if err := jsonv2.Unmarshal(raw, &pub, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return empty, emptyCand, counts, fieldErr("malformed published illustrations")
+		return empty, emptyCand, counts, illustrationsErr("malformed published illustrations")
 	}
 	if pub.Through != effectiveThrough || pub.RangeLo != lo || pub.RangeHi != hi {
-		return empty, emptyCand, counts, fieldErr("published illustrations through or range mismatch")
+		return empty, emptyCand, counts, illustrationsErr("published illustrations through or range mismatch")
 	}
 	conv, err := publishedIllustrationsToCandidateRaw(pub)
 	if err != nil {
@@ -824,7 +830,7 @@ func parsePublishedIllustrations(analysisID string, reg illustrationRegistry, do
 	}
 	rawCand, err := json.Marshal(conv)
 	if err != nil {
-		return empty, emptyCand, counts, fieldErr("candidate rebuild")
+		return empty, emptyCand, counts, illustrationsErr("candidate rebuild")
 	}
 	required := unitsFromPublished(pub.RequiredUnits)
 	parsed, _, counts2, err := parseIllustrationsCandidate(analysisID, reg, doc, through, lo, hi, portraits, required, rawCand)
@@ -834,11 +840,11 @@ func parsePublishedIllustrations(analysisID string, reg illustrationRegistry, do
 	counts = counts2
 	if len(parsed.scenes) != len(pub.Scenes) || len(parsed.portraits) != len(pub.Portraits) ||
 		len(parsed.required) != len(pub.RequiredUnits) {
-		return empty, emptyCand, counts, fieldErr("published illustrations size mismatch")
+		return empty, emptyCand, counts, illustrationsErr("published illustrations size mismatch")
 	}
 	for i, u := range pub.RequiredUnits {
 		if parsed.required[i].Lo != u.Lo || parsed.required[i].Hi != u.Hi {
-			return empty, emptyCand, counts, fieldErr("published illustrations required unit mismatch")
+			return empty, emptyCand, counts, illustrationsErr("published illustrations required unit mismatch")
 		}
 	}
 	compare := func(got []parsedIllustration, want []PublishedIllustration) error {
@@ -848,15 +854,15 @@ func parsePublishedIllustrations(analysisID string, reg illustrationRegistry, do
 			if g.id != w.ID || g.kind != w.Kind || g.cand.Key != w.LocalKey ||
 				g.passage.Chapter != w.Chapter || anchorOf(g.passage) != w.Anchor ||
 				g.svg != w.SVG || g.cand.Caption != w.Caption {
-				return fieldErr("published illustration mismatch")
+				return illustrationsErr("published illustration mismatch")
 			}
 			if w.Kind == store.IllustrationPortrait {
 				if g.char == nil || g.char.Ref != w.CharacterRef || g.char.ID != w.CharacterID ||
 					g.char.Name != w.CharacterName || g.char.FirstChapter != w.FirstChapter {
-					return fieldErr("published illustration character mismatch")
+					return illustrationsErr("published illustration character mismatch")
 				}
 			} else if w.CharacterRef != "" || w.CharacterID != "" {
-				return fieldErr("published scene carries a character")
+				return illustrationsErr("published scene carries a character")
 			}
 		}
 		return nil
@@ -890,7 +896,7 @@ func transformIllustrations(analysisID string, reg illustrationRegistry, doc *in
 	if published {
 		var pub PublishedIllustrations
 		if err := jsonv2.Unmarshal(raw, &pub, jsonv2.RejectUnknownMembers(true)); err != nil {
-			return nil, fieldErr("malformed published illustrations")
+			return nil, illustrationsErr("malformed published illustrations")
 		}
 		conv, convErr := publishedIllustrationsToCandidate(pub, reg)
 		if convErr != nil {
@@ -898,7 +904,7 @@ func transformIllustrations(analysisID string, reg illustrationRegistry, doc *in
 		}
 		rawCand, mErr := json.Marshal(conv)
 		if mErr != nil {
-			return nil, fieldErr("candidate rebuild")
+			return nil, illustrationsErr("candidate rebuild")
 		}
 		parsed, _, _, err = parseIllustrationsCandidate(analysisID, reg, doc, through, lo, hi, portraits, unitsFromPublished(pub.RequiredUnits), rawCand)
 	} else {
@@ -909,7 +915,7 @@ func transformIllustrations(analysisID string, reg illustrationRegistry, doc *in
 	}
 	out, err := json.Marshal(buildPublishedIllustrations(parsed, effectiveThrough))
 	if err != nil {
-		return nil, fieldErr("published illustrations marshal")
+		return nil, illustrationsErr("published illustrations marshal")
 	}
 	return out, nil
 }
