@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -250,6 +251,9 @@ func TestProvisionStoredPublicAtlasZeroInference(t *testing.T) {
 	if _, err := f.api.atlas.atlas.RunContinuity(ctx, "publisher", pubAnalysis, pubSession, atlas.ContinuityRequest{RangeLo: 1, RangeHi: 3}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.api.atlas.atlas.RunIllustrations(ctx, "publisher", pubAnalysis, pubSession, atlas.IllustrationsRequest{RangeLo: 1, RangeHi: 3}); err != nil {
+		t.Fatal(err)
+	}
 	baseline := f.ft.count()
 
 	// Fresh reader: open, provision with start, read the atlas.
@@ -258,7 +262,7 @@ func TestProvisionStoredPublicAtlasZeroInference(t *testing.T) {
 	if prov.Extraction != "started" && prov.Extraction != "committed" {
 		t.Fatalf("provision start = %+v", prov)
 	}
-	out := f.waitStages(t, cookie, publicID, book.Session, prov.AnalysisID, "overview", "beats", "continuity")
+	out := f.waitStages(t, cookie, publicID, book.Session, prov.AnalysisID, "overview", "illustrations", "beats", "continuity")
 	if len(out.Overview.Characters) != 4 {
 		t.Fatalf("stored atlas characters = %+v, want the precomputed cast", out.Overview.Characters)
 	}
@@ -272,7 +276,7 @@ func TestProvisionStoredPublicAtlasZeroInference(t *testing.T) {
 	if again.AnalysisID != prov.AnalysisID || again.Created || again.Extraction != "committed" {
 		t.Fatalf("reload provision = %+v", again)
 	}
-	f.waitStages(t, cookie, publicID, book.Session, prov.AnalysisID, "overview", "beats", "continuity")
+	f.waitStages(t, cookie, publicID, book.Session, prov.AnalysisID, "overview", "illustrations", "beats", "continuity")
 	if f.ft.count() != baseline {
 		t.Fatalf("reload dispatched provider calls: %d != %d", f.ft.count(), baseline)
 	}
@@ -333,8 +337,8 @@ func TestProvisionBlockedExtractionQuestionCompletes(t *testing.T) {
 	if stagesByName(out.Stages)["overview"].Status != store.StageCommitted {
 		t.Fatalf("overview stage after unblock = %+v", out.Stages)
 	}
-	if delta := f.ft.count() - baseline; delta != 5 {
-		t.Fatalf("provider calls = %d, want 1 overview + 1 scenes + 1 beats + 1 continuity + 1 question", delta)
+	if delta := f.ft.count() - baseline; delta != 6 {
+		t.Fatalf("provider calls = %d, want 1 overview + 1 illustrations + 1 scenes + 1 beats + 1 continuity + 1 question", delta)
 	}
 	f.ft.setBlockOverview(nil)
 }
@@ -352,8 +356,8 @@ func TestProvisionPrivateOwnerAndNarrowedLimit(t *testing.T) {
 	if len(out.Overview.Characters) != 4 {
 		t.Fatalf("whole-work cast = %+v", out.Overview.Characters)
 	}
-	if delta := f.ft.count() - baseline; delta != 4 {
-		t.Fatalf("private extraction calls = %d, want 4 (overview, scenes, beats, continuity)", delta)
+	if delta := f.ft.count() - baseline; delta != 5 {
+		t.Fatalf("private extraction calls = %d, want 5 (overview, illustrations, scenes, beats, continuity)", delta)
 	}
 
 	// Narrow the same session through chapter 2 and re-provision:
@@ -502,8 +506,8 @@ func TestProvisionValidatedResidueRedispatches(t *testing.T) {
 	if len(out.Overview.Characters) != 4 {
 		t.Fatalf("reconciled cast = %+v", out.Overview.Characters)
 	}
-	if delta := f.ft.count() - baseline; delta != 3 {
-		t.Fatalf("validated overview replay + extra stages spent %d provider calls, want 3 (scenes + beats + continuity only)", delta)
+	if delta := f.ft.count() - baseline; delta != 4 {
+		t.Fatalf("validated overview replay + extra stages spent %d provider calls, want 4 (illustrations + scenes + beats + continuity only)", delta)
 	}
 	again := f.provision(t, f.cookie, f.workID, f.sessionID, `{"start":true}`, 200)
 	if again.Extraction != "committed" {
@@ -1311,7 +1315,7 @@ func TestGatePolicyMatrixPaidPosts(t *testing.T) {
 }
 
 // Step 3 (1): stages start automatically after overview commits in
-// scenes -> beats -> continuity order, 1 call each.
+// illustrations -> scenes -> beats -> continuity order, 1 call each.
 func TestProvisionRunsExtraStagesAfterOverview(t *testing.T) {
 	f := setupAtlas(t)
 	var order []string
@@ -1321,6 +1325,8 @@ func TestProvisionRunsExtraStagesAfterOverview(t *testing.T) {
 		switch {
 		case bytes.Contains(body, []byte("Extract a bounded overview")):
 			order = append(order, "overview")
+		case bytes.Contains(body, []byte("Draw from the supplied source only")):
+			order = append(order, "illustrations")
 		case bytes.Contains(body, []byte("Extract ordered scenes")):
 			order = append(order, "scenes")
 		case bytes.Contains(body, []byte("Extract finer story detail")):
@@ -1355,8 +1361,57 @@ func TestProvisionRunsExtraStagesAfterOverview(t *testing.T) {
 	mu.Lock()
 	gotOrder := strings.Join(order, ",")
 	mu.Unlock()
-	if gotOrder != "overview,scenes,beats,continuity" {
-		t.Fatalf("stage order = %q, want overview,scenes,beats,continuity", gotOrder)
+	if gotOrder != "overview,illustrations,scenes,beats,continuity" {
+		t.Fatalf("stage order = %q, want overview,illustrations,scenes,beats,continuity", gotOrder)
+	}
+}
+
+// T9.22 (#139): a fresh whole-book reading runs the illustrations stage in
+// the chain once and commits it; a second fresh reader replays it from the
+// shared public stage cache without a provider call.
+func TestProvisionChainRunsIllustrationsOnce(t *testing.T) {
+	f := setupAtlas(t)
+	publicID := f.makePublic(t)
+	var illustrationCalls atomic.Int64
+	f.ft.setHandler(func(body []byte) string {
+		if bytes.Contains(body, []byte("Draw from the supplied source only")) {
+			illustrationCalls.Add(1)
+		}
+		return atlasFixtureHandler(body)
+	})
+	defer f.ft.setHandler(nil)
+
+	// First fresh reader: one overview and one illustrations dispatch.
+	book1, cookie1 := f.openWork(t, nil, publicID)
+	prov1 := f.provision(t, cookie1, publicID, book1.Session, `{"start":true}`, 201)
+	out := f.waitStages(t, cookie1, publicID, book1.Session, prov1.AnalysisID, "overview", "illustrations", "scenes", "beats", "continuity")
+	if got := stagesByName(out.Stages)["illustrations"].Status; got != store.StageCommitted {
+		t.Fatalf("illustrations stage = %q, want committed: %+v", got, out.Stages)
+	}
+	if n := illustrationCalls.Load(); n != 1 {
+		t.Fatalf("illustrations dispatched %d times, want once", n)
+	}
+	w := f.req(t, cookie1, "GET", fmt.Sprintf("/works/%s/sessions/%s/atlas/illustrations?analysis_id=%s", publicID, book1.Session, prov1.AnalysisID), "", 200, nil)
+	var drawn atlas.IllustrationsView
+	if err := json.Unmarshal(w.Body.Bytes(), &drawn); err != nil {
+		t.Fatal(err)
+	}
+	if len(drawn.Scenes) != 3 || len(drawn.Portraits) != 4 || !drawn.Complete {
+		t.Fatalf("drawn layer = %d scenes / %d portraits complete=%v, want 3/4 complete",
+			len(drawn.Scenes), len(drawn.Portraits), drawn.Complete)
+	}
+
+	// Second fresh reader: new session and analysis on the same public work;
+	// every batch replays from the stage cache, so no provider call is made.
+	book2, cookie2 := f.openWork(t, nil, publicID)
+	before := f.ft.count()
+	prov2 := f.provision(t, cookie2, publicID, book2.Session, `{"start":true}`, 201)
+	f.waitStages(t, cookie2, publicID, book2.Session, prov2.AnalysisID, "overview", "illustrations", "scenes", "beats", "continuity")
+	if delta := f.ft.count() - before; delta != 0 {
+		t.Fatalf("second fresh reader spent %d provider calls, want 0", delta)
+	}
+	if n := illustrationCalls.Load(); n != 1 {
+		t.Fatalf("second reader dispatched illustrations (%d total), want the first reader's single call", n)
 	}
 }
 
@@ -1387,8 +1442,8 @@ func TestProvisionStartsExtraStagesForAlreadySavedOverview(t *testing.T) {
 	if by["beats"].Status != store.StageCommitted || by["continuity"].Status != store.StageCommitted {
 		t.Fatalf("extra stages did not commit after saved overview: %+v", out.Stages)
 	}
-	if delta := f.ft.count() - baseline; delta != 3 {
-		t.Fatalf("provider calls = %d, want 3 (whole-book scenes + beats + continuity)", delta)
+	if delta := f.ft.count() - baseline; delta != 4 {
+		t.Fatalf("provider calls = %d, want 4 (whole-book illustrations + scenes + beats + continuity)", delta)
 	}
 	// A second reader on a public copy with only the whole-book beats
 	// cache entry must still hit cache even though reader 1 had ch-1 detail.
@@ -1469,8 +1524,8 @@ func TestProvisionConcurrentAndSecondReaderShareExtraStages(t *testing.T) {
 
 	f.waitStages(t, c1, publicID, b1.Session, p1.AnalysisID, "overview", "beats", "continuity")
 	f.waitStages(t, c2, publicID, b2.Session, p2.AnalysisID, "overview", "beats", "continuity")
-	if delta := f.ft.count() - baseline; delta != 4 {
-		t.Fatalf("two concurrent readers spent %d provider calls, want 4 (1 per stage)", delta)
+	if delta := f.ft.count() - baseline; delta != 5 {
+		t.Fatalf("two concurrent readers spent %d provider calls, want 5 (1 per stage)", delta)
 	}
 
 	// Third reader after completion spends 0 calls.
@@ -1480,8 +1535,8 @@ func TestProvisionConcurrentAndSecondReaderShareExtraStages(t *testing.T) {
 	if len(out3.DetailBeats) != 1 || stagesByName(out3.Stages)["continuity"].Status != store.StageCommitted {
 		t.Fatalf("third reader stages = %+v", out3.Stages)
 	}
-	if delta := f.ft.count() - baseline; delta != 4 {
-		t.Fatalf("third reader spent extra calls: total=%d, want 4", delta)
+	if delta := f.ft.count() - baseline; delta != 5 {
+		t.Fatalf("third reader spent extra calls: total=%d, want 5", delta)
 	}
 }
 
@@ -1535,7 +1590,7 @@ func TestProvisionReadingLimitRespected(t *testing.T) {
 		t.Fatalf("limited session spent %d calls, want 1 (overview only)", delta)
 	}
 	by := stagesByName(out.Stages)
-	if by["beats"].Status != store.StagePending || by["continuity"].Status != store.StagePending {
+	if by["illustrations"].Status != store.StagePending || by["beats"].Status != store.StagePending || by["continuity"].Status != store.StagePending {
 		t.Fatalf("limited session ran extra stages: %+v", out.Stages)
 	}
 	for _, c := range out.Overview.Characters {
