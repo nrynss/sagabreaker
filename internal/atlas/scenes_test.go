@@ -750,6 +750,12 @@ func TestValidStoredScenesDropsDangling(t *testing.T) {
 		StartPassage: mkPassage(2, 40, 50), EndPassage: mkPassage(2, 60, 70),
 		Participants: []store.StoredSceneParticipant{{CharacterID: "char_teo", Role: "mention"}},
 	}
+	// A scene with no participants has nothing to dangle: it is a real
+	// verified range that names nobody in the cast, and it stays.
+	empty := store.StoredScene{
+		ID: "scene_empty", StartChapter: 3, EndChapter: 3,
+		StartPassage: mkPassage(3, 80, 90), EndPassage: mkPassage(3, 100, 110),
+	}
 	if len(validStoredScenes(Overview{Characters: []Character{{ID: "char_mina"}}}, store.StoredScenes{Scenes: []store.StoredScene{good}}).Scenes) != 1 {
 		t.Fatal("valid scene rejected")
 	}
@@ -758,19 +764,20 @@ func TestValidStoredScenesDropsDangling(t *testing.T) {
 		t.Fatal("scene with dangling participant accepted")
 	}
 	stored := store.StoredScenes{
-		Scenes: []store.StoredScene{good, dangling},
+		Scenes: []store.StoredScene{good, dangling, empty},
 		Relations: []store.StoredRelation{
 			{ID: "rel_ok", FromCharacterID: "char_mina", ToCharacterID: "char_lucia", Kind: "ally", Direction: "mutual", SceneID: "scene_good", Chapter: 1},
 			{ID: "rel_dangling_party", FromCharacterID: "char_mina", ToCharacterID: "char_teo", Kind: "ally", Direction: "mutual", Chapter: 1},
 			{ID: "rel_dangling_scene", FromCharacterID: "char_mina", ToCharacterID: "char_lucia", Kind: "enemy", Direction: "mutual", SceneID: "scene_bad", Chapter: 2},
+			{ID: "rel_empty", FromCharacterID: "char_mina", ToCharacterID: "char_lucia", Kind: "kin", Direction: "mutual", SceneID: "scene_empty", Chapter: 3},
 		},
 	}
 	filtered := validStoredScenes(ov, stored)
-	if len(filtered.Scenes) != 1 || filtered.Scenes[0].ID != "scene_good" {
-		t.Fatalf("filtered scenes = %+v, want only scene_good", filtered.Scenes)
+	if len(filtered.Scenes) != 2 || filtered.Scenes[0].ID != "scene_good" || filtered.Scenes[1].ID != "scene_empty" {
+		t.Fatalf("filtered scenes = %+v, want scene_good and scene_empty", filtered.Scenes)
 	}
-	if len(filtered.Relations) != 1 || filtered.Relations[0].ID != "rel_ok" {
-		t.Fatalf("filtered relations = %+v, want only rel_ok", filtered.Relations)
+	if len(filtered.Relations) != 2 || filtered.Relations[0].ID != "rel_ok" || filtered.Relations[1].ID != "rel_empty" {
+		t.Fatalf("filtered relations = %+v, want rel_ok and rel_empty", filtered.Relations)
 	}
 	// Overlapping stored scenes: the later one drops.
 	overlap := good
@@ -927,7 +934,7 @@ func TestPublishedScenesTamperRejected(t *testing.T) {
 		t.Fatalf("projections = %d %v", len(projections), err)
 	}
 	good := projections[0].Projection
-	if _, _, _, err := parsePublishedScenes(analysisID, reg, doc, 4, 0, 1, 4, good); err != nil {
+	if _, _, _, err := parsePublishedScenes(analysisID, reg, doc, 4, 0, 1, 4, false, good); err != nil {
 		t.Fatal("untampered projection rejected: ", err)
 	}
 	mutatePub := func(mutate func(p *PublishedScenes)) []byte {
@@ -943,17 +950,17 @@ func TestPublishedScenesTamperRejected(t *testing.T) {
 		return raw
 	}
 	tamperedKind := mutatePub(func(p *PublishedScenes) { p.Relations[0].Kind = "enemy" })
-	if _, _, _, err := parsePublishedScenes(analysisID, reg, doc, 4, 0, 1, 4, tamperedKind); err == nil {
+	if _, _, _, err := parsePublishedScenes(analysisID, reg, doc, 4, 0, 1, 4, false, tamperedKind); err == nil {
 		t.Fatal("tampered relation kind accepted by strict validation")
 	}
 	tamperedSceneID := mutatePub(func(p *PublishedScenes) { p.Scenes[0].ID = "scene_forged" })
-	if _, _, _, err := parsePublishedScenes(analysisID, reg, doc, 4, 0, 1, 4, tamperedSceneID); err == nil {
+	if _, _, _, err := parsePublishedScenes(analysisID, reg, doc, 4, 0, 1, 4, false, tamperedSceneID); err == nil {
 		t.Fatal("tampered scene ID accepted by strict validation")
 	}
 	invented := mutatePub(func(p *PublishedScenes) {
 		p.Scenes[0].Participants[0].Name = "Invented Person"
 	})
-	if _, err := transformScenes(analysisID, reg, doc, 4, 1, 4, 0, invented); err == nil {
+	if _, err := transformScenes(analysisID, reg, doc, 4, 1, 4, 0, false, invented); err == nil {
 		t.Fatal("invented-name participant rebased via its salted ID")
 	}
 }
@@ -1216,12 +1223,12 @@ func TestLateSceneCandidateRejectedUnderRestriction(t *testing.T) {
 		{ID: "char_x3", Name: "Teo", FirstChapter: 2},
 	}}
 	reg := buildSceneRegistry(ov, nil, nil)
-	if _, _, _, err := parseScenesCandidate("analysis-1", reg, doc, 4, 1, 4, []byte(whole)); err != nil {
+	if _, _, _, err := parseScenesCandidate("analysis-1", reg, doc, 4, 1, 4, false, []byte(whole)); err != nil {
 		t.Fatal("whole-work scenes candidate rejected", err)
 	}
 	// Under limit 2 the late scenes and relations are dropped (or the
 	// whole answer is refused); nothing from chapters 3-4 survives.
-	parsed, _, _, err := parseScenesCandidate("analysis-1", reg, doc, 2, 1, 2, []byte(whole))
+	parsed, _, _, err := parseScenesCandidate("analysis-1", reg, doc, 2, 1, 2, false, []byte(whole))
 	if err != nil {
 		if !errors.Is(err, ErrInvalid) {
 			t.Fatal(err)
@@ -1237,6 +1244,77 @@ func TestLateSceneCandidateRejectedUnderRestriction(t *testing.T) {
 		if r.passage.Chapter > 2 || r.from.FirstChapter > 2 || r.to.FirstChapter > 2 {
 			t.Fatalf("late relation accepted under restriction: %+v", r.cand)
 		}
+	}
+}
+
+// A scene whose quotes resolve but whose participants all fail grounding is
+// dropped in a one-call reading and kept when a long book is read in parts.
+func TestParticipantlessSceneKeptOnlyInParts(t *testing.T) {
+	doc, err := ingest.Parse(bellSource(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ov := Overview{Characters: []Character{
+		{ID: "char_x1", Name: "Lúcia Vale", FirstChapter: 1, Aliases: []Alias{{Name: "Wren"}}},
+		{ID: "char_x2", Name: "Mina", FirstChapter: 1},
+		{ID: "char_x3", Name: "Teo", FirstChapter: 2},
+	}}
+	reg := buildSceneRegistry(ov, nil, nil)
+	cand := wholeScenesCandidate()
+	cand.Scenes[0].Participants = []candParticipant{}
+	raw := mustJSONScenes(t, cand)
+	for _, tt := range []struct {
+		keep bool
+		want bool
+	}{{false, false}, {true, true}} {
+		parsed, _, _, err := parseScenesCandidate("analysis-1", reg, doc, 4, 1, 4, tt.keep, []byte(raw))
+		if err != nil {
+			t.Fatalf("keep=%v: %v", tt.keep, err)
+		}
+		found := false
+		for _, sc := range parsed.scenes {
+			if sc.cand.Key != "s1" {
+				continue
+			}
+			found = true
+			if len(sc.participants) != 0 {
+				t.Fatalf("keep=%v: participants = %+v", tt.keep, sc.participants)
+			}
+		}
+		if found != tt.want {
+			t.Fatalf("keep=%v: s1 kept = %v, want %v", tt.keep, found, tt.want)
+		}
+	}
+}
+
+// A scene names a character only by a spelling-variant alias; the
+// participant is grounded through the alias, not dropped.
+func TestSceneParticipantGroundedBySpellingVariantAlias(t *testing.T) {
+	doc, err := ingest.Paste("Chapter I\nDuhshasana spoke to the court. The court was silent.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ov := Overview{Characters: []Character{{
+		ID: "char_x", Name: "Dussasana", FirstChapter: 1,
+		Aliases: []Alias{{Name: "Duhshasana"}},
+	}}}
+	reg := buildSceneRegistry(ov, nil, nil)
+	cand := candScenes{
+		Scenes: []candScene{{
+			Key: "s1", Location: "",
+			StartQuote: "Duhshasana spoke to the court.", StartChapter: 1,
+			EndQuote: "The court was silent.", EndChapter: 1,
+			Participants: []candParticipant{{CharacterRef: "char1", Role: "present"}},
+		}},
+		Relations: []candRelation{},
+	}
+	parsed, _, _, err := parseScenesCandidate("analysis-1", reg, doc, 1, 1, 1, false, []byte(mustJSONScenes(t, cand)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.scenes) != 1 || len(parsed.scenes[0].participants) != 1 ||
+		parsed.scenes[0].participants[0].char.ID != "char_x" {
+		t.Fatalf("spelling-variant participant not grounded: %+v", parsed.scenes)
 	}
 }
 

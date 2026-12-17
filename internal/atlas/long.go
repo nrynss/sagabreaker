@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"strings"
+	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/evidence"
@@ -132,6 +135,9 @@ func fromLongReply(doc *ingest.Document, through int, raw []byte) ([]byte, error
 		}
 		out.Characters = append(out.Characters, n)
 	}
+	// The model often leaves other_names empty. The text itself still
+	// spells some names two ways, so join those deterministically.
+	addSpellingVariants(doc, through, out.Characters)
 	for _, e := range in.Events {
 		b := candBeat{Key: e.Key, Title: e.Title, Kind: e.Kind, Quote: e.Quote, CharacterKeys: []string{}, ThreadKeys: []string{}}
 		seen := map[string]bool{}
@@ -153,51 +159,215 @@ func fromLongReply(doc *ingest.Document, through int, raw []byte) ([]byte, error
 	return json.Marshal(out)
 }
 
+// mention is one verified occurrence of a name: the evidence candidate that
+// leads the checker to it, and the source's own spelling of the name.
+type mention struct {
+	evidence.Candidate
+	Name string
+}
+
 // firstMention returns the first sentence inside the limit that holds name,
 // with whatever is needed to lead the evidence check to that very place.
 // Chapter headings do not count.
 func firstMention(doc *ingest.Document, through int, name string) (evidence.Candidate, bool) {
+	m, ok := firstMentionIn(doc, through, name, false)
+	return m.Candidate, ok
+}
+
+// firstMentionFold is firstMention with case folded: the name matches
+// whatever its case, and the source's spelling of it is returned. A chapter
+// whose lowercased text changes length is skipped, so offsets stay original.
+func firstMentionFold(doc *ingest.Document, through int, name string) (evidence.Candidate, string, bool) {
+	m, ok := firstMentionIn(doc, through, name, true)
+	return m.Candidate, m.Name, ok
+}
+
+func firstMentionIn(doc *ingest.Document, through int, name string, foldText bool) (mention, bool) {
 	needle, err := ingest.Normalize(strings.TrimSpace(name))
 	if err != nil || needle.Value == "" {
-		return evidence.Candidate{}, false
+		return mention{}, false
 	}
+	fold := func(s string) string {
+		if foldText {
+			return strings.ToLower(s)
+		}
+		return s
+	}
+	needle.Value = fold(needle.Value)
 	for _, ch := range doc.Chapters[:through] {
 		text, err := doc.Normalize(ch.Range)
 		if err != nil {
-			return evidence.Candidate{}, false
+			return mention{}, false
+		}
+		hay := fold(text.Value)
+		if len(hay) != len(text.Value) {
+			continue
 		}
 		body := 0
 		if title, err := ingest.Normalize(ch.Title); err == nil && title.Value != "" {
-			if i := strings.Index(text.Value, title.Value); i >= 0 && i <= mentionBytes {
-				body = i + len(title.Value)
+			heading := fold(title.Value)
+			if i := strings.Index(hay, heading); i >= 0 && i <= mentionBytes {
+				body = i + len(heading)
 			}
 		}
 		for from := body; ; {
-			i := strings.Index(text.Value[from:], needle.Value)
+			i := strings.Index(hay[from:], needle.Value)
 			if i < 0 {
 				break
 			}
 			at := from + i
 			from = at + len(needle.Value)
-			if !wholeWord(text.Value, at, from) {
+			if !wholeWord(hay, at, from) {
 				continue
 			}
-			start, end := sentence(text.Value, body, at, from)
+			start, end := sentence(hay, body, at, from)
 			quote := text.Value[start:end]
-			before := strings.TrimSpace(text.Value[wordStart(text.Value, max(body, start-100), start):start])
-			after := strings.TrimSpace(text.Value[end:wordEnd(text.Value, min(len(text.Value), end+100), end)])
+			before := strings.TrimSpace(text.Value[wordStart(hay, max(body, start-100), start):start])
+			after := strings.TrimSpace(text.Value[end:wordEnd(hay, min(len(hay), end+100), end)])
 			for _, c := range []evidence.Candidate{
 				{Quote: quote, Chapter: ch.Ordinal},
 				{Quote: quote, Chapter: ch.Ordinal, Before: before, After: after},
 			} {
 				res, err := evidence.Resolve(doc, through, c)
 				if err == nil && res.Status == evidence.Exact && res.Passage.Chapter == ch.Ordinal && res.Passage.Normalized.Start == start {
-					return c, true
+					return mention{Candidate: c, Name: text.Value[at:from]}, true
 				}
 			}
 		}
 	}
-	return evidence.Candidate{}, false
+	return mention{}, false
+}
+
+// maxSpellingVariants bounds the variants tried for one name.
+const maxSpellingVariants = 24
+
+// spellingPairs are the conservative romanization swaps tried one at a
+// time: s written with or without a following h (or as a doubled h plus
+// s), aspirated consonants written with or without h, and long vowels
+// written doubled or single. Each row is applied at every occurrence of
+// its first form.
+var spellingPairs = [][2]string{
+	{"hsh", "ss"}, {"ss", "hsh"},
+	{"sh", "s"}, {"s", "sh"},
+	{"ch", "c"}, {"th", "t"}, {"ph", "p"}, {"bh", "b"},
+	{"dh", "d"}, {"kh", "k"}, {"gh", "g"}, {"jh", "j"},
+	{"aa", "a"}, {"a", "aa"}, {"ii", "i"}, {"i", "ii"},
+	{"uu", "u"}, {"u", "uu"},
+}
+
+// spellingVariants returns conservative spelling variants of an already
+// normalized name: the same name without diacritics, with one romanization
+// swap, or with one doubled consonant collapsed. Nothing else is changed.
+func spellingVariants(name string) []string {
+	seen := map[string]bool{name: true}
+	var out []string
+	add := func(v string) {
+		if v == "" || seen[v] || len(out) >= maxSpellingVariants {
+			return
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	add(stripMarks(name))
+	for _, pair := range spellingPairs {
+		from, to := pair[0], pair[1]
+		for i := 0; i < len(name); {
+			j := strings.Index(name[i:], from)
+			if j < 0 {
+				break
+			}
+			at := i + j
+			add(name[:at] + to + name[at+len(from):])
+			i = at + len(from)
+		}
+	}
+	runes := []rune(name)
+	for i := 0; i+1 < len(runes); i++ {
+		if runes[i] == runes[i+1] {
+			add(string(runes[:i]) + string(runes[i+1:]))
+		}
+	}
+	return out
+}
+
+// stripMarks removes combining marks (accents, dots, macrons) after
+// canonical decomposition, so a name written with diacritics can meet the
+// source's plain spelling.
+func stripMarks(s string) string {
+	var b strings.Builder
+	for _, r := range norm.NFD.String(s) {
+		if unicode.Is(unicode.Mn, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return norm.NFC.String(b.String())
+}
+
+// addSpellingVariants joins each cast member to the spelling variants of
+// its name that the source itself uses. A variant is added only when it
+// occurs in the permitted text, when exactly one cast member could own it,
+// and when it is a personal name rather than a shared title. Its quote is
+// the first sentence holding it, verified exact like any other alias.
+func addSpellingVariants(doc *ingest.Document, through int, chars []candCharacter) {
+	owners := make(map[string]map[int]bool)
+	variants := make(map[string]map[int]bool)
+	perChar := make([][]string, len(chars))
+	for i, c := range chars {
+		// A character with no verified first mention is dropped later;
+		// it must not claim a variant from one that survives.
+		if c.FirstQuote == "" {
+			continue
+		}
+		for _, n := range append([]string{c.Name}, aliasNames(c)...) {
+			norm, err := normalizedMatch(n)
+			if err != nil || norm == "" {
+				continue
+			}
+			if owners[norm] == nil {
+				owners[norm] = map[int]bool{}
+			}
+			owners[norm][i] = true
+		}
+		if !personalName(c.Name) {
+			continue
+		}
+		base, err := normalizedMatch(c.Name)
+		if err != nil || base == "" {
+			continue
+		}
+		for _, v := range spellingVariants(base) {
+			if !personalName(v) {
+				continue
+			}
+			perChar[i] = append(perChar[i], v)
+			if variants[v] == nil {
+				variants[v] = map[int]bool{}
+			}
+			variants[v][i] = true
+		}
+	}
+	for i := range chars {
+		c := &chars[i]
+		for _, v := range perChar[i] {
+			if len(c.Aliases) >= maxAliases {
+				break
+			}
+			// A variant two members could own is never merged; one that
+			// is already a recorded name belongs to that record.
+			if len(variants[v]) != 1 || len(owners[v]) != 0 {
+				continue
+			}
+			m, display, ok := firstMentionFold(doc, through, v)
+			if !ok || display == "" {
+				continue
+			}
+			c.Aliases = append(c.Aliases, candAlias{
+				Name: display, Quote: m.Quote, Chapter: m.Chapter, Before: m.Before, After: m.After,
+			})
+			owners[v] = map[int]bool{i: true}
+		}
+	}
 }
 
 func wholeWord(s string, start, end int) bool {

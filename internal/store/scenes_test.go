@@ -215,6 +215,30 @@ func TestScenesRoundTripRolesReplayAndAsOfFold(t *testing.T) {
 	}
 }
 
+// A scene may record no participants (a long book read in parts can have a
+// verified range that names nobody in the cast), and a relation effective
+// from it stays valid.
+func TestScenesParticipantlessSceneKeepsItsRelation(t *testing.T) {
+	ctx := t.Context()
+	s, aid := scenesSetup(t)
+	rec := scenesRecordFixture()
+	rec.Scenes[1].Participants = nil
+	stored, err := s.UpsertScenes(ctx, "alice", aid, 0, 2, rec)
+	check(t, err)
+	if len(stored.Scenes) != 2 || len(stored.Scenes[1].Participants) != 0 {
+		t.Fatalf("participant-less scene not stored: %+v", stored.Scenes)
+	}
+	found := false
+	for _, r := range stored.Relations {
+		if r.ID == "rel_3" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("relation effective from a participant-less scene lost: %+v", stored.Relations)
+	}
+}
+
 func TestScenesRejectionsStoreNothing(t *testing.T) {
 	cases := []struct {
 		name   string

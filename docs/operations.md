@@ -3769,6 +3769,25 @@ kept passage is always the book's own text. t934 is now the running release (see
   the commands above with `sagabreaker:t933`, or `sagabreaker:t932` to go
   back before #131.
 
+### Recording Mahabharata rebuild costs
+
+The Mahabharata is more than 3.6M tokens, so its atlas stages are read in
+parts and a rebuild is the most expensive run we make. Record every rebuild
+here when it finishes, from the run's reported usage, never from an
+estimate. The first full build (2026-12-14) used **16.2M input tokens in
+total**.
+
+| Date | Stages rebuilt | Parts / calls | Input tokens | Output tokens | Notes |
+|---|---|---|---|---|---|
+| 2026-12-14 | all atlas stages | *(not recorded)* | 16.2M | *(not recorded)* | first full build |
+|  |  |  |  |  |  |
+
+The parts are stored as they finish, so a retry after a failed or reported
+part dispatches only what is missing; a fresh reader replays committed
+parts with no provider call. A rebuild after a cast change re-reads every
+part once per stage, so its input is roughly the book's token count times
+the number of stages rebuilt.
+
 ### Web checks run offline (2026-12-14)
 
 CI no longer has a web job: `npm test` stalled on GitHub until the 10-minute

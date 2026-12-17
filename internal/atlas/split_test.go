@@ -677,6 +677,110 @@ func TestScenesReadInParts(t *testing.T) {
 	}
 }
 
+// A part of a long book may return scenes whose quotes resolve but whose cast
+// names all fail grounding. They are kept, shown without a cast, and stored.
+func TestScenesPartKeepsParticipantlessScene(t *testing.T) {
+	base := scenesPartHandler(t)
+	rangeIn := regexp.MustCompile(`chapters (\d+)-(\d+) only`)
+	ft := &fakeTransport{handler: func(n int, body []byte) string {
+		if !bytes.Contains(body, []byte("Extract ordered scenes")) {
+			return base(n, body)
+		}
+		m := rangeIn.FindSubmatch(body)
+		if m == nil {
+			t.Error("scenes request has no range")
+			return "not json"
+		}
+		lo, _ := strconv.Atoi(string(m[1]))
+		if lo != 1 {
+			return base(n, body)
+		}
+		out := candScenes{Scenes: []candScene{}, Relations: []candRelation{}}
+		for _, sc := range wholeScenesCandidate().Scenes {
+			if sc.StartChapter >= 1 && sc.EndChapter <= 2 {
+				sc.Participants = []candParticipant{}
+				out.Scenes = append(out.Scenes, sc)
+			}
+		}
+		return mustJSONScenes(t, out)
+	}}
+	h := newSplitHarness(t, ft, analysis.SplitPolicy{CallTokens: 1, PartTokens: 400})
+	_, id, session := h.book(t, "reader", bellSource(t))
+	if _, err := h.svc.Run(t.Context(), "reader", id, session); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunScenes(t.Context(), "reader", id, session, ScenesRequest{RangeLo: 1, RangeHi: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Scenes) != 4 {
+		t.Fatalf("scenes = %d, want all four: %+v", len(res.Scenes), res.Scenes)
+	}
+	castless := 0
+	for _, sc := range res.Scenes {
+		if sc.StartChapter <= 2 {
+			castless++
+			if len(sc.Participants) != 0 {
+				t.Fatalf("part scene gained a cast: %+v", sc)
+			}
+		}
+	}
+	if castless != 2 {
+		t.Fatalf("participant-less scenes = %d, want 2", castless)
+	}
+}
+
+// A part that keeps fewer than half of what it returned is reported, not
+// committed silently. Its kept work stays stored, and a retry replays it.
+func TestScenesThinPartAlerts(t *testing.T) {
+	base := scenesPartHandler(t)
+	rangeIn := regexp.MustCompile(`chapters (\d+)-(\d+) only`)
+	thin := false
+	ft := &fakeTransport{handler: func(n int, body []byte) string {
+		if !bytes.Contains(body, []byte("Extract ordered scenes")) {
+			return base(n, body)
+		}
+		m := rangeIn.FindSubmatch(body)
+		if m == nil {
+			t.Error("scenes request has no range")
+			return "not json"
+		}
+		lo, _ := strconv.Atoi(string(m[1]))
+		if lo == 1 && !thin {
+			thin = true
+			good := wholeScenesCandidate().Scenes[0]
+			bad1, bad2 := good, good
+			bad1.Key, bad2.Key = "s1b", "s1c"
+			bad1.StartQuote = "No such sentence stands anywhere in this book."
+			bad2.StartQuote = "Another sentence that is not in this book."
+			return mustJSONScenes(t, candScenes{
+				Scenes: []candScene{good, bad1, bad2}, Relations: []candRelation{},
+			})
+		}
+		return base(n, body)
+	}}
+	h := newSplitHarness(t, ft, analysis.SplitPolicy{CallTokens: 1, PartTokens: 400})
+	_, id, session := h.book(t, "reader", bellSource(t))
+	if _, err := h.svc.Run(t.Context(), "reader", id, session); err != nil {
+		t.Fatal(err)
+	}
+	before := ft.count()
+	_, err := h.svc.RunScenes(t.Context(), "reader", id, session, ScenesRequest{RangeLo: 1, RangeHi: 4})
+	if err == nil || !strings.Contains(err.Error(), "scenes: kept 1 of 3 returned in part 1") {
+		t.Fatalf("thin part err = %v", err)
+	}
+	if n := ft.count() - before; n != 2 {
+		t.Fatalf("two parts took %d calls", n)
+	}
+	// The thin answer is not re-sent: a retry replays both committed parts.
+	if _, err := h.svc.RunScenes(t.Context(), "reader", id, session, ScenesRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+		t.Fatalf("retry after alert: %v", err)
+	}
+	if ft.count() != before+2 {
+		t.Fatalf("retry dispatched: %d calls", ft.count()-before)
+	}
+}
+
 // Part reading adds stage names; it never edits the ones already committed on
 // other books. A change here would move every stored cache key.
 func TestPartStagesDoNotChangeBaseKeys(t *testing.T) {

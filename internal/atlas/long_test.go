@@ -69,6 +69,77 @@ func TestLongReplyKeepsOnlyWhatTheTextHolds(t *testing.T) {
 	}
 }
 
+// The source spells two names two ways and the cast keeps one of each; the
+// deterministic pass joins them, with a quote from the source. A name that is
+// only a title gains nothing.
+func TestLongReplyAddsSpellingVariants(t *testing.T) {
+	source := "Chapter I\nDussasana spoke first. Duhshasana laughed. Sakuni smiled. Shakuni's teeth showed. The King sat apart.\n"
+	doc := longDoc(t, source)
+	answer := `{"characters":[
+	 {"key":"c1","name":"Dussasana","other_names":[]},
+	 {"key":"c2","name":"Sakuni","other_names":[]},
+	 {"key":"c3","name":"King","other_names":[]}],
+	 "events":[],"threads":[]}`
+	raw, err := fromLongReply(doc, 1, []byte(answer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := transformOverview("a", doc, 1, 0, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ov, _, _, err := parsePublished("a", doc, 1, 0, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliases := map[string][]string{}
+	for _, c := range ov.Characters {
+		for _, a := range c.Aliases {
+			aliases[c.Name] = append(aliases[c.Name], a.Name)
+		}
+	}
+	has := func(names []string, want string) bool {
+		for _, n := range names {
+			if n == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(aliases["Dussasana"], "Duhshasana") {
+		t.Fatalf("Duhshasana did not join Dussasana: %+v", aliases)
+	}
+	if !has(aliases["Sakuni"], "Shakuni") {
+		t.Fatalf("Shakuni did not join Sakuni: %+v", aliases)
+	}
+	if len(aliases["King"]) != 0 {
+		t.Fatalf("a title became an identity: %+v", aliases["King"])
+	}
+}
+
+// A spelling variant two cast members could own is never merged into one.
+func TestLongReplySkipsAmbiguousVariant(t *testing.T) {
+	source := "Chapter I\nSakuni spoke. Shakuni answered.\n"
+	doc := longDoc(t, source)
+	answer := `{"characters":[
+	 {"key":"c1","name":"Sakuni","other_names":[]},
+	 {"key":"c2","name":"Shakuni","other_names":[]}],
+	 "events":[],"threads":[]}`
+	raw, err := fromLongReply(doc, 1, []byte(answer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out candidate
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range out.Characters {
+		if len(c.Aliases) != 0 {
+			t.Fatalf("ambiguous variant merged into %q: %+v", c.Name, c.Aliases)
+		}
+	}
+}
+
 func TestFirstMentionStaysInsideTheLimit(t *testing.T) {
 	doc := longDoc(t, longSource)
 	if m, ok := firstMention(doc, 2, "Vyasa"); ok {
