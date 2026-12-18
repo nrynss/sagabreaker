@@ -82,18 +82,28 @@ type SelectedDetailRequest struct {
 	ParentBeatID string
 	RangeLo      int
 	RangeHi      int
+	// QuoteRuleRestated and MaxItems are optional beats request
+	// variations (issue #150): restate the quote rule at the end of the
+	// task text, and bound the beats accepted from the call. MaxItems 0
+	// means the stage default; both variations mark the stage key so a
+	// retry never replays the failed answer.
+	QuoteRuleRestated bool
+	MaxItems          int
 }
 
 // DetailRunRequest is what the promoter hands its runner. RangeLo/
 // RangeHi are the resolved explicit range, or zero when the runner
 // must resolve defaults from ParentBeatID at the session limit.
+// QuoteRuleRestated and MaxItems are passed through unchanged.
 type DetailRunRequest struct {
-	AnalysisID   string
-	SessionID    string
-	Chapter      int
-	ParentBeatID string
-	RangeLo      int
-	RangeHi      int
+	AnalysisID        string
+	SessionID         string
+	Chapter           int
+	ParentBeatID      string
+	RangeLo           int
+	RangeHi           int
+	QuoteRuleRestated bool
+	MaxItems          int
 }
 
 // DetailRunResult receipts a finished runner call: the durable stage
@@ -128,12 +138,16 @@ type DetailJob struct {
 	ParentBeatID  string `json:"parent_beat_id,omitempty"`
 	RangeLo       int    `json:"range_lo"`
 	RangeHi       int    `json:"range_hi"`
-	Status        string `json:"status"`
-	Stage         string `json:"stage,omitempty"`
-	StageJobID    string `json:"stage_job_id,omitempty"`
-	StageRevision int64  `json:"stage_revision,omitempty"`
-	FailureCode   string `json:"failure_code,omitempty"`
-	Revision      int64  `json:"revision"`
+	// Optional beats request variations, echoed from the request
+	// (omitted when unset).
+	QuoteRuleRestated bool   `json:"quote_rule_restated,omitempty"`
+	MaxItems          int    `json:"max_items,omitempty"`
+	Status            string `json:"status"`
+	Stage             string `json:"stage,omitempty"`
+	StageJobID        string `json:"stage_job_id,omitempty"`
+	StageRevision     int64  `json:"stage_revision,omitempty"`
+	FailureCode       string `json:"failure_code,omitempty"`
+	Revision          int64  `json:"revision"`
 
 	owner       string
 	fingerprint string
@@ -306,14 +320,19 @@ func rawSelection(req SelectedDetailRequest) (int, int) {
 }
 
 // detailFingerprint identifies a semantic detail request by its
-// effective selection only — resolved range and trimmed parent beat —
-// plus owner, analysis and the full session scope generation. The
-// raw Chapter encoding deliberately does not participate: chapter=2
-// and range 2–2 are the same request and converge on one job.
-func detailFingerprint(owner string, scope store.ReadingScope, analysisID string, lo, hi int, parentBeatID string) string {
+// effective selection only — resolved range, trimmed parent beat and the
+// normalized beats variations — plus owner, analysis and the full session
+// scope generation. The raw Chapter encoding deliberately does not
+// participate: chapter=2 and range 2–2 are the same request and converge
+// on one job. An explicit default item bound normalizes to the omitted
+// one, so it is the same request too.
+func detailFingerprint(owner string, scope store.ReadingScope, analysisID string, lo, hi int, parentBeatID string, quoteRuleRestated bool, maxItems int) string {
+	if maxItems >= store.MaxDetailBeats {
+		maxItems = 0
+	}
 	h := sha256.New()
 	for _, p := range []string{owner, analysisID, scope.CacheKey(),
-		fmt.Sprintf("%d:%d:%s", lo, hi, strings.TrimSpace(parentBeatID))} {
+		fmt.Sprintf("%d:%d:%t:%d:%s", lo, hi, quoteRuleRestated, maxItems, strings.TrimSpace(parentBeatID))} {
 		h.Write([]byte(p))
 		h.Write([]byte{0})
 	}
@@ -342,7 +361,8 @@ func (s *DetailService) Promote(ctx context.Context, owner string, scope store.R
 	if strings.TrimSpace(owner) == "" || strings.TrimSpace(scope.ID) == "" ||
 		strings.TrimSpace(scope.WorkID) == "" || scope.Owner != owner || scope.Revision < 1 ||
 		strings.TrimSpace(req.AnalysisID) == "" || strings.TrimSpace(key) == "" ||
-		len(key) > 256 || !utf8.ValidString(key) {
+		len(key) > 256 || !utf8.ValidString(key) ||
+		req.MaxItems < 0 || req.MaxItems > store.MaxDetailBeats {
 		return DetailJob{}, false, store.ErrInvalid
 	}
 	current, err := s.db.Scope(ctx, owner, scope.ID)
@@ -374,7 +394,7 @@ func (s *DetailService) Promote(ctx context.Context, owner string, scope store.R
 		return DetailJob{}, false, store.ErrInvalid
 	}
 	rawLo, rawHi := rawSelection(req)
-	rawFP := detailFingerprint(owner, scope, req.AnalysisID, rawLo, rawHi, req.ParentBeatID)
+	rawFP := detailFingerprint(owner, scope, req.AnalysisID, rawLo, rawHi, req.ParentBeatID, req.QuoteRuleRestated, req.MaxItems)
 	keyScope := owner + "\x00" + key
 
 	s.mu.Lock()
@@ -410,7 +430,7 @@ func (s *DetailService) Promote(ctx context.Context, owner string, scope store.R
 		s.mu.Unlock()
 		return DetailJob{}, false, err
 	}
-	fp := detailFingerprint(owner, scope, req.AnalysisID, lo, hi, req.ParentBeatID)
+	fp := detailFingerprint(owner, scope, req.AnalysisID, lo, hi, req.ParentBeatID, req.QuoteRuleRestated, req.MaxItems)
 	if existing, ok := s.byWork[fp]; ok && DetailTerminal(existing.Status) && existing.Status != DetailCommitted {
 		// Failed/uncertain jobs stay reachable by their own
 		// idempotency key above, but a new key starts a fresh job
@@ -447,7 +467,8 @@ func (s *DetailService) Promote(ctx context.Context, owner string, scope store.R
 		ID: ref, AnalysisID: req.AnalysisID, WorkID: scope.WorkID, SessionID: scope.ID,
 		ScopeRevision: scope.Revision, Through: scope.Through,
 		Chapter: req.Chapter, ParentBeatID: strings.TrimSpace(req.ParentBeatID),
-		RangeLo: lo, RangeHi: hi, Status: DetailQueued, Stage: detailStageFailureKind,
+		RangeLo: lo, RangeHi: hi, QuoteRuleRestated: req.QuoteRuleRestated, MaxItems: req.MaxItems,
+		Status: DetailQueued, Stage: detailStageFailureKind,
 		Revision: 1, owner: owner, fingerprint: fp, scope: scope, cancel: cancel,
 	}
 	s.byID[ref] = job
@@ -464,6 +485,7 @@ func (s *DetailService) Promote(ctx context.Context, owner string, scope store.R
 		s.run(runCtx, job, DetailRunRequest{
 			AnalysisID: req.AnalysisID, SessionID: scope.ID, Chapter: req.Chapter,
 			ParentBeatID: job.ParentBeatID, RangeLo: lo, RangeHi: hi,
+			QuoteRuleRestated: req.QuoteRuleRestated, MaxItems: req.MaxItems,
 		})
 	})
 	return queued, true, nil
@@ -494,7 +516,8 @@ func (s *DetailService) CommittedReplay(ctx context.Context, owner string, scope
 	if strings.TrimSpace(owner) == "" || strings.TrimSpace(scope.ID) == "" ||
 		strings.TrimSpace(scope.WorkID) == "" || scope.Owner != owner || scope.Revision < 1 ||
 		strings.TrimSpace(req.AnalysisID) == "" || strings.TrimSpace(key) == "" ||
-		len(key) > 256 || !utf8.ValidString(key) {
+		len(key) > 256 || !utf8.ValidString(key) ||
+		req.MaxItems < 0 || req.MaxItems > store.MaxDetailBeats {
 		return DetailJob{}, false, store.ErrInvalid
 	}
 	current, err := s.db.Scope(ctx, owner, scope.ID)
@@ -523,9 +546,9 @@ func (s *DetailService) CommittedReplay(ctx context.Context, owner string, scope
 	if verr != nil {
 		return DetailJob{}, false, nil
 	}
-	fp := detailFingerprint(owner, scope, req.AnalysisID, lo, hi, req.ParentBeatID)
+	fp := detailFingerprint(owner, scope, req.AnalysisID, lo, hi, req.ParentBeatID, req.QuoteRuleRestated, req.MaxItems)
 	rawLo, rawHi := rawSelection(req)
-	rawFP := detailFingerprint(owner, scope, req.AnalysisID, rawLo, rawHi, req.ParentBeatID)
+	rawFP := detailFingerprint(owner, scope, req.AnalysisID, rawLo, rawHi, req.ParentBeatID, req.QuoteRuleRestated, req.MaxItems)
 	keyScope := owner + "\x00" + key
 
 	s.mu.Lock()

@@ -118,7 +118,9 @@ func newAtlasAPI(db *store.Store, rd *reader.Reader, admission *analysis.Admissi
 			// never the background extraction class.
 			res, err := svc.RunDetail(ctx, owner, req.AnalysisID, req.SessionID, atlas.DetailRequest{
 				ParentBeatID: req.ParentBeatID, RangeLo: req.RangeLo, RangeHi: req.RangeHi,
-				Task: analysis.SelectedChapter,
+				Task:                   analysis.SelectedChapter,
+				BeatsQuoteRuleRestated: req.QuoteRuleRestated,
+				BeatsMaxItems:          req.MaxItems,
 			})
 			if err != nil {
 				return analysis.DetailRunResult{}, err
@@ -736,6 +738,26 @@ type detailCreateInput struct {
 	RangeLo       int    `json:"range_lo,omitempty"`
 	RangeHi       int    `json:"range_hi,omitempty"`
 	ScopeRevision int64  `json:"scope_revision"`
+	// Optional beats request variations (issue #150): nil keeps the
+	// default request. max_items, when present, must be 1..MaxDetailBeats.
+	QuoteRuleRestated *bool `json:"quote_rule_restated,omitempty"`
+	MaxItems          *int  `json:"max_items,omitempty"`
+}
+
+// beatsOptions validates and flattens the optional beats variations.
+// A present max_items outside 1..store.MaxDetailBeats is invalid; an
+// absent field (nil) means the stage default.
+func (in detailCreateInput) beatsOptions() (quoteRuleRestated bool, maxItems int, err error) {
+	if in.MaxItems != nil {
+		if *in.MaxItems < 1 || *in.MaxItems > store.MaxDetailBeats {
+			return false, 0, invalid
+		}
+		maxItems = *in.MaxItems
+	}
+	if in.QuoteRuleRestated != nil {
+		quoteRuleRestated = *in.QuoteRuleRestated
+	}
+	return quoteRuleRestated, maxItems, nil
 }
 
 // committedDetailFor is the silent probe behind the zero-inference
@@ -763,6 +785,10 @@ func (a *AtlasAPI) committedDetailFor(r *http.Request) (analysis.DetailJob, stor
 	if decode(raw, &in) != nil || in.ScopeRevision < 1 {
 		return analysis.DetailJob{}, store.ReadingScope{}, false
 	}
+	quoteRuleRestated, maxItems, err := in.beatsOptions()
+	if err != nil {
+		return analysis.DetailJob{}, store.ReadingScope{}, false
+	}
 	who := peekOwner(a.auth, r)
 	if who == "" {
 		return analysis.DetailJob{}, store.ReadingScope{}, false
@@ -774,6 +800,7 @@ func (a *AtlasAPI) committedDetailFor(r *http.Request) (analysis.DetailJob, stor
 	job, ok, err := a.detail.CommittedReplay(r.Context(), who, scope, analysis.SelectedDetailRequest{
 		AnalysisID: in.AnalysisID, Chapter: in.Chapter, ParentBeatID: in.ParentBeatID,
 		RangeLo: in.RangeLo, RangeHi: in.RangeHi,
+		QuoteRuleRestated: quoteRuleRestated, MaxItems: maxItems,
 	}, keys[0])
 	if err != nil || !ok {
 		return analysis.DetailJob{}, store.ReadingScope{}, false
@@ -833,6 +860,11 @@ func (a *AtlasAPI) createDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, invalid)
 		return
 	}
+	quoteRuleRestated, maxItems, err := in.beatsOptions()
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	who, scope, ok := a.sessionScope(w, r)
 	if !ok {
 		return
@@ -844,6 +876,7 @@ func (a *AtlasAPI) createDetail(w http.ResponseWriter, r *http.Request) {
 	job, _, err := a.detail.Promote(r.Context(), who, scope, analysis.SelectedDetailRequest{
 		AnalysisID: in.AnalysisID, Chapter: in.Chapter, ParentBeatID: in.ParentBeatID,
 		RangeLo: in.RangeLo, RangeHi: in.RangeHi,
+		QuoteRuleRestated: quoteRuleRestated, MaxItems: maxItems,
 	}, keys[0])
 	if errors.Is(err, analysis.ErrDetailConflict) {
 		_ = wire.WriteError(w, 409, "key_conflict", "This key already identifies a different detail request.", nil)

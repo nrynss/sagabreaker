@@ -261,6 +261,18 @@ and a selection — exactly one of:
 - `parent_beat_id` — expand that beat (range defaults are resolved
   by the atlas runner at the session limit).
 
+Optional beats request variations, for a retry after a reply whose quotes
+were unusable. Both change the stage key, so the retry never replays the
+failed answer from cache:
+
+- `quote_rule_restated` (bool, default `false`) — restates the quote rule
+  at the end of the task text: the quote must be a verbatim sentence from
+  the visible text, never a bare separator, and never moved into
+  `before`/`after`.
+- `max_items` (int, 1..40) — asks for at most that many beats. Beats past
+  the bound are cut together with their events and links. Omit it for the
+  stage default.
+
 Unknown fields (including any `through`) are rejected. The stage
 runs under **interactive admission** (`analysis.SelectedChapter`),
 so a reader opening a chapter jumps the extraction queue without
@@ -308,6 +320,7 @@ job snapshot body:
 { "id": "…", "analysis_id": "…", "work_id": "…", "session_id": "…",
   "scope_revision": 2, "through_chapter": 2,
   "chapter": 2, "range_lo": 2, "range_hi": 2,
+  "quote_rule_restated": true, "max_items": 20, // only when the request set them
   "status": "queued",           // queued|running|committed|failed|uncertain
   "stage": "beats", "stage_job_id": "…", "stage_revision": 4,
   "failure_code": "…",          // only on failure: uncertain|stale_scope|not_found|incomplete|output|too_long|canceled|failed

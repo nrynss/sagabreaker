@@ -3889,6 +3889,25 @@ parts with no provider call. A rebuild after a cast change re-reads every
 part once per stage, so its input is roughly the book's token count times
 the number of stages rebuilt.
 
+A failed beats part is retried with a request variation, never by repeating
+the identical request. `quote_rule_restated` restates the quote rule at the
+end of the task text, and `max_items` asks for fewer beats. Both change the
+stage key, so the retry cannot replay the failed answer from cache:
+
+```sh
+# WORK, SESSION, ANALYSIS and REV come from the atlas page / session scope;
+# 1224-2108 is the failed second beats part of 18 December.
+curl -sS -X POST "http://127.0.0.1:8080/works/WORK/sessions/SESSION/atlas/detail" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: beats-retry-1224-1' \
+  --data '{"analysis_id":"ANALYSIS","range_lo":1224,"range_hi":2108,
+           "scope_revision":REV,"quote_rule_restated":true,"max_items":20}'
+```
+
+`max_items` must be 1..40; omit either field for the default. If the app is
+not running, a Go harness can call `atlas.Service.RunDetail` with
+`DetailRequest{BeatsQuoteRuleRestated: true, BeatsMaxItems: 20}` directly.
+
 ### Web checks run offline (2026-12-14)
 
 CI no longer has a web job: `npm test` stalled on GitHub until the 10-minute

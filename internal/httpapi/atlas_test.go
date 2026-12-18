@@ -1161,3 +1161,104 @@ func readRestrictedOv(t *testing.T, f *atlasFixture, sessionID string) atlas.Ove
 	}
 	return *out.Overview
 }
+
+// detailTaskAndRegistry splits one recorded beats request into the task
+// text and the registry hash the stage key is built from.
+func detailTaskAndRegistry(t *testing.T, body string) (task, registry string) {
+	t.Helper()
+	var req struct {
+		Input string `json:"input"`
+	}
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		t.Fatal(err)
+	}
+	var in struct {
+		Task string `json:"task"`
+	}
+	if err := json.Unmarshal([]byte(req.Input), &in); err != nil {
+		t.Fatal(err)
+	}
+	head, reg, ok := strings.Cut(in.Task, "registry:")
+	if !ok {
+		t.Fatalf("task text has no registry marker: %q", in.Task)
+	}
+	return head, strings.TrimSpace(reg)
+}
+
+// The detail POST accepts the optional beats variations, passes them to
+// the atlas request (visible in the task text and the stage-key marker),
+// rejects an out-of-range bound with 400, and keeps the default body
+// unchanged.
+func TestAtlasDetailRequestOptions(t *testing.T) {
+	f := setupAtlas(t)
+	f.seedOverview(t, f.sessionID)
+
+	var mu sync.Mutex
+	var bodies []string
+	f.ft.setHandler(func(body []byte) string {
+		if bytes.Contains(body, []byte("Extract finer story detail")) {
+			mu.Lock()
+			bodies = append(bodies, string(body))
+			mu.Unlock()
+		}
+		return atlasFixtureHandler(body)
+	})
+	lastBody := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return bodies[len(bodies)-1]
+	}
+
+	// Default body: no variations in the task text or the job snapshot.
+	def := f.postDetail(t, f.sessionID, "opt-default",
+		fmt.Sprintf(`{"analysis_id":%q,"chapter":2,"scope_revision":1}`, f.analysisID), 202)
+	defJob := f.waitJob(t, f.sessionID, def.ID)
+	if defJob.Status != analysis.DetailCommitted {
+		t.Fatalf("default job = %+v", defJob)
+	}
+	defRaw, err := json.Marshal(defJob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(defRaw), "quote_rule_restated") || strings.Contains(string(defRaw), "max_items") {
+		t.Fatalf("default job snapshot carries option fields: %s", defRaw)
+	}
+	defTask, defReg := detailTaskAndRegistry(t, lastBody())
+	if strings.Contains(defTask, "Quote rule:") || strings.Contains(defTask, "Return at most") {
+		t.Fatalf("default task text carries variations: %q", defTask)
+	}
+
+	// The variations reach the atlas request: task text and key marker.
+	opt := f.postDetail(t, f.sessionID, "opt-bounded",
+		fmt.Sprintf(`{"analysis_id":%q,"chapter":2,"scope_revision":1,"quote_rule_restated":true,"max_items":2}`, f.analysisID), 202)
+	optJob := f.waitJob(t, f.sessionID, opt.ID)
+	if optJob.Status != analysis.DetailCommitted || !optJob.QuoteRuleRestated || optJob.MaxItems != 2 {
+		t.Fatalf("option job = %+v", optJob)
+	}
+	optTask, optReg := detailTaskAndRegistry(t, lastBody())
+	for _, want := range []string{
+		"Quote rule:",
+		"never move the quote into",
+		"Return at most 2 new beats.",
+	} {
+		if !strings.Contains(optTask, want) {
+			t.Fatalf("option task text missing %q: %q", want, optTask)
+		}
+	}
+	if optReg == defReg {
+		t.Fatalf("option request reused the default stage key: registry %q", optReg)
+	}
+	// The options are part of the request identity: the same key with a
+	// different bound is a conflict, not a replay.
+	f.postDetail(t, f.sessionID, "opt-bounded",
+		fmt.Sprintf(`{"analysis_id":%q,"chapter":2,"scope_revision":1,"quote_rule_restated":true,"max_items":3}`, f.analysisID), 409)
+
+	// A present max_items must be 1..MaxDetailBeats.
+	for _, bad := range []string{"0", "-1", strconv.Itoa(store.MaxDetailBeats + 1)} {
+		f.postDetail(t, f.sessionID, "opt-bad-"+bad,
+			fmt.Sprintf(`{"analysis_id":%q,"chapter":2,"scope_revision":1,"max_items":%s}`, f.analysisID, bad), 400)
+	}
+	// Strict decoding survives the new fields.
+	f.postDetail(t, f.sessionID, "opt-unknown",
+		fmt.Sprintf(`{"analysis_id":%q,"chapter":2,"scope_revision":1,"quote_rule":true}`, f.analysisID), 400)
+}

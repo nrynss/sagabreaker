@@ -878,14 +878,14 @@ func TestPublishedDetailTamperRejected(t *testing.T) {
 	invented := mutatePub(func(p *PublishedDetail) {
 		p.Beats[0].Participants[0].Name = "Invented Person"
 	})
-	if _, err := transformDetail(analysisID, reg, doc, 4, 1, 4, 0, invented); err == nil {
+	if _, err := transformDetail(analysisID, reg, doc, 4, 1, 4, 0, 0, invented); err == nil {
 		t.Fatal("invented-name participant rebased via its salted ID")
 	}
 	inventedThread := mutatePub(func(p *PublishedDetail) {
 		p.ThreadUpdates[0].ThreadTitle = "Invented thread"
 		p.Beats[0].ThreadRefs[0].Title = "Invented thread"
 	})
-	if _, err := transformDetail(analysisID, reg, doc, 4, 1, 4, 0, inventedThread); err == nil {
+	if _, err := transformDetail(analysisID, reg, doc, 4, 1, 4, 0, 0, inventedThread); err == nil {
 		t.Fatal("invented-name thread rebased via its salted ID")
 	}
 }
@@ -1407,7 +1407,7 @@ func TestDetailDropsSingleUnverifiedEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := buildRegistry(ovRes.Overview, nil, nil, nil)
-	_, _, candCounts, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, []byte(raw))
+	_, _, candCounts, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, 0, []byte(raw))
 	if err != nil || candCounts.Rejected != 1 {
 		t.Fatalf("parseDetailCandidate counts=%+v err=%v, want Rejected=1", candCounts, err)
 	}
@@ -1451,7 +1451,7 @@ func TestDetailDropsUnverifiedBeatAndCascades(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := buildRegistry(ovRes.Overview, nil, nil, nil)
-	_, candOut, candCounts, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, []byte(raw))
+	_, candOut, candCounts, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, 0, []byte(raw))
 	if err != nil || candCounts.Rejected != 1 {
 		t.Fatalf("parseDetailCandidate counts=%+v err=%v, want Rejected=1", candCounts, err)
 	}
@@ -1490,7 +1490,7 @@ func TestDetailDropsUnverifiedThreadUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := buildRegistry(ovRes.Overview, nil, nil, nil)
-	_, _, candCounts, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, []byte(raw))
+	_, _, candCounts, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, 0, []byte(raw))
 	if err != nil || candCounts.Rejected != 1 {
 		t.Fatalf("parseDetailCandidate counts=%+v err=%v, want Rejected=1", candCounts, err)
 	}
@@ -1527,7 +1527,7 @@ func TestDetailDropsAmbiguousQuote(t *testing.T) {
 		ThreadUpdates: []candThreadUpdate{},
 	}
 	raw := mustJSONDetail(t, cand)
-	parsed, candOut, counts, err := parseDetailCandidate("ana1", reg, doc, 2, 1, 2, []byte(raw))
+	parsed, candOut, counts, err := parseDetailCandidate("ana1", reg, doc, 2, 1, 2, 0, []byte(raw))
 	if err != nil {
 		t.Fatalf("ambiguous item should drop rather than reject all: %v", err)
 	}
@@ -1664,7 +1664,283 @@ func TestDetailUntidyLinkRefsReplayCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := buildRegistry(ovRes.Overview, stored.Beats, stored.Events, nil)
-	if _, _, _, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, []byte(raw)); err != nil {
+	if _, _, _, err := parseDetailCandidate(analysisID, reg, doc, 4, 1, 4, 0, []byte(raw)); err != nil {
 		t.Fatalf("replay of untidy link refs failed: %v", err)
+	}
+}
+
+// requestTask returns the task text of one recorded provider request
+// body: the request input is itself a JSON object carrying "task".
+func requestTask(t *testing.T, body string) string {
+	t.Helper()
+	var req struct {
+		Input string `json:"input"`
+	}
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		t.Fatal(err)
+	}
+	var in struct {
+		Task string `json:"task"`
+	}
+	if err := json.Unmarshal([]byte(req.Input), &in); err != nil {
+		t.Fatal(err)
+	}
+	return in.Task
+}
+
+// shapeADetailCandidate is the first failed Mahabharata reply shape
+// (issue #150): every quote and anchor is a bare comma. No item can be
+// verified, so the candidate records nothing.
+func shapeADetailCandidate() candDetail {
+	c := wholeDetailCandidate()
+	for i := range c.Beats {
+		c.Beats[i].Quote, c.Beats[i].Before, c.Beats[i].After = ",", ",", ","
+	}
+	c.Events[0].Quote, c.Events[0].Before = ",", ","
+	c.ThreadUpdates[0].Quote, c.ThreadUpdates[0].Before = ",", ","
+	return c
+}
+
+// shapeBDetailCandidate is the second failed reply shape: the quote was
+// moved into before/after with a leading ':'. db1-db3 name real book
+// text (one through "after"), db4 names text that is not in the book.
+func shapeBDetailCandidate() candDetail {
+	c := wholeDetailCandidate()
+	c.Beats[0].Quote, c.Beats[0].Before = ",", `:"On the final crossing of the Heron, exactly six passengers came home."`
+	c.Beats[1].Quote, c.Beats[1].After = ",", `:"On the final crossing of the Heron, exactly seven passengers came home."`
+	c.Beats[2].Quote, c.Beats[2].Before = ",", `:"The girl reached back to help her."`
+	c.Beats = append(c.Beats, candDetailBeat{
+		Key: "db4", Title: "A phantom beat", Kind: "other", Importance: "minor",
+		Chapter: 4, RevealChapter: 4, ChronologyChapter: 0,
+		CharacterRefs: []string{}, ThreadRefs: []string{},
+		Quote: ",", Before: `:"There was a phantom ship at the quay."`,
+	})
+	c.Events[0].Quote, c.Events[0].Before = ",", `:"On the final crossing of the Heron, exactly six passengers came home."`
+	c.ThreadUpdates[0].Quote, c.ThreadUpdates[0].Before = ",", `:"On the final crossing of the Heron, exactly six passengers came home."`
+	return c
+}
+
+func TestDetailAnchorRepairs(t *testing.T) {
+	cases := []struct {
+		name, quote, before, after string
+		want                       []string
+	}{
+		{"colon and quotes in before", ",", `:"Bhishma said,"`, "", []string{"Bhishma said,"}},
+		{"colon in after", "", "", `: "Mina opened the ferry office."`, []string{"Mina opened the ferry office."}},
+		{"usable quote is left alone", "real words", `:"other words"`, "", nil},
+		{"anchor without colon is not a quote", ",", "plain context", "", nil},
+		{"punctuation-only anchor is not a quote", ",", `:" , "`, "", nil},
+		{"same anchor twice is one candidate", ",", `:"Mina opened the ferry office."`, `:"Mina opened the ferry office."`, []string{"Mina opened the ferry office."}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := detailAnchorRepairs(tc.quote, tc.before, tc.after)
+			if len(got) != len(tc.want) {
+				t.Fatalf("repairs = %q, want %q", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("repairs = %q, want %q", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// Shape A: a reply of bare separators drops every item and fails the
+// stage as an output error, committing nothing.
+func TestDetailDropsReplyOfBareSeparators(t *testing.T) {
+	raw := mustJSONDetail(t, shapeADetailCandidate())
+	ft := &fakeTransport{handler: combinedHandler(t, raw)}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	snapBefore, err := h.db.Snapshot(ctx, "alice", analysisID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{RangeLo: 1, RangeHi: 4})
+	if !errors.Is(err, savant.ErrOutput) {
+		t.Fatalf("bare-separator reply err = %v, want savant.ErrOutput", err)
+	}
+	if !strings.Contains(err.Error(), "adds no beats") {
+		t.Fatalf("err = %v, want the empty-candidate error", err)
+	}
+	projections, err := h.db.StageProjections(ctx, "alice", analysisID, BeatsStageName, 0)
+	if err != nil || len(projections) != 0 {
+		t.Fatalf("bare-separator reply committed a beats stage: %v %v", projections, err)
+	}
+	snapAfter, err := h.db.Snapshot(ctx, "alice", analysisID)
+	if err != nil || snapAfter.Revision != snapBefore.Revision {
+		t.Fatalf("bare-separator reply moved snapshot revision %d -> %d", snapBefore.Revision, snapAfter.Revision)
+	}
+}
+
+// Shape B: a ':'-prefixed quote in an anchor is repaired and kept only
+// when it verifies exactly; an unverifiable one is dropped as before.
+func TestDetailRepairsQuoteMovedIntoAnchor(t *testing.T) {
+	raw := mustJSONDetail(t, shapeBDetailCandidate())
+	ft := &fakeTransport{handler: combinedHandler(t, raw)}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{RangeLo: 1, RangeHi: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantQuote := map[string]string{
+		"db1": "On the final crossing of the Heron, exactly six passengers came home.",
+		"db2": "On the final crossing of the Heron, exactly seven passengers came home.",
+		"db3": "The girl reached back to help her.",
+	}
+	if len(res.Detail.Beats) != len(wantQuote) {
+		t.Fatalf("beats = %+v, want the three verified repairs", res.Detail.Beats)
+	}
+	for _, b := range res.Detail.Beats {
+		if want, ok := wantQuote[b.LocalKey]; !ok || b.Quote != want {
+			t.Fatalf("beat %q quote = %q, want a verified repair %q", b.LocalKey, b.Quote, want)
+		}
+	}
+	// The published projection carries the repaired quote with no
+	// anchors: the ':'-prefixed originals are never stored.
+	proj, _, err := h.db.StageProjection(ctx, "alice", analysisID, BeatsStageName, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pub PublishedDetail
+	if err := json.Unmarshal(proj, &pub); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range pub.Beats {
+		if b.Before != "" || b.After != "" {
+			t.Fatalf("repaired beat %q kept unverified anchors: before=%q after=%q", b.LocalKey, b.Before, b.After)
+		}
+	}
+	if len(res.Detail.Events) != 1 || res.Detail.Events[0].Quote != wantQuote["db1"] {
+		t.Fatalf("event not repaired: %+v", res.Detail.Events)
+	}
+	if len(res.Detail.ThreadUpdates) != 1 || res.Detail.ThreadUpdates[0].EvidenceID == "" ||
+		res.Detail.ThreadUpdates[0].Passage == nil {
+		t.Fatalf("thread update not repaired: %+v", res.Detail.ThreadUpdates)
+	}
+	// Three repaired beats, the repaired event and update: five exact.
+	// The phantom anchor was a rejected attempt and never a kept quote,
+	// so it is absent above and adds nothing to the published counts.
+	if res.EvidenceCounts.Exact != 5 {
+		t.Fatalf("EvidenceCounts = %+v, want Exact=5", res.EvidenceCounts)
+	}
+	for _, b := range res.Detail.Beats {
+		if b.LocalKey == "db4" {
+			t.Fatalf("unverified repair kept: %+v", b)
+		}
+	}
+}
+
+// Option: restating the quote rule changes the task text and the stage
+// key, so the retry neither reuses nor poisons the failed answer's key.
+func TestDetailQuoteRuleRestatedChangesTaskAndKey(t *testing.T) {
+	ft := &fakeTransport{handler: combinedHandler(t, mustJSONDetail(t, wholeDetailCandidate()))}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{RangeLo: 1, RangeHi: 4}); err != nil {
+		t.Fatal(err)
+	}
+	baseCalls := ft.count()
+	baseTask := requestTask(t, ft.body(baseCalls-1))
+	if strings.Contains(baseTask, "Quote rule:") {
+		t.Fatalf("default task text already carries the retry rule: %q", baseTask)
+	}
+
+	res, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{
+		RangeLo: 1, RangeHi: 4, BeatsQuoteRuleRestated: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft.count() != baseCalls+1 || res.CacheHit {
+		t.Fatalf("quote-rule retry replayed the default key: calls=%d cacheHit=%v", ft.count(), res.CacheHit)
+	}
+	task := requestTask(t, ft.body(ft.count()-1))
+	if !strings.Contains(task, detailQuoteRule) {
+		t.Fatalf("task text does not carry the restated rule: %q", task)
+	}
+	if strings.Index(task, detailQuoteRule) < strings.Index(task, "Return new beats") {
+		t.Fatalf("restated rule is not at the end of the task text: %q", task)
+	}
+	// The retry's own key is stable: repeating it is a cache hit.
+	if _, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{
+		RangeLo: 1, RangeHi: 4, BeatsQuoteRuleRestated: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ft.count() != baseCalls+1 {
+		t.Fatalf("repeat of the quote-rule request dispatched again: calls=%d", ft.count())
+	}
+}
+
+// Option: a smaller item bound asks for fewer beats, cuts the rest (and
+// their events) before parsing, and gets its own stage key. A bound
+// outside 1..MaxDetailBeats is refused before any provider call.
+func TestDetailMaxItemsOption(t *testing.T) {
+	cand := wholeDetailCandidate()
+	cand.Events = append(cand.Events, candDetailEvent{
+		Key: "e2", BeatKey: "db3", Title: "The girl helps Mina aboard",
+		Quote: "The girl reached back to help her.", Chapter: 3,
+	})
+	ft := &fakeTransport{handler: combinedHandler(t, mustJSONDetail(t, cand))}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", bellSource(t))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	base, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{RangeLo: 1, RangeHi: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(base.Detail.Beats) != 3 || len(base.Detail.Events) != 2 {
+		t.Fatalf("base detail = %d beats, %d events; want 3/2", len(base.Detail.Beats), len(base.Detail.Events))
+	}
+	baseCalls := ft.count()
+	res, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{
+		RangeLo: 1, RangeHi: 4, BeatsMaxItems: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft.count() != baseCalls+1 || res.CacheHit {
+		t.Fatalf("bounded retry replayed the default key: calls=%d cacheHit=%v", ft.count(), res.CacheHit)
+	}
+	if len(res.Detail.Beats) != 2 || len(res.Detail.Events) != 1 {
+		t.Fatalf("bounded detail = %d beats, %d events; want 2/1 (db3 and its event cut)",
+			len(res.Detail.Beats), len(res.Detail.Events))
+	}
+	for _, b := range res.Detail.Beats {
+		if b.LocalKey != "db1" && b.LocalKey != "db2" {
+			t.Fatalf("bounded detail kept %q past the bound", b.LocalKey)
+		}
+	}
+	task := requestTask(t, ft.body(ft.count()-1))
+	if !strings.Contains(task, "Return at most 2 new beats.") {
+		t.Fatalf("bounded task text missing the item bound: %q", task)
+	}
+	before := ft.count()
+	if _, err := h.svc.RunDetail(ctx, "alice", analysisID, session, DetailRequest{
+		RangeLo: 1, RangeHi: 4, BeatsMaxItems: MaxDetailBeats + 1,
+	}); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("oversized bound err = %v, want store.ErrInvalid", err)
+	}
+	if ft.count() != before {
+		t.Fatalf("invalid bound dispatched a provider call: calls=%d", ft.count())
 	}
 }
