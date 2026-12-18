@@ -3900,8 +3900,11 @@ stage key, so the retry cannot replay the failed answer from cache:
 curl -sS -X POST "http://127.0.0.1:8080/works/WORK/sessions/SESSION/atlas/detail" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: beats-retry-1224-1' \
+  -b '__Host-saga_reader=READER_TOKEN' \
   --data '{"analysis_id":"ANALYSIS","range_lo":1224,"range_hi":2108,
            "scope_revision":REV,"quote_rule_restated":true,"max_items":20}'
+# The owner comes from the __Host-saga_reader (or account) cookie: without it
+# the endpoint mints a fresh anonymous owner and the existing session is a 404.
 ```
 
 `max_items` must be 1..40; omit either field for the default. If the app is
