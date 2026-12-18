@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, type Snippet } from 'svelte'
   import { BookOpen, Library, Play } from '@lucide/svelte'
+  import Voices from '../voices/Voices.svelte'
   import {
     OVERSIZE_TOKEN_ESTIMATE,
     estimateTokens,
@@ -192,6 +193,8 @@
         </figcaption>
       </figure>
     </section>
+
+    <Voices limit={3} more />
 
     <section class="savant" id="savant" aria-labelledby="savant-title">
       <div class="savant-panel">
@@ -453,6 +456,9 @@
     text-decoration: underline;
   }
   section + section {
+    border-top: 1px solid var(--line);
+  }
+  .savant {
     border-top: 1px solid var(--line);
   }
   .hero {

@@ -68,10 +68,10 @@ its scene) is too strict. Measure which before changing either.
 
 Built in T9.18: scenes, beats and continuity now read a long book in 2 parts
 (chapters 1–1223 and 1224–2108 for the Mahabharata), one at a time behind the
-input gate, and combine the checked results. Six calls are planned, about
-10.9M input tokens. What remains is the live run: open the deployed book as
-two fresh readers and record output tokens, time and the unchanged charge
-count.
+input gate, and combine the checked results. Done live on 17–18 December: 9
+calls and 16.0M input tokens (six planned; the second beats half failed twice
+and committed on a varied retry, #151), and later fresh readers replayed the
+atlas with no new call ([evaluation](evaluation.md#the-mahabharatas-later-stages-in-parts-t918)).
 
 ### Spoiler-safe merging of parts
 
@@ -91,7 +91,8 @@ on every book, and retry or flag a book that falls below a threshold.
 
 A failed or uncertain stage is retried only when a new reader opens the
 book; on 15 December we filled all 18 books by reopening them in rounds by
-hand. The server should retry a failed whole-book stage itself, a few times
+hand. Since #151 a failed part of a long book is retried with a variation
+inside the chain, but a failed whole-book stage still waits for a reader. The server should retry a failed whole-book stage itself, a few times
 with a pause between, and stop after a cap so a book that always fails does
 not keep calling Savant.
 
@@ -128,9 +129,9 @@ better fix.
 
 ### Keep the Savant page current
 
-`/savant` shows a snapshot written into the page on 15 December. Generate
-it from the database with a script at release time, or serve the same
-numbers from a cached endpoint.
+`/savant` shows a snapshot written into the page by hand (last on 18
+December). Generate it from the database with a script at release time, or
+serve the same numbers from a cached endpoint.
 
 ## Operations
 

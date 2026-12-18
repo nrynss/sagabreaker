@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { Library } from '@lucide/svelte'
+  import Voices from '../voices/Voices.svelte'
 
   onMount(() => {
     const previous = document.title
@@ -50,7 +51,7 @@
         },
         {
           title: 'An atlas that finishes on its own',
-          now: 'If a stage of the atlas fails, it is tried again only when someone next opens the book.',
+          now: 'A failed part of a long book is now retried with a different request, and every later reader shares the result. A failed whole-book stage is still tried again only when someone next opens the book.',
           next: 'The server will retry a failed stage by itself, a few times, so every book is complete without anyone waiting.',
         },
       ],
@@ -61,13 +62,13 @@
       items: [
         {
           title: 'The Mahabharata’s full atlas (T9.18)',
-          now: 'Scenes, detailed beats and continuity read the Mahabharata in 2 parts at a volume boundary (chapters 1–1223 and 1224–2108), one call at a time behind the 5M input gate. That is 6 calls in all and about 10.9M input tokens, the whole book once per stage. Output tokens and time: pending live run.',
-          next: 'A live run on the site will fill in output tokens and wall time, and confirm that a fresh reader replays the atlas with no Savant call. A failed part is retried alone; finished parts are kept.',
+          now: 'Scenes, detailed beats and continuity read the Mahabharata in 2 parts at a volume boundary (chapters 1–1223 and 1224–2108), one call at a time behind the 5M input gate. The live run took 9 calls and 16.0M input tokens: one half of the beats failed our quote checks twice and committed on a retry with a restated rule and fewer items.',
+          next: 'Fresh readers have opened the full atlas since with no new Savant call. A failed part is retried alone; finished parts are kept.',
         },
         {
           title: 'No spoilers when long books are combined',
           now: 'Two entries become one character only when they share a personal name, checked pairwise across the merged group. A shared title such as "Captain" is never enough, even when the whole book is open, and a chain of names cannot join its ends.',
-          next: 'The live Mahabharata run will show the combined cast and storyline.',
+          next: 'The live Mahabharata atlas combines 52 scenes from both halves under one cast of 20.',
         },
       ],
     },
@@ -88,6 +89,8 @@
         <a class="cta secondary" href="/savant">Savant in numbers</a>
       </div>
     </div>
+
+    <Voices />
 
     {#each groups as group}
       <section aria-labelledby={`${group.id}-title`}>
