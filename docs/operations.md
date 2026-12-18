@@ -3911,6 +3911,36 @@ curl -sS -X POST "http://127.0.0.1:8080/works/WORK/sessions/SESSION/atlas/detail
 not running, a Go harness can call `atlas.Service.RunDetail` with
 `DetailRequest{BeatsQuoteRuleRestated: true, BeatsMaxItems: 20}` directly.
 
+#### Automatic variation chain and clearing it
+
+The whole-book chain retries a failed part with those variations itself, in
+this fixed order: the default request (only while it has never failed for that
+edition and prompt version), then `quote_rule_restated` with `max_items: 20`,
+then with `max_items: 10`. Before dispatching a part it looks for a committed
+result under any of those variation keys for the same edition, scope, range,
+stage version and prompt version and replays it, so once any reader has built
+a part every later reader gets it with no call. An identical request that
+already failed is never sent again.
+
+When every variation has failed, readers stop retrying the part: it stays
+`failed` in the atlas (shown as unavailable) and no provider call is made.
+Clearing that state is a deliberate operator step. It advances the work's
+epoch, which only makes older failure records stop matching; it deletes no
+stage row, saved reply or billing record. Take a backup first, then, with the
+service running:
+
+```sh
+docker exec sagabreaker-sagabreaker-1 sagabreaker-corpus \
+  -root /opt/corpus-root -data-dir /data -owner corpus-publisher \
+  -edition mahabharata -execute -reset-part-variations
+# prints: edition=mahabharata cleared_part_variations work_id=… epoch=…
+```
+
+The next reader may then retry the chain (the default first, since the old
+failure records no longer match). `-edition` is repeatable; without it every
+edition in the manifest is reset and must already have an imported work in the
+corpus ledger.
+
 ### Web checks run offline (2026-12-14)
 
 CI no longer has a web job: `npm test` stalled on GitHub until the 10-minute

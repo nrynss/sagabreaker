@@ -273,6 +273,14 @@ failed answer from cache:
   the bound are cut together with their events and links. Omit it for the
   stage default.
 
+The whole-book chain applies the same variations automatically when a part
+fails: the default first (unless it already failed for the edition and prompt
+version), then `quote_rule_restated` with `max_items` 20, then 10. It replays
+a variation another reader already committed instead of calling again, and
+stops retrying a part once every variation has failed (an operator reset
+clears that record; see `operations.md`). A request that sets the fields
+itself is honored exactly and does not enter the automatic chain.
+
 Unknown fields (including any `through`) are rejected. The stage
 runs under **interactive admission** (`analysis.SelectedChapter`),
 so a reader opening a chapter jumps the extraction queue without

@@ -61,6 +61,9 @@ type StageJobInput struct {
 	RangeLo, RangeHi       int
 	RegistryHash           string
 	Through                int
+	// Variation names the optional request variation this row was created
+	// for; empty is the default request (#150 retry chain).
+	Variation string
 }
 
 const stageColumns = `j.id,j.analysis_id,j.stage,coalesce(j.cache_key,''),j.scope_key,j.session_id,
@@ -102,14 +105,14 @@ func (s *Store) CreateStageJob(ctx context.Context, owner string, in StageJobInp
 	}
 	err = s.insertOwned(ctx, `INSERT INTO analysis_jobs(id,analysis_id,stage,cache_key,scope_key,session_id,
 	owner_scope,stage_version,prompt_version,schema_name,schema_hash,model,range_lo,range_hi,registry_hash,
-	through_chapter,status)
-	SELECT ?,a.id,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending' FROM analyses a JOIN works w ON w.id=a.work_id
+	through_chapter,status,variation)
+	SELECT ?,a.id,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',? FROM analyses a JOIN works w ON w.id=a.work_id
 	WHERE a.id=? AND a.owner=? AND w.erasing=0
 	AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done')
 	ON CONFLICT(analysis_id,cache_key) DO NOTHING`,
 		key, in.Stage, in.CacheKey, in.ScopeKey, in.SessionID, in.OwnerScope, in.StageVersion,
 		in.PromptVersion, in.SchemaName, in.SchemaHash, in.Model, in.RangeLo, in.RangeHi,
-		in.RegistryHash, in.Through, in.AnalysisID, owner)
+		in.RegistryHash, in.Through, in.Variation, in.AnalysisID, owner)
 	if err != nil && err != ErrNotFound {
 		return StageJob{}, err
 	}
@@ -500,6 +503,74 @@ func (s *Store) StageKeyCommitted(ctx context.Context, key string) (bool, error)
 	 JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id
 	 WHERE j.cache_key=? AND j.revision IS NOT NULL AND w.erasing=0)`, key).Scan(&found)
 	return found, err
+}
+
+// StageKeyProjection returns a committed projection for key, if any analysis
+// holds one. The key pins the owner scope, so a private result is only ever
+// found by its own owner.
+func (s *Store) StageKeyProjection(ctx context.Context, key string) ([]byte, bool, error) {
+	var projection []byte
+	err := s.db.Reader().QueryRowContext(ctx, `SELECT j.projection FROM analysis_jobs j
+	 JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id
+	 WHERE j.cache_key=? AND j.revision IS NOT NULL AND j.projection IS NOT NULL AND w.erasing=0
+	 ORDER BY j.revision DESC LIMIT 1`, key).Scan(&projection)
+	if errors.Is(err, ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return projection, true, nil
+}
+
+// StageVariationFailed reports whether any analysis of work has a failed,
+// uncommitted row for these stage dimensions and request variation. Variation
+// is recorded per row, so a failure is recognised by edition (work), stage and
+// prompt version even when the registry or source hash later changes.
+func (s *Store) StageVariationFailed(ctx context.Context, workID, stage, stageVersion, promptVersion string, lo, hi int, variation string) (bool, error) {
+	var found bool
+	err := s.db.Reader().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM analysis_jobs j
+	 JOIN analyses a ON a.id=j.analysis_id JOIN works w ON w.id=a.work_id
+	 WHERE w.id=? AND j.stage=? AND j.stage_version=? AND j.prompt_version=?
+	 AND j.range_lo=? AND j.range_hi=? AND j.variation=? AND j.revision IS NULL
+	 AND j.status='failed' AND w.erasing=0
+	 AND NOT EXISTS(SELECT 1 FROM erase_operations eo WHERE eo.owner=a.owner AND eo.work_id=a.work_id AND eo.state<>'done'))`,
+		workID, stage, stageVersion, promptVersion, lo, hi, variation).Scan(&found)
+	return found, err
+}
+
+// PartVariationEpoch is the current operator reset generation of a work's
+// part-variation failures (0 when never reset).
+func (s *Store) PartVariationEpoch(ctx context.Context, workID string) (int64, error) {
+	var epoch int64
+	err := s.db.Reader().QueryRowContext(ctx, `SELECT epoch FROM part_variation_epoch WHERE work_id=?`, workID).Scan(&epoch)
+	if errors.Is(err, ErrNotFound) {
+		return 0, nil
+	}
+	return epoch, err
+}
+
+// BumpPartVariationEpoch deliberately clears the recorded part-variation
+// failures of one work by advancing its epoch: older failed rows no longer
+// match, and no stage row, saved reply or billing record is deleted. The work
+// must belong to owner.
+func (s *Store) BumpPartVariationEpoch(ctx context.Context, owner, workID string) (int64, error) {
+	if strings.TrimSpace(owner) == "" || strings.TrimSpace(workID) == "" {
+		return 0, ErrInvalid
+	}
+	var exists bool
+	if err := s.db.Reader().QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM works WHERE id=? AND owner=? AND erasing=0)`, workID, owner).Scan(&exists); err != nil {
+		return 0, err
+	}
+	if !exists {
+		return 0, ErrNotFound
+	}
+	if _, err := s.db.Writer().ExecContext(ctx, `INSERT INTO part_variation_epoch(work_id,epoch) VALUES(?,1)
+	 ON CONFLICT(work_id) DO UPDATE SET epoch=epoch+1`, workID); err != nil {
+		return 0, err
+	}
+	return s.PartVariationEpoch(ctx, workID)
 }
 
 // EarlierReplies returns the saved answers, newest first, that the same

@@ -278,6 +278,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	flags.Var(&only, "edition", "restrict to this edition id (repeatable)")
 	execute := flags.Bool("execute", false, "actually import (and, with -precompute, precompute)")
 	reindex := flags.Bool("reindex", false, "replace stored chapter/volume indexes for selected editions, then re-index")
+	resetVariations := flags.Bool("reset-part-variations", false, "clear recorded part-request variation failures for selected editions (advances their epoch; no stage row is deleted)")
 	precompute := flags.Bool("precompute", false, "run the overview stage for imported editions")
 	fixtureFlag := flags.Bool("fixture", false, "offline fixture provider: no network, no key")
 	budgetNanos := flags.Int64("budget-nanos", 0, "operator budget ceiling in USD nanodollars for precompute")
@@ -309,6 +310,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 	}
 	if *reindex && !*execute {
 		return errors.New("-reindex requires -execute: replacing a stored index is a write")
+	}
+	if *resetVariations && (!*execute || *reindex || *precompute) {
+		return errors.New("-reset-part-variations requires -execute and cannot be combined with -reindex or -precompute")
 	}
 	if *budgetNanos < 0 {
 		return errors.New("-budget-nanos must not be negative")
@@ -433,6 +437,24 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout 
 		return err
 	}
 	defer func() { _ = db.Close() }()
+
+	if *resetVariations {
+		// Deliberate operator step for the #150 variation chain: advance
+		// each selected edition's epoch so recorded failures stop matching.
+		// No stage row, saved reply or billing record is deleted.
+		for i := range plans {
+			p := &plans[i]
+			if !p.haveEntry || p.entry.WorkID == "" {
+				return fmt.Errorf("edition %s has no imported work in the ledger; nothing to reset", p.ed.ID)
+			}
+			epoch, err := db.BumpPartVariationEpoch(ctx, *owner, p.entry.WorkID)
+			if err != nil {
+				return fmt.Errorf("reset part variations for edition %s: %w", p.ed.ID, err)
+			}
+			fmt.Fprintf(stdout, "edition=%s cleared_part_variations work_id=%s epoch=%d\n", p.ed.ID, p.entry.WorkID, epoch)
+		}
+		return nil
+	}
 
 	var failures []string
 	for i := range plans {
