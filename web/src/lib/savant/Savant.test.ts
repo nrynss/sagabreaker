@@ -31,6 +31,8 @@ it('keeps the snapshot internally consistent', () => {
   for (const s of stages) expect(s.committed + s.refused + s.unknown).toBe(s.runs)
   expect(books).toHaveLength(19)
   expect(books.reduce((sum, b) => sum + b.sceneDrawings, 0)).toBe(totals.sceneDrawings)
+  // 20 portraits from earlier readings count in the total but not in any current reading.
+  expect(totals.portraitDrawings - books.reduce((sum, b) => sum + b.portraits, 0)).toBe(20)
   expect(totals.stageResultsCalled).toBeLessThan(totals.stageResults)
 })
 

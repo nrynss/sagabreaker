@@ -191,8 +191,11 @@
         <h2 id="books-title">The atlas of every public book</h2>
         <p>
           Counts for a whole-book reading. Every book has its overview, scenes, beats, continuity
-          and drawings saved; the Mahabharata&rsquo;s later stages read it in two halves. A zero
-          or a short drawings count is a stage that failed our checks and has not run again yet.
+          and drawings saved; the Mahabharata&rsquo;s later stages read it in two halves. The
+          Mahabharata has one scene drawing per parva, not per chapter. Anywhere else, a zero or a
+          short drawings count is a stage that failed our checks and has not run again yet.
+          Portraits are those in each book&rsquo;s current reading; 20 more from earlier
+          readings count in the total above.
         </p>
       </div>
       <!-- A scrolling table region must take keyboard focus so it can be scrolled. -->
@@ -499,7 +502,7 @@
     .tiles {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .tile:nth-child(3) {
+    .tile:nth-child(odd) {
       padding-left: 0;
       border-left: 0;
     }

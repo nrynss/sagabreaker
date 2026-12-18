@@ -29,7 +29,7 @@ A reader's atlas for long stories. You open a book, say how far you have read, a
 - **An atlas of the story.** Savant reads the whole book once per stage: the cast and main beats, then a drawing for every chapter and portraits of the main characters, the scenes and who was in them, detailed beats, and possible continuity slips. Every item carries a quote we check. Results are stored, so the next reader sees them at no cost.
 - **Spoiler limits that hold.** Under *Through chapter N*, Savant is sent only chapters 1 to N, and the atlas, drawings, recap and suggestions are held to the same limit. Drawings are hidden entirely under a limit, because a drawing made from the whole book may show what you have not reached.
 - **Books bigger than one call.** A text longer than one call is read in parts at volume boundaries, each part's quotes are checked against its own text, and the parts are combined. Two people are merged only if they share a real name, never a title such as "the King".
-- **Find phrase** lists every match for a word or name, with its chapter, searched locally with no Savant call.
+- **Find phrase** counts every match for a word or name and lists the first 50 with their chapters, searched locally with no Savant call.
 
 ## How hard we pushed the window
 
@@ -42,8 +42,9 @@ Savant's context window is 4,000,000 tokens. The Mahabharata (Kisari Mohan Gangu
 | 200k–1M | 43 | 21,012,555 |
 | 50k–200k | 175 | 20,218,608 |
 | under 50k | 112 | 2,256,632 |
+| no usage reported | 40 | – |
 
-**The largest calls.** 3,630,042 input tokens (a Mahabharata overview), 3,628,008 (each of three whole-Mahabharata questions on 14 December), 3,627,986 (a fourth question on 15 December). Every one of the 19 calls over 3M is the whole Mahabharata in a single request.
+**The largest calls.** 3,630,042 input tokens (a Mahabharata overview), 3,628,008 (each of three whole-Mahabharata questions on 14 December), 3,627,986 (a fourth question on 15 December). The other 40 calls ended without Savant reporting token counts, so their input is not counted anywhere in this report. Every one of the 19 calls over 3M is the whole Mahabharata in a single request.
 
 ### By book
 
@@ -129,7 +130,7 @@ Each row is one whole-book reading, as a new visitor sees it.
 | The Time Machine | 16 | 8 | 29 | 22 | 12 | 1 | 6 | 16 | 8 |
 | Treasure Island | 34 | 18 | 32 | 0 | 34 | 5 | 2 | 34 | 10 |
 
-Across the site, 1,375 stage results are stored and only 274 of them needed a Savant call; the other 80% were replayed from a saved answer. 406 readings have been opened by 308 readers. The drawings and quotes above are distinct ones: each reading gets its own copy of a shared result, so the raw tables hold 1,251 drawing rows and 34,870 evidence links.
+Across the site, 1,375 stage results are stored and only 274 of them needed a Savant call; the other 80% were replayed from a saved answer. 406 readings have been opened by 308 readers. The drawings and quotes above are distinct ones: each reading gets its own copy of a shared result, so the raw tables hold 1,251 drawing rows and 34,870 evidence links. The 200 distinct portraits include 20 from earlier readings; the table above shows the 180 in each book's current reading.
 
 ## Built with Savant
 
