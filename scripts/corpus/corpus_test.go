@@ -429,6 +429,31 @@ func TestReindexRequiresExecuteAndReplacesIndex(t *testing.T) {
 	}
 }
 
+func TestResetPartVariationsRequiresExecuteAndAdvancesEpoch(t *testing.T) {
+	data := []byte(tinyStory)
+	root := syntheticRoot(t, bellEdition(t, data, true, ""), data)
+	dataDir := filepath.Join(t.TempDir(), "data")
+	runErr(t, []string{"-root", root, "-data-dir", dataDir, "-reset-part-variations"}, nil, "-execute")
+	runOK(t, []string{"-root", root, "-data-dir", dataDir, "-edition", "the-bell-book", "-execute"}, nil)
+	out := runOK(t, []string{"-root", root, "-data-dir", dataDir, "-edition", "the-bell-book", "-execute", "-reset-part-variations"}, nil)
+	if !strings.Contains(out, "cleared_part_variations") || !strings.Contains(out, "epoch=1") {
+		t.Fatalf("reset output:\n%s", out)
+	}
+	out = runOK(t, []string{"-root", root, "-data-dir", dataDir, "-edition", "the-bell-book", "-execute", "-reset-part-variations"}, nil)
+	if !strings.Contains(out, "epoch=2") {
+		t.Fatalf("second reset did not advance the epoch:\n%s", out)
+	}
+	entry := readLedger(t, dataDir).Editions["the-bell-book"]
+	db, err := store.Open(t.Context(), dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if epoch, err := db.PartVariationEpoch(t.Context(), entry.WorkID); err != nil || epoch != 2 {
+		t.Fatalf("stored epoch = %d, %v; want 2", epoch, err)
+	}
+}
+
 func TestLedgerSaveOnlyWhenDirty(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "corpus-ledger.json")
 	led, err := loadLedger(path)

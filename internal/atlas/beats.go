@@ -2356,6 +2356,7 @@ func (s *Service) detailSpec(analysisID string, scope store.ReadingScope, reg de
 		Stage: stage, StageVersion: version, PromptVersion: prompts.BeatsVersion,
 		Schema: BeatsSchema(), Model: savant.Model, RangeLo: lo, RangeHi: hi,
 		RegistryHash:     analysis.RegistryHashOf(canonicalRegistryBytes(reg, lo, hi, opts)),
+		Variation:        opts.marker(),
 		EffectiveThrough: &effective,
 		Instructions:     prompts.Beats, Edition: scope.EditionHash, Source: source,
 		TaskText: registryTaskText(reg, lo, hi, opts),
@@ -2373,27 +2374,106 @@ func (s *Service) detailSpec(analysisID string, scope store.ReadingScope, reg de
 // each part against its own chapters. Finished parts are stored, so a retry
 // pays only for what is missing.
 func (s *Service) runDetailParts(v *reader.View, owner, analysisID string, reg detailRegistry, doc *ingest.Document, ov Overview, effective, throughResolved int, parts []stagePart, task analysis.Task, opts detailOptions) (DetailResult, error) {
-	specs := make([]analysis.Spec, len(parts))
-	for i, p := range parts {
-		specs[i] = s.detailSpec(analysisID, v.Scope(), reg, doc, throughResolved, effective,
-			p.Range.From, p.Range.To, p.Source, BeatsPartStage, BeatsPartVersion, task, opts)
-		specs[i].TaskText = partNote(i+1, len(parts), p.Span) + specs[i].TaskText
+	scope := v.Scope()
+	epoch, err := s.db.PartVariationEpoch(v.Context(), scope.WorkID)
+	if err != nil {
+		return DetailResult{}, err
 	}
+	// One ordered attempt list per part. An explicit request variation is
+	// honored exactly; the automatic chain applies to the default request.
+	lists := make([][]analysis.Spec, len(parts))
+	for i, p := range parts {
+		variations := variationsFor(BeatsPartStage)
+		if opts != (detailOptions{}) {
+			variations = []partVariation{{QuoteRuleRestated: opts.quoteRuleRestated, MaxItems: opts.maxItems}}
+		}
+		for _, variation := range variations {
+			spec := s.detailSpec(analysisID, scope, reg, doc, throughResolved, effective,
+				p.Range.From, p.Range.To, p.Source, BeatsPartStage, BeatsPartVersion, task, variation.options())
+			spec.TaskText = partNote(i+1, len(parts), p.Span) + spec.TaskText
+			// The row records the epoch-scoped variation, so an operator
+			// reset stops older failures matching without moving the key.
+			spec.Variation = variationKey(spec.Variation, epoch)
+			lists[i] = append(lists[i], spec)
+		}
+	}
+	choices := make([]partAvailability, len(parts))
+	var held []analysis.Spec
+	for i := range parts {
+		choice, err := s.choosePartAttempt(v.Context(), lists[i], 0, scope.WorkID, epoch)
+		if err != nil {
+			return DetailResult{}, err
+		}
+		choices[i] = choice
+		if choice.index >= 0 && !choice.committed {
+			held = append(held, lists[i][choice.index])
+		}
+	}
+	waiting, release, err := s.stages.HoldParts(v.Context(), held)
+	if err != nil {
+		return DetailResult{}, err
+	}
+	defer release()
+
 	var all parsedDetail
 	var counts evidence.Counts
 	var last analysis.Outcome
-	waiting, failures, err := s.runParts(v.Context(), specs, func(i int, out analysis.Outcome) error {
+	var failures []error
+	for i := range parts {
+		var out analysis.Outcome
+		var spec analysis.Spec
+		next := choices[i]
+		succeeded := false
+		var partFailures []error
+		for next.index >= 0 {
+			spec = lists[i][next.index]
+			if next.committed {
+				var replayed bool
+				out, replayed, err = s.stages.Replay(v.Context(), spec)
+				if err == nil && !replayed {
+					err = fmt.Errorf("committed result for variation %q was not replayable", spec.Variation)
+				}
+			} else {
+				out, err = s.stages.Run(v.Context(), spec)
+			}
+			if err == nil {
+				succeeded = true
+				break
+			}
+			partFailures = append(partFailures, fmt.Errorf("chapters %d to %d: %w", spec.RangeLo, spec.RangeHi, err))
+			if v.Context().Err() != nil {
+				return DetailResult{}, v.Context().Err()
+			}
+			if !errors.Is(err, savant.ErrOutput) && !errors.Is(err, savant.ErrFailed) &&
+				!errors.Is(err, savant.ErrTooLong) {
+				// A scope, admission or accounting error is not a variation
+				// outcome: another variation would repeat it.
+				return DetailResult{}, err
+			}
+			next, err = s.choosePartAttempt(v.Context(), lists[i], next.index+1, scope.WorkID, epoch)
+			if err != nil {
+				return DetailResult{}, err
+			}
+		}
+		if !succeeded {
+			failures = append(failures, partFailures...)
+			failures = append(failures, fmt.Errorf(
+				"chapters %d to %d: every beats request variation has failed for this edition; an operator must clear the recorded failures before it is retried",
+				parts[i].Range.From, parts[i].Range.To))
+			continue
+		}
 		parsed, cand, c, err := parsePublishedDetail(analysisID, reg, doc, throughResolved, effective,
-			specs[i].RangeLo, specs[i].RangeHi, out.Projection)
+			spec.RangeLo, spec.RangeHi, out.Projection)
 		if err != nil {
-			return err
+			failures = append(failures, fmt.Errorf("chapters %d to %d: %w", spec.RangeLo, spec.RangeHi, err))
+			continue
 		}
 		counts.Exact += c.Exact
 		counts.Ambiguous += c.Ambiguous
 		counts.Rejected += c.Rejected
 		current, err := s.db.Detail(v.Context(), owner, analysisID, effective)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
+			return DetailResult{}, err
 		}
 		rec := recordFromParsed(parsed, cand, out.Revision, ov, current)
 		if len(rec.Beats)+len(rec.Events)+len(rec.ThreadLinks)+len(rec.ThreadUpdates) > 0 {
@@ -2401,7 +2481,7 @@ func (s *Service) runDetailParts(v *reader.View, owner, analysisID string, reg d
 			_, err = s.db.UpsertDetail(writeCtx, owner, analysisID, effective, throughResolved, rec)
 			cancel()
 			if err != nil {
-				return err
+				return DetailResult{}, err
 			}
 		}
 		all.beats = append(all.beats, parsed.beats...)
@@ -2409,10 +2489,6 @@ func (s *Service) runDetailParts(v *reader.View, owner, analysisID string, reg d
 		all.links = append(all.links, parsed.links...)
 		all.updates = append(all.updates, parsed.updates...)
 		last = out
-		return nil
-	})
-	if err != nil {
-		return DetailResult{}, err
 	}
 	if err := errors.Join(failures...); err != nil {
 		return DetailResult{}, err

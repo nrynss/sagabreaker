@@ -105,6 +105,11 @@ type Spec struct {
 	Hold            string // Optional hold to swap for the first attempt's charge.
 	Validate        func(json.RawMessage) error
 	Transform       func(json.RawMessage) (json.RawMessage, error)
+	// Variation names the optional request variation this stage carries
+	// (#150 retry chain). It is recorded on the stage row so a failed
+	// variation can be recognised without re-hashing the request; empty is
+	// the default request.
+	Variation string
 	// EffectiveThrough overrides Scope.Through in the cache key and
 	// stage row when set. Nil means Scope.Through.
 	EffectiveThrough *int
@@ -286,24 +291,85 @@ func keyPartsFor(spec Spec, public bool) StageKeyParts {
 	}
 }
 
+// stageKey normalizes a spec and computes the cache key it would run under
+// without creating a stage row. It is the key-shape half of prepare.
+func (s *Stages) stageKey(ctx context.Context, in Spec) (Spec, StageKeyParts, string, error) {
+	spec, err := in.normalize()
+	if err != nil {
+		return Spec{}, StageKeyParts{}, "", err
+	}
+	work, err := s.db.Work(ctx, spec.Scope.Owner, spec.Scope.WorkID)
+	if err != nil {
+		return Spec{}, StageKeyParts{}, "", err
+	}
+	if work.EditionHash != spec.Scope.EditionHash {
+		return Spec{}, StageKeyParts{}, "", store.ErrStaleScope
+	}
+	parts := keyPartsFor(spec, work.Public)
+	key, err := StageCacheKey(parts)
+	if err != nil {
+		return Spec{}, StageKeyParts{}, "", err
+	}
+	return spec, parts, key, nil
+}
+
+// StageKey returns the cache key a spec would run under, without creating a
+// stage row. Callers use it to look for committed or failed results under
+// optional request variations before dispatching anything.
+func (s *Stages) StageKey(ctx context.Context, in Spec) (string, error) {
+	if s == nil || s.db == nil {
+		return "", store.ErrInvalid
+	}
+	_, _, key, err := s.stageKey(ctx, in)
+	return key, err
+}
+
+// Replay publishes a result already committed under spec's cache key by any
+// analysis into this caller's analysis, without a provider call. It reports
+// false when no committed result exists (the caller may then Run the spec).
+// The committed projection is validated under this spec before publishing,
+// exactly like a local commit.
+func (s *Stages) Replay(ctx context.Context, in Spec) (Outcome, bool, error) {
+	if s == nil || s.db == nil || s.cache == nil || s.do == nil {
+		return Outcome{}, false, store.ErrInvalid
+	}
+	p, err := s.prepare(ctx, in)
+	if err != nil {
+		return Outcome{}, false, err
+	}
+	row, err := s.db.StageJobByID(ctx, p.spec.Scope.Owner, p.job.ID)
+	if err != nil {
+		return Outcome{}, false, err
+	}
+	if row.Revision > 0 || len(row.Validated) > 0 {
+		// This analysis already holds the result (or a validated projection
+		// awaiting publication): finish through the normal path, which
+		// cannot reach the provider in this state.
+		out, err := s.runPrepared(ctx, p)
+		return out, true, err
+	}
+	payload, ok, err := s.db.StageKeyProjection(ctx, p.key)
+	if err != nil || !ok {
+		return Outcome{}, false, err
+	}
+	rev, published, err := s.publish(ctx, p, payload)
+	if err != nil {
+		return Outcome{}, false, err
+	}
+	return Outcome{JobID: p.job.ID, Revision: rev, Projection: published}, true, nil
+}
+
 // prepare validates ownership, scope freshness and gets (or creates) the
 // durable stage row plus its cache key.
 func (s *Stages) prepare(ctx context.Context, in Spec) (prepared, error) {
 	if s == nil || s.db == nil || s.cache == nil || s.do == nil {
 		return prepared{}, store.ErrInvalid
 	}
-	spec, err := in.normalize()
+	spec, parts, key, err := s.stageKey(ctx, in)
 	if err != nil {
 		return prepared{}, err
 	}
 	owner := spec.Scope.Owner
-	work, err := s.db.Work(ctx, owner, spec.Scope.WorkID)
-	if err != nil {
-		return prepared{}, err
-	}
-	if work.EditionHash != spec.Scope.EditionHash {
-		return prepared{}, store.ErrStaleScope
-	}
 	snap, err := s.db.Snapshot(ctx, owner, spec.AnalysisID)
 	if err != nil {
 		return prepared{}, err
@@ -317,11 +383,6 @@ func (s *Stages) prepare(ctx context.Context, in Spec) (prepared, error) {
 	}
 	if current != spec.Scope {
 		return prepared{}, store.ErrStaleScope
-	}
-	parts := keyPartsFor(spec, work.Public)
-	key, err := StageCacheKey(parts)
-	if err != nil {
-		return prepared{}, err
 	}
 	row, err := s.db.CreateStageJob(ctx, owner, store.StageJobInput{
 		AnalysisID:    spec.AnalysisID,
@@ -339,6 +400,7 @@ func (s *Stages) prepare(ctx context.Context, in Spec) (prepared, error) {
 		RangeHi:       spec.RangeHi,
 		RegistryHash:  spec.RegistryHash,
 		Through:       spec.EffectiveThroughValue(),
+		Variation:     spec.Variation,
 	})
 	if err != nil {
 		return prepared{}, err
