@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/nrynss/sagabreaker/internal/analysis"
 	"github.com/nrynss/sagabreaker/internal/evidence"
@@ -127,6 +128,17 @@ type DetailRequest struct {
 	RangeLo      int
 	RangeHi      int
 	Task         analysis.Task
+
+	// BeatsQuoteRuleRestated appends the quote rule to the end of the
+	// task text and marks the stage key, for a retry after a reply whose
+	// quotes were unusable (issue #150). The default (false) keeps the
+	// task text and every existing key byte-identical.
+	BeatsQuoteRuleRestated bool
+	// BeatsMaxItems bounds the beats accepted from this call, so an
+	// operator can ask for fewer items on a retry. Zero means the stage
+	// default MaxDetailBeats; a value must be in 1..MaxDetailBeats and
+	// also marks the stage key.
+	BeatsMaxItems int
 }
 
 // DetailEvent is a published event view: what happened, recorded
@@ -471,12 +483,46 @@ func parentContentKey(p regParent) string {
 	return identityHash("detail-parent", parentContentLine(p))
 }
 
+// detailOptions are the per-call beats request variations that change
+// what is asked (and so must change the stage key). The zero value is
+// the ordinary request: default task text and the default item bound.
+type detailOptions struct {
+	quoteRuleRestated bool
+	maxItems          int
+}
+
+// detailOptionsFromRequest validates the request variations. A bound
+// outside 1..MaxDetailBeats (0 meaning default) is invalid rather than
+// silently clamped, so an operator's typo cannot run a different request
+// than the one they meant.
+func detailOptionsFromRequest(req DetailRequest) (detailOptions, error) {
+	if req.BeatsMaxItems < 0 || req.BeatsMaxItems > MaxDetailBeats {
+		return detailOptions{}, store.ErrInvalid
+	}
+	return detailOptions{quoteRuleRestated: req.BeatsQuoteRuleRestated, maxItems: req.BeatsMaxItems}, nil
+}
+
+// marker names the variations in the registry hash, like illustrations'
+// KeyMarker: a retry with a restated rule or a smaller bound gets its own
+// stage key instead of replaying the failed reply from cache. The default
+// request has no marker, so existing keys do not move.
+func (o detailOptions) marker() string {
+	var parts []string
+	if o.quoteRuleRestated {
+		parts = append(parts, "quote-rule")
+	}
+	if o.maxItems > 0 && o.maxItems < MaxDetailBeats {
+		parts = append(parts, fmt.Sprintf("max-items=%d", o.maxItems))
+	}
+	return strings.Join(parts, ",")
+}
+
 // canonicalRegistryBytes is the exact content hashed into the stage
-// cache key: cast parties by content, the parent beat by content, and
-// the requested range. Salted IDs never enter it, so equal registries
-// share a key and rebasing (not re-derivation under the wrong salt) is
-// what separates callers' projections.
-func canonicalRegistryBytes(reg detailRegistry, lo, hi int) []byte {
+// cache key: cast parties by content, the parent beat by content, the
+// requested range, and any request variation. Salted IDs never enter
+// it, so equal registries share a key and rebasing (not re-derivation
+// under the wrong salt) is what separates callers' projections.
+func canonicalRegistryBytes(reg detailRegistry, lo, hi int, opts detailOptions) []byte {
 	var b strings.Builder
 	threadTitleByID := make(map[string]string, len(reg.threads))
 	for _, t := range reg.threads {
@@ -512,10 +558,20 @@ func canonicalRegistryBytes(reg detailRegistry, lo, hi int) []byte {
 		b.WriteString("parent\x00" + parentContentLine(*reg.parent) + "\n")
 	}
 	fmt.Fprintf(&b, "range\x00%d-%d\n", lo, hi)
+	if marker := opts.marker(); marker != "" {
+		fmt.Fprintf(&b, "options\x00%s\n", marker)
+	}
 	return []byte(b.String())
 }
 
-func registryTaskText(reg detailRegistry, lo, hi int) string {
+// detailQuoteRule restates the quote rule at the end of the task text
+// for a retry after a quote-format fault (issue #150): two Mahabharata
+// replies had every quote as "," or moved into before/after with a
+// leading ':'. It is appended only when BeatsQuoteRuleRestated is set,
+// so the default task text (and the prompt it describes) is unchanged.
+const detailQuoteRule = "Quote rule: \"quote\" must be a verbatim sentence from the visible text; never a bare separator; never move the quote into \"before\" or \"after\".\n"
+
+func registryTaskText(reg detailRegistry, lo, hi int, opts detailOptions) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Bounded detail request: chapters %d-%d only. Registry references:\n", lo, hi)
 	for _, c := range reg.chars {
@@ -538,6 +594,12 @@ func registryTaskText(reg detailRegistry, lo, hi int) string {
 		fmt.Fprintf(&b, "Parent beat to expand: %s %q chapter %d kind %s reveal chapter %d\n", p.ID, p.Title, p.Chapter, p.Kind, p.RevealChapter)
 	}
 	fmt.Fprintf(&b, "Return new beats with keys db1, db2, ... citing only chapters %d-%d, character_refs and thread_refs by registry reference only.\n", lo, hi)
+	if opts.maxItems > 0 && opts.maxItems < MaxDetailBeats {
+		fmt.Fprintf(&b, "Return at most %d new beats.\n", opts.maxItems)
+	}
+	if opts.quoteRuleRestated {
+		b.WriteString(detailQuoteRule)
+	}
 	return b.String()
 }
 
@@ -594,6 +656,81 @@ type candDetail struct {
 // sometimes puts before a registry ref (".char18" for "char18").
 func cleanRef(ref string) string {
 	return strings.TrimLeft(strings.TrimSpace(ref), ".#@")
+}
+
+// --- Quote repair ---
+
+// unusableDetailQuote reports a quote that cannot be a real passage:
+// empty, or nothing but whitespace and punctuation. A failed Mahabharata
+// reply returned "," for every quote and anchor (issue #150).
+func unusableDetailQuote(q string) bool {
+	for _, r := range q {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// detailAnchorRepairs returns the text to try as the quote when the
+// model's quote is unusable but it moved the quote into an anchor with a
+// leading ':'. Each anchor loses the ':' and one layer of surrounding
+// double quotes. The result is only a candidate: the caller keeps it
+// only when evidence.Resolve verifies it exactly against the visible
+// text, so an invented anchor can never become a quote.
+func detailAnchorRepairs(quote, before, after string) []string {
+	if !unusableDetailQuote(quote) {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, anchor := range []string{before, after} {
+		s := strings.TrimSpace(anchor)
+		if !strings.HasPrefix(s, ":") {
+			continue
+		}
+		s = strings.TrimSpace(strings.TrimPrefix(s, ":"))
+		s = strings.TrimSpace(strings.TrimPrefix(s, `"`))
+		s = strings.TrimSpace(strings.TrimSuffix(s, `"`))
+		if unusableDetailQuote(s) || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+// detailQuoteAttempt is one (quote, anchors) spelling to verify.
+type detailQuoteAttempt struct {
+	quote, before, after string
+}
+
+// resolveDetailQuote verifies one item's evidence. When the quote is
+// unusable and an anchor carries a ':'-prefixed copy of it, the anchor
+// text is tried instead with no anchors, under the same chapter hint.
+// It returns the fields to publish: a repaired quote replaces the
+// original and drops the anchors, so a stored item never claims
+// unverified context. Only an Exact resolution is ever returned.
+func resolveDetailQuote(resolve func(quote string, chapter int, before, after string) (*evidence.Passage, bool, error), quote string, chapter int, before, after string) (passage *evidence.Passage, outQuote, outBefore, outAfter string, drop bool, err error) {
+	attempts := []detailQuoteAttempt{{quote: quote, before: before, after: after}}
+	if repaired := detailAnchorRepairs(quote, before, after); len(repaired) > 0 {
+		attempts = nil
+		for _, q := range repaired {
+			attempts = append(attempts, detailQuoteAttempt{quote: q})
+		}
+	}
+	for _, at := range attempts {
+		p, dropped, rerr := resolve(at.quote, chapter, at.before, at.after)
+		if rerr != nil {
+			return nil, quote, before, after, false, rerr
+		}
+		if dropped || p == nil {
+			continue
+		}
+		return p, at.quote, at.before, at.after, false, nil
+	}
+	return nil, quote, before, after, true, nil
 }
 
 // --- Parsed (validated, ID-resolved) detail ---
@@ -695,15 +832,20 @@ func beatsErr(format string, args ...any) error {
 
 // parseDetailCandidate validates a raw or rebased candidate against
 // the caller's registry and the document inside the limit and range.
-// It is pure and runs identically on maker, cache-hit and recovery
-// paths. Error messages name positions and local keys only.
-func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Document, through, lo, hi int, raw []byte) (parsedDetail, candDetail, evidence.Counts, error) {
+// maxItems bounds accepted beats (0 = MaxDetailBeats); items past it are
+// cut with their events and links. It is pure and runs identically on
+// maker, cache-hit and recovery paths. Error messages name positions and
+// local keys only.
+func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Document, through, lo, hi, maxItems int, raw []byte) (parsedDetail, candDetail, evidence.Counts, error) {
 	var empty parsedDetail
 	var emptyCand candDetail
 	var counts evidence.Counts
 	if doc == nil || strings.TrimSpace(analysisID) == "" || through < 1 || through > len(doc.Chapters) ||
 		lo < 1 || hi < lo || hi > through {
 		return empty, emptyCand, counts, beatsErr("document, limit or range")
+	}
+	if maxItems <= 0 || maxItems > MaxDetailBeats {
+		maxItems = MaxDetailBeats
 	}
 	var cand candDetail
 	if err := jsonv2.Unmarshal(raw, &cand, jsonv2.RejectUnknownMembers(true)); err != nil {
@@ -716,11 +858,11 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 	// answer. Events, links and updates that name a cut beat are
 	// dropped below like those naming a beat whose quote failed.
 	overflowBeats := make(map[string]bool)
-	if len(cand.Beats) > MaxDetailBeats {
-		for _, b := range cand.Beats[MaxDetailBeats:] {
+	if len(cand.Beats) > maxItems {
+		for _, b := range cand.Beats[maxItems:] {
 			overflowBeats[b.Key] = true
 		}
-		cand.Beats = cand.Beats[:MaxDetailBeats]
+		cand.Beats = cand.Beats[:maxItems]
 	}
 	if len(cand.Events) > MaxDetailEvents {
 		cand.Events = cand.Events[:MaxDetailEvents]
@@ -842,11 +984,14 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 		if resolvedThreadIDs == nil {
 			resolvedThreadIDs = []string{}
 		}
-		passage, drop, err := resolve(b.Quote, b.Chapter, b.Before, b.After)
+		passage, quote, before, after, drop, err := resolveDetailQuote(resolve, b.Quote, b.Chapter, b.Before, b.After)
 		if err != nil || drop {
 			droppedBeats[b.Key] = true
 			continue
 		}
+		// A repaired quote is the verified one: publish it and drop the
+		// anchors that carried the unverified original.
+		b.Quote, b.Before, b.After = quote, before, after
 		reveal := b.RevealChapter
 		if reveal == 0 {
 			reveal = passage.Chapter
@@ -895,10 +1040,11 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 		if droppedBeats[e.BeatKey] {
 			continue
 		}
-		passage, drop, err := resolve(e.Quote, e.Chapter, e.Before, e.After)
+		passage, quote, before, after, drop, err := resolveDetailQuote(resolve, e.Quote, e.Chapter, e.Before, e.After)
 		if err != nil || drop {
 			continue
 		}
+		e.Quote, e.Before, e.After = quote, before, after
 		// The beat's one event slot is taken only by an event that
 		// passed every check, so a faulty first event does not
 		// crowd out a valid second one.
@@ -1087,16 +1233,23 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 			u.ResolvedChapter < 0 || u.ResolvedChapter > through {
 			continue
 		}
-		pu := parsedUpdate{cand: *u, thread: th}
-		if u.Status == store.ThreadResolved {
-			if strings.TrimSpace(u.Quote) == "" {
-				continue
-			}
-			passage, drop, err := resolve(u.Quote, u.Chapter, u.Before, u.After)
+		if u.Status != store.ThreadResolved && u.ResolvedChapter != 0 {
+			continue
+		}
+		var passage *evidence.Passage
+		if u.Status == store.ThreadResolved || strings.TrimSpace(u.Quote) != "" ||
+			len(detailAnchorRepairs(u.Quote, u.Before, u.After)) > 0 {
+			p, quote, before, after, drop, err := resolveDetailQuote(resolve, u.Quote, u.Chapter, u.Before, u.After)
 			if err != nil || drop {
 				continue
 			}
-			pu.passage = passage
+			u.Quote, u.Before, u.After = quote, before, after
+			passage = p
+		}
+		// The candidate is copied after any repair, so the recorded
+		// evidence is the verified text, never the ':'-prefixed original.
+		pu := parsedUpdate{cand: *u, thread: th, passage: passage}
+		if u.Status == store.ThreadResolved {
 			rc := u.ResolvedChapter
 			if rc == 0 {
 				rc = passage.Chapter
@@ -1108,17 +1261,6 @@ func parseDetailCandidate(analysisID string, reg detailRegistry, doc *ingest.Doc
 				continue
 			}
 			pu.resolvedChapter = rc
-		} else {
-			if u.ResolvedChapter != 0 {
-				continue
-			}
-			if strings.TrimSpace(u.Quote) != "" {
-				passage, drop, err := resolve(u.Quote, u.Chapter, u.Before, u.After)
-				if err != nil || drop {
-					continue
-				}
-				pu.passage = passage
-			}
 		}
 		// The thread's one update slot is taken only by an update
 		// that passed every check.
@@ -1631,7 +1773,7 @@ func parsePublishedDetail(analysisID string, reg detailRegistry, doc *ingest.Doc
 	if err != nil {
 		return empty, emptyCand, counts, beatsErr("candidate rebuild")
 	}
-	parsed, cand2, counts2, err := parseDetailCandidate(analysisID, reg, doc, through, lo, hi, rawCand)
+	parsed, cand2, counts2, err := parseDetailCandidate(analysisID, reg, doc, through, lo, hi, 0, rawCand)
 	if err != nil {
 		return empty, emptyCand, counts2, err
 	}
@@ -1703,7 +1845,7 @@ func parsePublishedDetail(analysisID string, reg detailRegistry, doc *ingest.Doc
 // candidates pass through parse; already-published bytes are rebased
 // leniently onto this caller (see publishedDetailToCandidate) and
 // re-emitted as published bytes for this caller.
-func transformDetail(analysisID string, reg detailRegistry, doc *ingest.Document, through, lo, hi, effectiveThrough int, raw []byte) ([]byte, error) {
+func transformDetail(analysisID string, reg detailRegistry, doc *ingest.Document, through, lo, hi, effectiveThrough, maxItems int, raw []byte) ([]byte, error) {
 	var probe struct {
 		Through *int `json:"through_chapter"`
 		Beats   []struct {
@@ -1741,9 +1883,9 @@ func transformDetail(analysisID string, reg detailRegistry, doc *ingest.Document
 		if mErr != nil {
 			return nil, beatsErr("candidate rebuild")
 		}
-		parsed, cand, _, err = parseDetailCandidate(analysisID, reg, doc, through, lo, hi, rawCand)
+		parsed, cand, _, err = parseDetailCandidate(analysisID, reg, doc, through, lo, hi, 0, rawCand)
 	} else {
-		parsed, cand, _, err = parseDetailCandidate(analysisID, reg, doc, through, lo, hi, raw)
+		parsed, cand, _, err = parseDetailCandidate(analysisID, reg, doc, through, lo, hi, maxItems, raw)
 	}
 	if err != nil {
 		return nil, err
@@ -2114,9 +2256,13 @@ func (s *Service) RunDetail(ctx context.Context, owner, analysisID, sessionID st
 		return DetailResult{}, store.ErrInvalid
 	}
 
+	opts, err := detailOptionsFromRequest(req)
+	if err != nil {
+		return DetailResult{}, err
+	}
 	reg := buildRegistry(ov, storedDetail.Beats, storedDetail.Events, parent)
 	spec := s.detailSpec(analysisID, scope, reg, doc, throughResolved, effective, lo, hi, prompt.Source,
-		BeatsStageName, BeatsStageVersion, req.Task)
+		BeatsStageName, BeatsStageVersion, req.Task, opts)
 	if need, err := s.needsParts(spec); err != nil {
 		return DetailResult{}, err
 	} else if need && parent == nil {
@@ -2125,7 +2271,7 @@ func (s *Service) RunDetail(ctx context.Context, owner, analysisID, sessionID st
 			return DetailResult{}, err
 		}
 		if len(parts) > 1 {
-			return s.runDetailParts(v, owner, analysisID, reg, doc, ov, effective, throughResolved, parts, req.Task)
+			return s.runDetailParts(v, owner, analysisID, reg, doc, ov, effective, throughResolved, parts, req.Task, opts)
 		}
 	}
 	if err := s.sourceFor(v, &spec); err != nil {
@@ -2202,18 +2348,19 @@ func (s *Service) RunDetail(ctx context.Context, owner, analysisID, sessionID st
 
 // detailSpec builds one beats stage over chapters lo-hi from source, stored
 // under stage/version. reg is the same-limit registry; doc and through bound
-// evidence verification.
-func (s *Service) detailSpec(analysisID string, scope store.ReadingScope, reg detailRegistry, doc *ingest.Document, throughResolved, effective, lo, hi int, source, stage, version string, task analysis.Task) analysis.Spec {
+// evidence verification; opts are the request variations that also mark the
+// stage key.
+func (s *Service) detailSpec(analysisID string, scope store.ReadingScope, reg detailRegistry, doc *ingest.Document, throughResolved, effective, lo, hi int, source, stage, version string, task analysis.Task, opts detailOptions) analysis.Spec {
 	return analysis.Spec{
 		AnalysisID: analysisID, Scope: scope, Task: task,
 		Stage: stage, StageVersion: version, PromptVersion: prompts.BeatsVersion,
 		Schema: BeatsSchema(), Model: savant.Model, RangeLo: lo, RangeHi: hi,
-		RegistryHash:     analysis.RegistryHashOf(canonicalRegistryBytes(reg, lo, hi)),
+		RegistryHash:     analysis.RegistryHashOf(canonicalRegistryBytes(reg, lo, hi, opts)),
 		EffectiveThrough: &effective,
 		Instructions:     prompts.Beats, Edition: scope.EditionHash, Source: source,
-		TaskText: registryTaskText(reg, lo, hi),
+		TaskText: registryTaskText(reg, lo, hi, opts),
 		Transform: func(raw json.RawMessage) (json.RawMessage, error) {
-			return transformDetail(analysisID, reg, doc, throughResolved, lo, hi, effective, raw)
+			return transformDetail(analysisID, reg, doc, throughResolved, lo, hi, effective, opts.maxItems, raw)
 		},
 		Validate: func(raw json.RawMessage) error {
 			_, _, _, err := parsePublishedDetail(analysisID, reg, doc, throughResolved, effective, lo, hi, raw)
@@ -2225,11 +2372,11 @@ func (s *Service) detailSpec(analysisID string, scope store.ReadingScope, reg de
 // runDetailParts reads a long text one part at a time, checking and recording
 // each part against its own chapters. Finished parts are stored, so a retry
 // pays only for what is missing.
-func (s *Service) runDetailParts(v *reader.View, owner, analysisID string, reg detailRegistry, doc *ingest.Document, ov Overview, effective, throughResolved int, parts []stagePart, task analysis.Task) (DetailResult, error) {
+func (s *Service) runDetailParts(v *reader.View, owner, analysisID string, reg detailRegistry, doc *ingest.Document, ov Overview, effective, throughResolved int, parts []stagePart, task analysis.Task, opts detailOptions) (DetailResult, error) {
 	specs := make([]analysis.Spec, len(parts))
 	for i, p := range parts {
 		specs[i] = s.detailSpec(analysisID, v.Scope(), reg, doc, throughResolved, effective,
-			p.Range.From, p.Range.To, p.Source, BeatsPartStage, BeatsPartVersion, task)
+			p.Range.From, p.Range.To, p.Source, BeatsPartStage, BeatsPartVersion, task, opts)
 		specs[i].TaskText = partNote(i+1, len(parts), p.Span) + specs[i].TaskText
 	}
 	var all parsedDetail

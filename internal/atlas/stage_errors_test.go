@@ -31,7 +31,7 @@ func TestStageInvalidErrorsNameTheirStage(t *testing.T) {
 			return err
 		}},
 		{"beats", func() error {
-			_, _, _, err := parseDetailCandidate("a1", detailRegistry{}, doc, 1, 1, 1, []byte(`{}`))
+			_, _, _, err := parseDetailCandidate("a1", detailRegistry{}, doc, 1, 1, 1, 0, []byte(`{}`))
 			return err
 		}},
 		{"continuity", func() error {

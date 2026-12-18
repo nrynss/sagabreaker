@@ -90,6 +90,17 @@ The charge reference for a question that ran as one call is the question ID. Que
 | 1 | _to collect_ | **placeholder: not collected** | _to collect_ | _to collect_ |
 | 2 | _to collect_ | **placeholder: not collected** | _to collect_ | _to collect_ |
 
+### Field report for SubQ: detail quotes (open)
+
+Two Mahabharata beats-part replies on 18 December returned the right structure but no usable quote, so every item was dropped and the stage failed with `detail candidate adds no beats, events or thread updates`. Both came from one 1.7M-token call. No book text is reproduced here beyond one short generic example.
+
+| Response ID | Items | Shape |
+|---|---:|---|
+| `resp_01a286145d137c2a9e653075d971e537` | 41 beats and events | every `quote`, `before` and `after` is `","` |
+| `resp_01a2863157f37886be0bab6512e96106` | 21 | every quote moved into `before`/`after` with a leading `:`, for example `before: ":\"Bhishma said,\""` |
+
+The same two shapes have been seen on other long books (Huckleberry Finn: 22 of 22 `,` quotes; Treasure Island: `:`-prefixed quotes). Question for SubQ: is this a known output-format fault of Savant on long extraction calls with a strict schema, and is there a request-side convention that avoids it?
+
 ## Request and response contract
 
 - Start with the scoped reader prompt. Keep instructions, edition metadata, volume markers, source bytes and the opaque scope cache key stable. Append changing history, registry, question or extraction task in `Task`. The client serializes the input fields in edition, source, task order.

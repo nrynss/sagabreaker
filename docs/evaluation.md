@@ -660,6 +660,25 @@ checked pairwise across the merged group, and a shared title such as "Captain"
 or "the King" never joins two people. A chain of names (Wren, then
 Wren-and-Vale, then Vale) cannot merge its ends.
 
+**18 December prebuild: the second beats part failed twice (provider fault,
+pending retry).** Part 1 (chapters 1–1223) is committed and stays in place; the
+reader already shows it. Part 2 (chapters 1224–2108) was sent twice, and both
+replies had the right structure but no usable quote, so every item was dropped
+and the stage failed with `detail candidate adds no beats, events or thread
+updates`:
+
+| Response ID | Items | Shape |
+|---|---:|---|
+| `resp_01a286145d137c2a9e653075d971e537` | 41 beats and events | every `quote`, `before` and `after` is `","` |
+| `resp_01a2863157f37886be0bab6512e96106` | 21 | every quote moved into `before`/`after` with a leading `:` |
+
+This is a provider output fault, not a book or range fault: part 1 used the same
+text and registry shape. It is recorded as a provider fault pending a retry with
+the restated quote rule (`DetailRequest.BeatsQuoteRuleRestated`) or a smaller
+item bound (`DetailRequest.BeatsMaxItems`); no live retry has run. The
+`:`-prefixed form is now repaired only when the anchor's text verifies exactly
+in the book, and a bare separator is still dropped.
+
 The live run is still to do: build once, open as two fresh readers, and confirm
 the charge count does not move.
 
