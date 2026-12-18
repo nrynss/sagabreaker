@@ -157,6 +157,14 @@ The other 81 sessions used other models, and earlier releases were built with ot
 - **It sometimes breaks its own output format, all at once.** On a 1.7M-token Mahabharata beats call, every quote came back as a bare comma (`resp_01a286145d137c2a9e653075d971e537`, 41 of 41); on the retry, every quote was moved into the neighbouring fields behind a colon (`resp_01a2863157f37886be0bab6512e96106`, 21 of 21). We have seen the same shapes on smaller books. Sagabreaker now repairs the second shape only when the repaired text is found in the book, and retries with a restated rule and fewer items. The third attempt committed (#151).
 - **Prompt caching does not hit on large books.** Five King James Bible questions, the last two 221 s apart with identical 1,208,995-token input, all report 0 cached tokens (`resp_01a273d8c58b77c2ae679bcdf9034cf8`, `resp_01a273dc20927283845fe68e0cb619f4`). Small books do hit. Repeated drawings batches, which send the same book prefix seconds apart, did get 26.2M cached tokens. This is open with SubQ ([provider](provider.md#field-report-for-subq-open)).
 
+## Coming soon: read it in another voice
+
+Savant will retell a chapter or a whole book in a voice the reader chooses, with every line linked back to its passage. As a first taste, the landing page and [What comes next](https://sagabreaker.nryn.dev/future#voices) show eight famous lines from the shelf retold by Savant as a caveman, next to the originals from our editions. The lines are Savant's, unedited, from one call (`resp_01a289faf9b67781b9862e69c16f2a82`, 602 input tokens) that asked for three versions of each; we chose one. An earlier call (`resp_01a289f74f2c72a4af495ce0c43544fe`) used a looser prompt and is not shown.
+
+> *It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.* (Pride and Prejudice)
+>
+> **All tribe know true thing: man alone with pile shiny stones want mate.**
+
 ## What is not finished
 
 - **Some drawings are incomplete.** The King James Bible has 1 of 66 scene drawings, the Song Celestial 4 of 18, and Monte Cristo 54 of 117; their remaining batches failed validation. Every book has its portraits.

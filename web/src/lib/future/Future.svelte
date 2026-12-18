@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { Library } from '@lucide/svelte'
+  import Voices from '../voices/Voices.svelte'
 
   onMount(() => {
     const previous = document.title
@@ -88,6 +89,8 @@
         <a class="cta secondary" href="/savant">Savant in numbers</a>
       </div>
     </div>
+
+    <Voices />
 
     {#each groups as group}
       <section aria-labelledby={`${group.id}-title`}>
