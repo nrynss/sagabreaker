@@ -58,7 +58,7 @@ Record both probes here. A zero cached count is a valid observation.
 
 Question for SubQ: **Does prompt caching on the Responses API have a size limit, a minimum interval between requests, or a routing condition that a large prefix (hundreds of thousands to millions of input tokens) misses?** We see cache hits on small books and none on large ones (table above), with the same stable prefix and `prompt_cache_key` per book and limit.
 
-The report needs two back-to-back King James Bible questions. Their response IDs are **not yet filled in**: this record was written without production access, and an ID must never be guessed or invented. Collect them read-only from the production data volume (host `python3`; the image itself has no `sqlite3`):
+The report needs back-to-back King James Bible questions. They were collected read-only from the production database on 18 December 2026 with the query below (host `python3`; the image itself has no `sqlite3`):
 
 ```sh
 # VOLUME is the host path of the sagabreaker data volume, e.g.
@@ -85,10 +85,17 @@ PY
 
 The charge reference for a question that ran as one call is the question ID. Questions read in parts have per-part holds, so prefer pairs whose `http_status` is set and whose `input` is around 1.2M.
 
-| # | Question | Response ID | Input | Cached |
-|---|---|---|---:|---:|
-| 1 | _to collect_ | **placeholder: not collected** | _to collect_ | _to collect_ |
-| 2 | _to collect_ | **placeholder: not collected** | _to collect_ | _to collect_ |
+All five whole-Bible questions, asked on 14 December 2026 with the same stable prefix and `prompt_cache_key`:
+
+| # | Response ID | Seconds after the previous question | Input | Cached |
+|---|---|---:|---:|---:|
+| 1 | `resp_01a2738a83877e8daa3e7cc5954a405c` | – | 1,209,002 | 0 |
+| 2 | `resp_01a273baf68b7a94b06667b0e76423da` | 3,194 | 1,209,056 | 0 |
+| 3 | `resp_01a273cec2bb7d7299465a69ac16af54` | 1,286 | 1,208,995 | 0 |
+| 4 | `resp_01a273d8c58b77c2ae679bcdf9034cf8` | 653 | 1,208,995 | 0 |
+| 5 | `resp_01a273dc20927283845fe68e0cb619f4` | 221 | 1,208,995 | 0 |
+
+Questions 4 and 5 had identical input sizes 221 s apart and neither reported a cached token. For contrast, repeated drawings batches that send the same book prefix within seconds of each other did report cache hits: 26.2M cached input tokens across 153 drawings calls ([report](report.md#by-stage)).
 
 ### Field report for SubQ: detail quotes (open)
 
@@ -98,6 +105,8 @@ Two Mahabharata beats-part replies on 18 December returned the right structure b
 |---|---:|---|
 | `resp_01a286145d137c2a9e653075d971e537` | 41 beats and events | every `quote`, `before` and `after` is `","` |
 | `resp_01a2863157f37886be0bab6512e96106` | 21 | every quote moved into `before`/`after` with a leading `:`, for example `before: ":\"Bhishma said,\""` |
+| `resp_01a289b5b13f7325b0f5600df5295f8b` | retry, quote rule restated, at most 20 items | failed our checks again |
+| `resp_01a289b9d21d7c748abf16eabe2f852b` | retry, quote rule restated, at most 10 items | **committed**: 10 beats and 5 events kept |
 
 The same two shapes have been seen on other long books (Huckleberry Finn: 22 of 22 `,` quotes; Treasure Island: `:`-prefixed quotes). Question for SubQ: is this a known output-format fault of Savant on long extraction calls with a strict schema, and is there a request-side convention that avoids it?
 

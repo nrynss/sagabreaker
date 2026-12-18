@@ -1,5 +1,7 @@
 # Competition package and submission checklist (T6.4)
 
+> **Current status (18 December 2026):** the entry was **submitted on 15 December 2026 at about 12:20 IST**, with the X post at https://x.com/nrynssnryn/status/2132731917292458413. SubQ then extended the deadline to **Friday 18 December, 11:59 p.m. PT**, and the live site kept improving until then; the [report](report.md) has the final numbers. The drafts below are kept as the record of how the package was prepared.
+
 Status at preparation (2026-12-13, updated by T8.9): **draft only — nothing has been posted or submitted by this document.** The live reader is published at `https://sagabreaker.nryn.dev` (verified in a clean profile; see §7), the demo **video** was re-recorded on 2026-12-14; the owner publishes it and fills the single video-URL placeholder ([demo](demo.md), [operations](operations.md) T8.9). The X post below is a draft whose only placeholder is the owner-filled video URL; the entry form below is field drafts, and every posting/submission step is an unchecked owner action. Deadline from the owner brief: **16 December 2026, 13:29 IST**.
 
 Repository URL (known, used verbatim in the drafts): `https://github.com/nrynss/sagabreaker`

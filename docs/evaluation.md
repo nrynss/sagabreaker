@@ -638,15 +638,20 @@ its overview. They now read a long book in the same parts questions use, one
 part at a time behind the 5M in-flight input gate, verify every quote against
 its own part, and combine the checked results.
 
-Offline plan for the Mahabharata (default 2M part size, volume boundaries
-preferred):
+Planned offline at the default 2M part size, then run live on 17–18 December
+2026 (production database, read-only):
 
-| | Value |
-|---|---|
-| Parts | 2 (offline plan at the default 2M part size): chapters 1–1223 and 1224–2108 |
-| Calls | 6 planned: 2 each for scenes, detailed beats and continuity |
-| Input tokens | about 10.9M across the six calls (the whole book once per stage), estimated; output **pending live run** |
-| Time | **pending live run** |
+| | Planned | Live |
+|---|---|---|
+| Parts | 2: chapters 1–1223 and 1224–2108 | the same |
+| Calls for scenes, detailed beats and continuity | 6 | 9: scenes 2, continuity 2, detailed beats 5 (part 2 failed twice and committed on the second retry variation; see below) |
+| Input tokens for those stages | about 10.9M | 15,952,911 (scenes 3,631,510; continuity 3,630,805; detailed beats 8,690,596) |
+| Every Mahabharata atlas call since 14 December, overviews and drawings included | not planned | 26 calls, 70,402,081 input tokens; the 17 December rebuild took 7,261 s (about 2 h) end to end, one call at a time |
+
+The live atlas for a whole-book reading: 20 characters with 10 other names
+across 7 of them, 29 main beats, 21 detailed beats, 52 scenes (30 in part 1, 22
+in part 2), 2 relationship changes, 10 continuity findings, 18 scene drawings
+(one per parva) and 9 portraits.
 
 Each part is its own stage (`scenes_part`, `beats_part`, `continuity_part`)
 with a key built from its own source, range and the same-limit cast, so a text
@@ -660,8 +665,8 @@ checked pairwise across the merged group, and a shared title such as "Captain"
 or "the King" never joins two people. A chain of names (Wren, then
 Wren-and-Vale, then Vale) cannot merge its ends.
 
-**18 December prebuild: the second beats part failed twice (provider fault,
-pending retry).** Part 1 (chapters 1–1223) is committed and stays in place; the
+**18 December prebuild: the second beats part failed twice (provider fault),
+then committed on a varied retry.** Part 1 (chapters 1–1223) is committed and stays in place; the
 reader already shows it. Part 2 (chapters 1224–2108) was sent twice, and both
 replies had the right structure but no usable quote, so every item was dropped
 and the stage failed with `detail candidate adds no beats, events or thread
@@ -673,14 +678,23 @@ updates`:
 | `resp_01a2863157f37886be0bab6512e96106` | 21 | every quote moved into `before`/`after` with a leading `:` |
 
 This is a provider output fault, not a book or range fault: part 1 used the same
-text and registry shape. It is recorded as a provider fault pending a retry with
-the restated quote rule (`DetailRequest.BeatsQuoteRuleRestated`) or a smaller
-item bound (`DetailRequest.BeatsMaxItems`); no live retry has run. The
-`:`-prefixed form is now repaired only when the anchor's text verifies exactly
-in the book, and a bare separator is still dropped.
+text and registry shape. The `:`-prefixed form is now repaired only when the
+anchor's text verifies exactly in the book, and a bare separator is still
+dropped.
 
-The live run is still to do: build once, open as two fresh readers, and confirm
-the charge count does not move.
+**Retried with variations (#151, 18 December).** A failed part is now retried
+by the whole-book chain with the quote rule restated and fewer items, never with
+the identical request, and a result committed under any variation is replayed
+for every later reader:
+
+| Attempt | Variation | Input | Output | Reasoning | Result |
+|---|---|---:|---:|---:|---|
+| 3 | quote rule restated, at most 20 items | 1,685,410 | 15,702 | 15,552 | failed (`resp_01a289b5b13f7325b0f5600df5295f8b`) |
+| 4 | quote rule restated, at most 10 items | 1,685,408 | 9,028 | 7,591 | **committed**: 10 beats and 5 events kept (`resp_01a289b9d21d7c748abf16eabe2f852b`) |
+
+Five stored quotes from chapters 2092–2099 were checked against the text and
+all five matched. A second fresh whole-book reader, and later ones, replayed
+both halves with no Savant call (the call count stayed at 417).
 
 ## Limitations
 

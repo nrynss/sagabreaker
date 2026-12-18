@@ -27,12 +27,17 @@
     {
       value: `${(totals.largestCall / 1_000_000).toFixed(2)}M`,
       label: 'tokens in the largest single call',
-      note: `the whole Mahabharata, ${pct(totals.largestCall, totals.windowTokens)} of the window`,
+      note: `the whole Mahabharata, ${pct(totals.largestCall, totals.windowTokens)} of the window; ${totals.callsOver3M} calls went over 3M`,
     },
     {
-      value: n(totals.quotesSaved),
-      label: 'quotes saved',
-      note: 'every one found word for word in the book before it was kept',
+      value: n(totals.passagesQuoted),
+      label: 'passages quoted',
+      note: `each found word for word in the book before it was kept, and linked ${n(totals.quoteLinks)} times across readings`,
+    },
+    {
+      value: n(totals.sceneDrawings + totals.portraitDrawings),
+      label: 'drawings made by Savant',
+      note: `${n(totals.sceneDrawings)} chapter scenes and ${n(totals.portraitDrawings)} portraits, drawn as SVG`,
     },
     {
       value: pct(reused, totals.stageResults),
@@ -44,7 +49,7 @@
   const faults = [
     {
       title: 'Quotes that are not the book',
-      body: 'Every quote in a beats answer was a single comma, or the two characters ":{". Nothing in it could be matched, so the stage was refused and run again.',
+      body: 'Every quote in a beats answer was a single comma, or the two characters ":{". On the second half of the Mahabharata, every quote came back moved into the next field behind a colon. Nothing could be matched, so the stage was refused; a retry with the rule restated and fewer items was kept.',
     },
     {
       title: 'Quotes dressed up',
@@ -91,8 +96,9 @@
       <div class="prose">
         <h2 id="days-title">Tokens read, day by day</h2>
         <p>
-          Most of the reading happened on 14 December, when the Mahabharata and the King James Bible
-          went to Savant whole. {n(totals.reasoningTokens)} of the {n(totals.outputTokens)} tokens
+          On 14 December the Mahabharata and the King James Bible first went to Savant whole. The
+          biggest days were 17 and 18 December, when every book got its drawings and the Mahabharata
+          its full atlas. {n(totals.reasoningTokens)} of the {n(totals.outputTokens)} tokens
           Savant wrote were reasoning, and {n(totals.cachedTokens)} input tokens were served from
           SubQ&rsquo;s prompt cache.
         </p>
@@ -184,9 +190,9 @@
       <div class="prose">
         <h2 id="books-title">The atlas of every public book</h2>
         <p>
-          Counts for a whole-book reading. Every book under two million tokens has all four stages
-          saved: overview, scenes, beats and continuity. The Mahabharata has its overview; its
-          later stages need the book read in parts.
+          Counts for a whole-book reading. Every book has its overview, scenes, beats, continuity
+          and drawings saved; the Mahabharata&rsquo;s later stages read it in two halves. A zero
+          or a short drawings count is a stage that failed our checks and has not run again yet.
         </p>
       </div>
       <!-- A scrolling table region must take keyboard focus so it can be scrolled. -->
@@ -204,21 +210,23 @@
               <th scope="col">Scenes</th>
               <th scope="col">Relationship changes</th>
               <th scope="col">Continuity findings</th>
+              <th scope="col">Scene drawings</th>
+              <th scope="col">Portraits</th>
             </tr>
           </thead>
           <tbody>
             {#each books as book}
               <tr>
-                <th scope="row">
-                  {book.title}{#if !book.allStages}<span class="what">overview only</span>{/if}
-                </th>
+                <th scope="row">{book.title}</th>
                 <td class="num">{n(book.chapters)}</td>
                 <td class="num">{book.characters}</td>
                 <td class="num">{book.beats}</td>
-                <td class="num">{book.allStages ? book.detailBeats : '–'}</td>
-                <td class="num">{book.allStages ? book.scenes : '–'}</td>
-                <td class="num">{book.allStages ? book.relations : '–'}</td>
-                <td class="num">{book.allStages ? book.findings : '–'}</td>
+                <td class="num">{book.detailBeats}</td>
+                <td class="num">{book.scenes}</td>
+                <td class="num">{book.relations}</td>
+                <td class="num">{book.findings}</td>
+                <td class="num">{book.sceneDrawings}</td>
+                <td class="num">{book.portraits}</td>
               </tr>
             {/each}
           </tbody>
@@ -313,7 +321,7 @@
     margin: 0 0 clamp(12px, 2vw, 24px);
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     border-top: 1px solid var(--line);
   }
   .tile {
@@ -431,7 +439,11 @@
   }
   .books tbody th {
     white-space: normal;
-    min-width: 12ch;
+    min-width: 18ch;
+  }
+  .books thead th {
+    white-space: normal;
+    vertical-align: bottom;
   }
   .faults {
     list-style: none;

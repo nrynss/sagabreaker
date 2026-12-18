@@ -15,22 +15,22 @@ it('shows the totals, the stage runs and every public book', () => {
   render(Savant)
   expect(screen.getByRole('heading', { name: 'What Savant did on the live site' })).toBeTruthy()
   const tiles = screen.getByRole('list', { name: 'Totals' })
-  expect(within(tiles).getByText('197')).toBeTruthy()
+  expect(within(tiles).getByText('417')).toBeTruthy()
   expect(within(tiles).getByText('3.63M')).toBeTruthy()
-  expect(within(tiles).getByText('23,521')).toBeTruthy()
-  expect(within(tiles).getByText('86%')).toBeTruthy()
+  expect(within(tiles).getByText('4,212')).toBeTruthy()
+  expect(within(tiles).getByText('80%')).toBeTruthy()
+  expect(within(tiles).getByText('586')).toBeTruthy()
 
   const stageTable = screen.getByRole('table', { name: /Stage runs that called Savant/ })
   expect(within(stageTable).getAllByRole('row')).toHaveLength(stages.length + 1)
   const bookTable = screen.getByRole('table', { name: /Atlas contents per public book/ })
   expect(within(bookTable).getAllByRole('row')).toHaveLength(books.length + 1)
-  expect(within(bookTable).getByText(/overview only/)).toBeTruthy()
 })
 
 it('keeps the snapshot internally consistent', () => {
   for (const s of stages) expect(s.committed + s.refused + s.unknown).toBe(s.runs)
   expect(books).toHaveLength(19)
-  expect(books.filter((b) => b.allStages)).toHaveLength(18)
+  expect(books.reduce((sum, b) => sum + b.sceneDrawings, 0)).toBe(totals.sceneDrawings)
   expect(totals.stageResultsCalled).toBeLessThan(totals.stageResults)
 })
 
