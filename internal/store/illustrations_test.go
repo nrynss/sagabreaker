@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/nrynss/sagabreaker/internal/evidence"
@@ -12,7 +13,8 @@ const storeTestSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10
 
 func illustrationsRecordFixture() IllustrationsRecord {
 	return IllustrationsRecord{
-		StageRevision: 1,
+		StageRevision:   1,
+		SkippedChapters: []int{2},
 		Illustrations: []IllustrationRecord{
 			{
 				StableID: "ill_1", LocalKey: "s1", Ordinal: 0, Kind: IllustrationScene, Chapter: 1,
@@ -46,14 +48,49 @@ func TestIllustrationsRoundTripReplayAndRejections(t *testing.T) {
 	if stored.Illustrations[1].Kind != IllustrationPortrait || stored.Illustrations[1].CharacterID != "char_wren" {
 		t.Fatalf("portrait wrong: %+v", stored.Illustrations[1])
 	}
+	if !slices.Equal(stored.SkippedChapters, []int{2}) {
+		t.Fatalf("skipped = %v, want [2]", stored.SkippedChapters)
+	}
+
+	// A skip for a chapter this same record draws, or an unsorted list, is
+	// rejected: the stored list is a sorted set of genuinely undrawn chapters.
+	drawnSkip := illustrationsRecordFixture()
+	drawnSkip.SkippedChapters = []int{1}
+	if _, err := s.UpsertIllustrations(ctx, "alice", aid, 0, 2, drawnSkip); err == nil {
+		t.Fatal("skip for a drawn chapter accepted")
+	}
+	unsorted := illustrationsRecordFixture()
+	unsorted.SkippedChapters = []int{2, 1}
+	if _, err := s.UpsertIllustrations(ctx, "alice", aid, 0, 2, unsorted); err == nil {
+		t.Fatal("unsorted skips accepted")
+	}
+	outOfRange := illustrationsRecordFixture()
+	outOfRange.SkippedChapters = []int{3}
+	if _, err := s.UpsertIllustrations(ctx, "alice", aid, 0, 2, outOfRange); err == nil {
+		t.Fatal("skip beyond the reading limit accepted")
+	}
+
+	// Drawing the skipped chapter later clears its skip.
+	drawn := IllustrationsRecord{StageRevision: 2, Illustrations: []IllustrationRecord{{
+		StableID: "ill_2", LocalKey: "s2", Ordinal: 0, Kind: IllustrationScene, Chapter: 2,
+		Caption: "Wren with the token", SVG: storeTestSVG,
+		Quote: evidence.Candidate{Quote: "Wren wrapped the brass token twice.", Chapter: 2},
+	}}}
+	afterDraw, err := s.UpsertIllustrations(ctx, "alice", aid, 0, 2, drawn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterDraw.SkippedChapters) != 0 {
+		t.Fatalf("skip survived the drawing: %v", afterDraw.SkippedChapters)
+	}
 
 	// Identical replay is a no-op.
 	again, err := s.UpsertIllustrations(ctx, "alice", aid, 0, 2, illustrationsRecordFixture())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(again.Illustrations) != 2 || again.Illustrations[0].ID != "ill_1" {
-		t.Fatalf("replay = %+v, want the same two", again.Illustrations)
+	if len(again.Illustrations) != 3 || again.Illustrations[0].ID != "ill_1" {
+		t.Fatalf("replay = %+v, want the same three", again.Illustrations)
 	}
 
 	// Same stable ID, different drawing: rejected.
@@ -96,8 +133,8 @@ func TestIllustrationsRoundTripReplayAndRejections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(final.Illustrations) != 2 {
-		t.Fatalf("after rejections = %+v, want still two", final.Illustrations)
+	if len(final.Illustrations) != 3 {
+		t.Fatalf("after rejections = %+v, want the three recorded drawings", final.Illustrations)
 	}
 	// Foreign reads are ErrNotFound.
 	if _, err := s.Illustrations(ctx, "bob", aid, 0); err == nil {
@@ -169,8 +206,8 @@ func TestIllustrationsCastReplaceSupersedes(t *testing.T) {
 	}
 	stored, err := s.Illustrations(ctx, "alice", aid, 0)
 	check(t, err)
-	if len(stored.Illustrations) != 0 {
-		t.Fatalf("character ID change left illustrations: %+v", stored.Illustrations)
+	if len(stored.Illustrations) != 0 || len(stored.SkippedChapters) != 0 {
+		t.Fatalf("character ID change left illustrations: %+v skips %v", stored.Illustrations, stored.SkippedChapters)
 	}
 	if projs, err := s.StageProjections(ctx, "alice", aid, IllustrationsStageName, 0); err != nil || len(projs) != 0 {
 		t.Fatalf("projections after relabel = %d err=%v, want 0 (superseded)", len(projs), err)

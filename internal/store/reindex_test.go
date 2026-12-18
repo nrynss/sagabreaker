@@ -290,6 +290,8 @@ func TestReindexWorkForcesNewSegmentation(t *testing.T) {
  VALUES('a1',1,'ill1','k1','scene',1,1,'A stale scene','<svg/>','e2')`,
 		`INSERT INTO illustrations(analysis_id,through_chapter,stable_id,local_key,kind,ordinal,chapter,caption,svg,quote_evidence_id)
  VALUES('a1',0,'ill0','k0','scene',1,1,'A whole-book scene','<svg/>','e2')`,
+		`INSERT INTO illustration_skips(analysis_id,through_chapter,chapter,stage_revision) VALUES('a1',1,1,1)`,
+		`INSERT INTO illustration_skips(analysis_id,through_chapter,chapter,stage_revision) VALUES('a1',0,2,1)`,
 	} {
 		_, err := s.db.Writer().ExecContext(ctx, q)
 		check(t, err)
@@ -348,6 +350,17 @@ func TestReindexWorkForcesNewSegmentation(t *testing.T) {
 	check(t, s.db.Reader().QueryRow(`SELECT COUNT(*) FROM illustrations WHERE analysis_id='a1' AND through_chapter=0`).Scan(&illustrations))
 	if illustrations != 1 {
 		t.Fatalf("whole-work illustrations = %d after reindex", illustrations)
+	}
+	// Skips follow the same rule: the chapter-1 skip (built against the old
+	// whole-book chapter 1) goes with the cast, the whole-work skip stays.
+	var skips int
+	check(t, s.db.Reader().QueryRow(`SELECT COUNT(*) FROM illustration_skips WHERE analysis_id='a1' AND through_chapter=1`).Scan(&skips))
+	if skips != 0 {
+		t.Fatalf("%d stale illustration skips survived reindex", skips)
+	}
+	check(t, s.db.Reader().QueryRow(`SELECT COUNT(*) FROM illustration_skips WHERE analysis_id='a1' AND through_chapter=0`).Scan(&skips))
+	if skips != 1 {
+		t.Fatalf("whole-work illustration skips = %d after reindex", skips)
 	}
 	// The committed chapter-1 stage row is superseded (no revision, pending);
 	// the whole-work row keeps its committed projection and the uncommitted

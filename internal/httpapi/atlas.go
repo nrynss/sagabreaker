@@ -606,9 +606,10 @@ func (a *AtlasAPI) illustrations(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			respond(w, http.StatusOK, atlas.IllustrationsView{
-				Through:   scope.Through,
-				Scenes:    []atlas.IllustrationView{},
-				Portraits: []atlas.IllustrationView{},
+				Through:         scope.Through,
+				SkippedChapters: []int{},
+				Scenes:          []atlas.IllustrationView{},
+				Portraits:       []atlas.IllustrationView{},
 			})
 			return
 		}
@@ -620,6 +621,9 @@ func (a *AtlasAPI) illustrations(w http.ResponseWriter, r *http.Request) {
 	}
 	if view.Portraits == nil {
 		view.Portraits = []atlas.IllustrationView{}
+	}
+	if view.SkippedChapters == nil {
+		view.SkippedChapters = []int{}
 	}
 	respond(w, http.StatusOK, view)
 }

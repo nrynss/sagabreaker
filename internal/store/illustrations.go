@@ -59,10 +59,14 @@ type IllustrationRecord struct {
 	CharacterID string
 }
 
-// IllustrationsRecord is one bounded illustrations batch.
+// IllustrationsRecord is one bounded illustrations batch. SkippedChapters
+// lists chapters this batch deliberately leaves undrawn (a unit too short to
+// hold a scene, or one whose retry came back without a usable drawing),
+// sorted ascending. A skip is cleared when the chapter is drawn later.
 type IllustrationsRecord struct {
-	StageRevision int64
-	Illustrations []IllustrationRecord
+	StageRevision   int64
+	Illustrations   []IllustrationRecord
+	SkippedChapters []int
 }
 
 // StoredIllustration is a recorded illustration with its verified passage.
@@ -81,9 +85,12 @@ type StoredIllustration struct {
 }
 
 // StoredIllustrations is the whole recorded layer for one limit.
+// SkippedChapters is the sorted list of chapters recorded as deliberately
+// undrawn.
 type StoredIllustrations struct {
-	Through       int
-	Illustrations []StoredIllustration
+	Through         int
+	Illustrations   []StoredIllustration
+	SkippedChapters []int
 }
 
 // basicSVGSafe is a second, cheap guard after the allowlist cleaner:
@@ -132,6 +139,21 @@ func validateIllustrationsRecord(rec IllustrationsRecord) error {
 		ids[il.StableID] = true
 		ords[il.Ordinal] = true
 	}
+	drawn := make(map[int]bool, len(rec.Illustrations))
+	for _, il := range rec.Illustrations {
+		if il.Kind == IllustrationScene {
+			drawn[il.Chapter] = true
+		}
+	}
+	prev := 0
+	for _, ch := range rec.SkippedChapters {
+		// Sorted, unique and positive: the list is a set, and its order is
+		// part of the stored shape so a replay is byte-stable.
+		if ch <= prev || drawn[ch] {
+			return ErrInvalid
+		}
+		prev = ch
+	}
 	return nil
 }
 
@@ -173,6 +195,11 @@ func (s *Store) UpsertIllustrations(ctx context.Context, owner, analysisID strin
 	if (through == 0 && throughResolved != len(doc.Chapters)) ||
 		(through != 0 && throughResolved != through) {
 		return StoredIllustrations{}, ErrInvalid
+	}
+	for _, ch := range rec.SkippedChapters {
+		if ch > throughResolved {
+			return StoredIllustrations{}, ErrInvalid
+		}
 	}
 	var resolved []resolvedIllustration
 	for _, il := range rec.Illustrations {
@@ -345,6 +372,26 @@ func (s *Store) UpsertIllustrations(ctx context.Context, owner, analysisID strin
 			return StoredIllustrations{}, err
 		}
 	}
+	// A chapter drawn now is no longer skipped, and a skip is never recorded
+	// for a chapter this layer already draws.
+	for _, ri := range resolved {
+		if ri.rec.Kind != IllustrationScene {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM illustration_skips
+			WHERE analysis_id=? AND through_chapter=? AND chapter=?`, analysisID, through, ri.rec.Chapter); err != nil {
+			return StoredIllustrations{}, err
+		}
+	}
+	for _, ch := range rec.SkippedChapters {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO illustration_skips
+			(analysis_id,through_chapter,chapter,stage_revision)
+			SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM illustrations
+				WHERE analysis_id=? AND through_chapter=? AND chapter=? AND kind=?)`,
+			analysisID, through, ch, rec.StageRevision, analysisID, through, ch, IllustrationScene); err != nil {
+			return StoredIllustrations{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return StoredIllustrations{}, err
 	}
@@ -373,7 +420,27 @@ func (s *Store) Illustrations(ctx context.Context, owner, analysisID string, thr
 	if !exists {
 		return StoredIllustrations{}, ErrNotFound
 	}
-	out := StoredIllustrations{Through: through, Illustrations: []StoredIllustration{}}
+	out := StoredIllustrations{Through: through, Illustrations: []StoredIllustration{}, SkippedChapters: []int{}}
+	{
+		srows, err := tx.QueryContext(ctx, `SELECT chapter FROM illustration_skips
+			WHERE analysis_id=? AND through_chapter=? ORDER BY chapter`, analysisID, through)
+		if err != nil {
+			return StoredIllustrations{}, err
+		}
+		for srows.Next() {
+			var ch int
+			if err := srows.Scan(&ch); err != nil {
+				srows.Close()
+				return StoredIllustrations{}, err
+			}
+			out.SkippedChapters = append(out.SkippedChapters, ch)
+		}
+		if err := srows.Err(); err != nil {
+			srows.Close()
+			return StoredIllustrations{}, err
+		}
+		srows.Close()
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT stable_id,local_key,ordinal,kind,chapter,caption,svg,quote_evidence_id,character_id,stage_revision
 		FROM illustrations WHERE analysis_id=? AND through_chapter=? ORDER BY chapter,ordinal,stable_id`, analysisID, through)
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,13 +27,21 @@ import (
 
 // Deterministic fixture story: two captains share the title
 // "Captain", Mina is unambiguous, and Lúcia Vale (alias Wren) is
-// revealed only in chapter 3.
+// revealed only in chapter 3. Every chapter carries enough prose to be
+// drawable (illustrationMinUnitBytes), so the illustrations stage draws one
+// scene per chapter instead of skipping it as a contents entry.
 const atlasSource = "Chapter 1. The harbour\n\n" +
-	"Captain Ana Ruiz locked the harbour office at dawn. Captain Tomas Vale mended the harbour nets by the pier. Mina opened the ferry office for the first time in eleven years.\n\n" +
+	"Captain Ana Ruiz locked the harbour office at dawn. Captain Tomas Vale mended the harbour nets by the pier. Mina opened the ferry office for the first time in eleven years. " +
+	"The tide came over the road and the gulls argued on the roof of the shed, and nobody in the harbour thought the morning unusual enough to mention. " +
+	"A ledger of crossings lay open on the counter, its pages stiff with salt and its margins full of small, patient marks.\n\n" +
 	"Chapter 2. The crossing\n\n" +
-	"On the final crossing of the Heron, exactly six passengers came home. “Call me Wren,” she said.\n\n" +
+	"On the final crossing of the Heron, exactly six passengers came home. “Call me Wren,” she said. " +
+	"The river carried the ferry sideways and the old bell rang once for every passenger, and Wren counted them twice without writing anything down. " +
+	"Beyond the windows the far bank slid past slowly, and the wet seats shone in the last of the light.\n\n" +
 	"Chapter 3. The reveal\n\n" +
-	"My name is Lúcia Vale.\n"
+	"My name is Lúcia Vale. " +
+	"She had kept the name quiet for eleven years, and the bell book had kept it for her, page after page, in ink that had faded to the colour of weak tea. " +
+	"Mina read the entry twice before she answered, and the ferry office was very still around them.\n"
 
 const wholeOverviewJSON = `{
  "characters": [
@@ -540,6 +549,49 @@ func TestAtlasIllustrationsRoute(t *testing.T) {
 	}
 	if f.ft.count() != calls {
 		t.Fatalf("GET illustrations dispatched provider calls: %d -> %d", calls, f.ft.count())
+	}
+}
+
+// A whole-book layer with one undrawn chapter still serves its other
+// drawings, lists the skipped chapter, and clears the skip once the chapter
+// is drawn.
+func TestAtlasIllustrationsRouteSkippedChapters(t *testing.T) {
+	f := setupAtlas(t)
+	f.seedOverview(t, f.sessionID)
+	const sceneSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="#eee"/></svg>`
+	scene := func(id, key string, chapter int, quote string) store.IllustrationRecord {
+		return store.IllustrationRecord{
+			StableID: id, LocalKey: key, Ordinal: chapter - 1, Kind: store.IllustrationScene, Chapter: chapter,
+			Caption: fmt.Sprintf("Scene %d", chapter), SVG: sceneSVG,
+			Quote: evidence.Candidate{Quote: quote, Chapter: chapter},
+		}
+	}
+	first := store.IllustrationsRecord{StageRevision: 1, SkippedChapters: []int{2},
+		Illustrations: []store.IllustrationRecord{
+			scene("ill_skip_1", "s1", 1, "Mina opened the ferry office for the first time in eleven years."),
+			scene("ill_skip_3", "s3", 3, "My name is Lúcia Vale."),
+		}}
+	if _, err := f.db.UpsertIllustrations(t.Context(), f.owner, f.analysisID, 0, 3, first); err != nil {
+		t.Fatal(err)
+	}
+	w := f.req(t, f.cookie, "GET", f.atlasPath(f.sessionID)+"/illustrations?analysis_id="+f.analysisID, "", 200, nil)
+	out := read[atlas.IllustrationsView](t, w)
+	if out.Complete || len(out.Scenes) != 2 || !slices.Equal(out.SkippedChapters, []int{2}) {
+		t.Fatalf("illustrations = %+v, want two scenes, skipped [2] and not complete", out)
+	}
+
+	// The retry eventually draws chapter 2: the skip is cleared and the
+	// layer becomes complete.
+	second := store.IllustrationsRecord{StageRevision: 2, Illustrations: []store.IllustrationRecord{
+		scene("ill_skip_2", "s2", 2, "On the final crossing of the Heron, exactly six passengers came home."),
+	}}
+	if _, err := f.db.UpsertIllustrations(t.Context(), f.owner, f.analysisID, 0, 3, second); err != nil {
+		t.Fatal(err)
+	}
+	w = f.req(t, f.cookie, "GET", f.atlasPath(f.sessionID)+"/illustrations?analysis_id="+f.analysisID, "", 200, nil)
+	out = read[atlas.IllustrationsView](t, w)
+	if !out.Complete || len(out.Scenes) != 3 || len(out.SkippedChapters) != 0 {
+		t.Fatalf("illustrations after the retry = %+v, want three scenes, no skips and complete", out)
 	}
 }
 

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/nrynss/sagabreaker/internal/evidence"
 	"github.com/nrynss/sagabreaker/internal/ingest"
 	"github.com/nrynss/sagabreaker/internal/store"
 )
@@ -235,8 +237,13 @@ func TestIllustrationUnitsPartRule(t *testing.T) {
 	}
 }
 
-// twoChapterSource is a minimal two-unit book: one sentence per chapter.
-const twoChapterSource = "Chapter 1. One\n\nMina spoke first.\n\nChapter 2. Two\n\nMina spoke second.\n"
+// twoChapterSource is a minimal two-unit book: each chapter is long enough
+// to be worth a drawing (a chapter under illustrationMinUnitBytes is
+// deliberately skipped before dispatch).
+var twoChapterSource = "Chapter 1. One\n\nMina spoke first. " +
+	strings.Repeat("The ferry office was quiet and the bell book lay open. ", 5) +
+	"\n\nChapter 2. Two\n\nMina spoke second. " +
+	strings.Repeat("Wren turned the brass token over in the lamplight. ", 5) + "\n"
 
 func twoChapterOverview() candidate {
 	return candidate{
@@ -335,9 +342,9 @@ func TestIllustrationsShortReplyRetriesMissingUnits(t *testing.T) {
 	}
 }
 
-// A retry that still omits the unit fails the run naming it, and the
-// incomplete scene layer is never shown.
-func TestIllustrationsPersistentShortfallFails(t *testing.T) {
+// A retry that still omits the unit records a skip: the book keeps its
+// other drawing, the skipped chapter is listed, and the run does not fail.
+func TestIllustrationsPersistentShortfallSkips(t *testing.T) {
 	ft := &fakeTransport{handler: twoChapterHandler(t, func(lo, hi int, body []byte) candIllustrations {
 		if bytes.Contains(body, []byte("Portraits-only retry")) {
 			return candIllustrations{Scenes: []candIllustration{}, Portraits: []candIllustration{portraitFor(1)}}
@@ -350,23 +357,327 @@ func TestIllustrationsPersistentShortfallFails(t *testing.T) {
 	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
 		t.Fatal(err)
 	}
-	_, err := h.svc.RunIllustrations(ctx, "alice", analysisID, session, IllustrationsRequest{})
-	if err == nil || !strings.Contains(err.Error(), "chapter 2") {
-		t.Fatalf("err = %v, want a named missing chapter", err)
+	res, err := h.svc.RunIllustrations(ctx, "alice", analysisID, session, IllustrationsRequest{})
+	if err != nil {
+		t.Fatalf("a chapter that never comes back failed the book: %v", err)
+	}
+	if len(res.Scenes) != 1 || res.Scenes[0].Chapter != 1 {
+		t.Fatalf("scenes = %+v, want chapter 1 only", res.Scenes)
+	}
+	if !slices.Equal(res.SkippedChapters, []int{2}) {
+		t.Fatalf("skipped = %v, want [2]", res.SkippedChapters)
 	}
 	view, lerr := h.svc.ListIllustrations(ctx, "alice", analysisID, 0)
 	if lerr != nil {
 		t.Fatal(lerr)
 	}
-	if len(view.Scenes) != 0 || view.Complete {
-		t.Fatalf("incomplete layer shown: %+v", view)
+	if view.Complete || len(view.Scenes) != 1 || !slices.Equal(view.SkippedChapters, []int{2}) {
+		t.Fatalf("listed = %+v, want one scene, skipped [2], complete false", view)
+	}
+}
+
+// A retry that errors (not merely a reply without the scene) still leaves the
+// skip recorded: the read path must show the skipped chapter beside the
+// drawing that succeeded, never hide the whole layer.
+func TestIllustrationsRetryErrorPersistsSkip(t *testing.T) {
+	ft := &fakeTransport{handler: twoChapterHandler(t, func(lo, hi int, body []byte) candIllustrations {
+		switch {
+		case bytes.Contains(body, []byte("Portraits-only retry")):
+			return candIllustrations{Scenes: []candIllustration{}, Portraits: []candIllustration{portraitFor(1)}}
+		case lo == 1 && hi == 2:
+			return candIllustrations{Scenes: []candIllustration{sceneFor(1)}, Portraits: []candIllustration{portraitFor(1)}}
+		default:
+			// The one-unit retry comes back malformed: a hard error.
+			return candIllustrations{}
+		}
+	})}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", []byte(twoChapterSource))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunIllustrations(ctx, "alice", analysisID, session, IllustrationsRequest{})
+	if err != nil {
+		t.Fatalf("an errored retry failed the book: %v", err)
+	}
+	if len(res.Scenes) != 1 || res.Scenes[0].Chapter != 1 || !slices.Equal(res.SkippedChapters, []int{2}) {
+		t.Fatalf("result = %d scenes, skipped %v, want chapter 1 and [2]", len(res.Scenes), res.SkippedChapters)
+	}
+	view, lerr := h.svc.ListIllustrations(ctx, "alice", analysisID, 0)
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	if view.Complete || len(view.Scenes) != 1 || !slices.Equal(view.SkippedChapters, []int{2}) {
+		t.Fatalf("listed = %+v, want the drawn chapter 1, skipped [2], complete false", view)
+	}
+	if !slices.Equal(res.SkippedChapters, view.SkippedChapters) {
+		t.Fatalf("result skipped %v != view skipped %v", res.SkippedChapters, view.SkippedChapters)
+	}
+}
+
+// The retry that never draws commits a skip projection, so a replay of the
+// book costs no provider call and reports the same skipped chapter.
+func TestIllustrationsSkipReplaysFree(t *testing.T) {
+	ft := &fakeTransport{handler: twoChapterHandler(t, func(lo, hi int, body []byte) candIllustrations {
+		if bytes.Contains(body, []byte("Portraits-only retry")) {
+			return candIllustrations{Scenes: []candIllustration{}, Portraits: []candIllustration{portraitFor(1)}}
+		}
+		return candIllustrations{Scenes: []candIllustration{sceneFor(1)}, Portraits: []candIllustration{portraitFor(1)}}
+	})}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", []byte(twoChapterSource))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.RunIllustrations(ctx, "alice", analysisID, session, IllustrationsRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	calls := ft.count()
+	replay, err := h.svc.RunIllustrations(ctx, "alice", analysisID, session, IllustrationsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ft.count() != calls || !replay.CacheHit {
+		t.Fatalf("replay calls=%d cacheHit=%v, want no new call and a hit", ft.count()-calls, replay.CacheHit)
+	}
+	if !slices.Equal(replay.SkippedChapters, []int{2}) || len(replay.Scenes) != 1 {
+		t.Fatalf("replay = %d scenes, skipped %v, want the same one scene and [2]", len(replay.Scenes), replay.SkippedChapters)
+	}
+}
+
+// A contents-style unit too short to hold a scene is skipped before dispatch:
+// no retry call is made for it, and the rest of the book still draws.
+func TestIllustrationsShortUnitSkippedWithoutACall(t *testing.T) {
+	src := "Chapter 1. One\n\nMina spoke first. " +
+		strings.Repeat("The ferry office was quiet and the bell book lay open. ", 5) +
+		"\n\nChapter 2. Two\n\nTwo.\n"
+	ft := &fakeTransport{handler: twoChapterHandler(t, func(lo, hi int, body []byte) candIllustrations {
+		if bytes.Contains(body, []byte("Portraits-only retry")) {
+			return candIllustrations{Scenes: []candIllustration{}, Portraits: []candIllustration{portraitFor(1)}}
+		}
+		return candIllustrations{Scenes: []candIllustration{sceneFor(1)}, Portraits: []candIllustration{portraitFor(1)}}
+	})}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", []byte(src))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunIllustrations(ctx, "alice", analysisID, session, IllustrationsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Overview + one scene batch: chapter 2 never earns a retry call.
+	if ft.count() != 2 {
+		t.Fatalf("calls = %d, want overview + one batch and no retry for the short unit", ft.count())
+	}
+	if len(res.Scenes) != 1 || !slices.Equal(res.SkippedChapters, []int{2}) {
+		t.Fatalf("result = %d scenes, skipped %v, want one scene and [2]", len(res.Scenes), res.SkippedChapters)
+	}
+}
+
+// A book whose every unit is too short still records the skips, so the read
+// path can say why nothing was drawn; with one drawing already recorded the
+// same run succeeds and only the undrawn chapter is reported.
+func TestIllustrationsAllShortRecordsSkips(t *testing.T) {
+	const shortSource = "Chapter 1. One\n\nMina spoke first.\n\nChapter 2. Two\n\nMina spoke second.\n"
+	ft := &fakeTransport{handler: twoChapterHandler(t, func(lo, hi int, body []byte) candIllustrations {
+		return candIllustrations{Scenes: []candIllustration{}, Portraits: []candIllustration{}}
+	})}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", []byte(shortSource))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunIllustrations(ctx, "alice", analysisID, session, IllustrationsRequest{})
+	if err == nil {
+		t.Fatal("an all-short run reported success with nothing drawn")
+	}
+	if !slices.Equal(res.SkippedChapters, []int{1, 2}) {
+		t.Fatalf("result skipped = %v, want [1 2]", res.SkippedChapters)
+	}
+	view, lerr := h.svc.ListIllustrations(ctx, "alice", analysisID, 0)
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	if len(view.Scenes) != 0 || !slices.Equal(view.SkippedChapters, []int{1, 2}) {
+		t.Fatalf("listed = %+v, want no scenes and skipped [1 2]", view)
+	}
+	if ft.count() != 1 {
+		t.Fatalf("calls = %d, want only the overview: a short unit is never dispatched", ft.count())
+	}
+
+	// One recorded drawing makes the run a success; chapter 1 is no longer
+	// reported as skipped because it is drawn.
+	seed := store.IllustrationsRecord{StageRevision: 1, Illustrations: []store.IllustrationRecord{{
+		StableID: "ill_seed", LocalKey: "s1", Ordinal: 0, Kind: store.IllustrationScene, Chapter: 1,
+		Caption: "Mina speaks", SVG: illustrationTestSVG,
+		Quote: evidence.Candidate{Quote: "Mina spoke first.", Chapter: 1},
+	}}}
+	if _, err := h.db.UpsertIllustrations(ctx, "alice", analysisID, 0, 2, seed); err != nil {
+		t.Fatal(err)
+	}
+	res, err = h.svc.RunIllustrations(ctx, "alice", analysisID, session, IllustrationsRequest{})
+	if err != nil {
+		t.Fatalf("a recorded drawing did not save the run: %v", err)
+	}
+	view, err = h.svc.ListIllustrations(ctx, "alice", analysisID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Scenes) != 1 || !slices.Equal(view.SkippedChapters, []int{2}) || !slices.Equal(res.SkippedChapters, view.SkippedChapters) {
+		t.Fatalf("result skipped %v, view = %d scenes skipped %v, want one scene and [2]", res.SkippedChapters, len(view.Scenes), view.SkippedChapters)
+	}
+}
+
+// If every unit is skipped nothing was drawn, so the run fails honestly
+// instead of reporting an empty success.
+func TestIllustrationsAllUnitsSkippedFails(t *testing.T) {
+	ft := &fakeTransport{handler: twoChapterHandler(t, func(lo, hi int, body []byte) candIllustrations {
+		return candIllustrations{Scenes: []candIllustration{}, Portraits: []candIllustration{}}
+	})}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", []byte(twoChapterSource))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunIllustrations(ctx, "alice", analysisID, session, IllustrationsRequest{})
+	if err == nil {
+		t.Fatal("an all-skipped run reported success with nothing drawn")
+	}
+	if len(res.Scenes) != 0 || !slices.Equal(res.SkippedChapters, []int{1, 2}) {
+		t.Fatalf("result = %d scenes, skipped %v, want none and [1 2]", len(res.Scenes), res.SkippedChapters)
+	}
+}
+
+// A unit filtered as short can still be drawn inside a batch whose range
+// spans it. The stored drawing wins: the result never reports a chapter the
+// book actually has, and it always agrees with the read view.
+func TestIllustrationsDrawnShortUnitNotReportedSkipped(t *testing.T) {
+	src := "Chapter 1. One\n\nMina spoke first. " +
+		strings.Repeat("The ferry office was quiet and the bell book lay open. ", 5) +
+		"\n\nChapter 2. Two\n\nMina whispered the second name.\n\nChapter 3. Three\n\nMina spoke third. " +
+		strings.Repeat("Wren turned the brass token over in the lamplight. ", 5) + "\n"
+	quotes := map[int]string{1: "Mina spoke first.", 2: "Mina whispered the second name.", 3: "Mina spoke third."}
+	ft := &fakeTransport{handler: func(_ int, body []byte) string {
+		if !bytes.Contains(body, []byte("Draw from the supplied source only")) {
+			return mustJSON(t, twoChapterOverview())
+		}
+		if bytes.Contains(body, []byte("Portraits-only retry")) {
+			return mustJSONIllustrations(t, candIllustrations{Scenes: []candIllustration{}, Portraits: []candIllustration{portraitFor(1)}})
+		}
+		lo, hi := rangeOf(t, body)
+		cand := candIllustrations{Scenes: []candIllustration{}, Portraits: []candIllustration{}}
+		for n := lo; n <= hi; n++ {
+			q, ok := quotes[n]
+			if !ok {
+				continue
+			}
+			// Draws every chapter in the range, including the short one
+			// the batch was not asked for.
+			cand.Scenes = append(cand.Scenes, candIllustration{
+				Key: fmt.Sprintf("s%d", n), Chapter: n, Caption: fmt.Sprintf("Scene %d", n),
+				SVG: illustrationTestSVG, Quote: q,
+			})
+		}
+		if bytes.Contains(body, []byte("Also draw portraits")) {
+			cand.Portraits = append(cand.Portraits, portraitFor(1))
+		}
+		return mustJSONIllustrations(t, cand)
+	}}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", []byte(src))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunIllustrations(ctx, "alice", analysisID, session, IllustrationsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Scenes) != 3 || len(res.SkippedChapters) != 0 {
+		t.Fatalf("result = %d scenes, skipped %v, want all three drawn and no skip", len(res.Scenes), res.SkippedChapters)
+	}
+	view, err := h.svc.ListIllustrations(ctx, "alice", analysisID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Scenes) != 3 || !slices.Equal(res.SkippedChapters, view.SkippedChapters) {
+		t.Fatalf("result skipped %v vs view skipped %v (%d scenes)", res.SkippedChapters, view.SkippedChapters, len(view.Scenes))
+	}
+}
+
+// An undrawable chapter in an early batch must not stop the later batches:
+// the 12-chapter book loses chapter 2 and still draws 3-12.
+func TestIllustrationsSkipContinuesLaterBatches(t *testing.T) {
+	var src strings.Builder
+	for n := 1; n <= 12; n++ {
+		fmt.Fprintf(&src, "Chapter %d. Part\n\nMina spoke sentence %d. %s\n\n", n, n,
+			strings.Repeat("The bell book waited on the desk. ", 5))
+	}
+	ov := candidate{
+		Characters: []candCharacter{{
+			Key: "c1", Name: "Mina", Aliases: []candAlias{},
+			FirstQuote: "Mina spoke sentence 1.", FirstChapter: 1,
+		}},
+		Beats: []candBeat{}, Threads: []candThread{},
+	}
+	ovJSON := mustJSON(t, ov)
+	ft := &fakeTransport{handler: func(_ int, body []byte) string {
+		if !bytes.Contains(body, []byte("Draw from the supplied source only")) {
+			return ovJSON
+		}
+		lo, hi := rangeOf(t, body)
+		cand := candIllustrations{Scenes: []candIllustration{}, Portraits: []candIllustration{}}
+		for n := lo; n <= hi; n++ {
+			if n == 2 {
+				continue // never comes back, not even on its retry
+			}
+			cand.Scenes = append(cand.Scenes, candIllustration{
+				Key: fmt.Sprintf("s%d", n), Chapter: n, Caption: fmt.Sprintf("Scene %d", n),
+				SVG: illustrationTestSVG, Quote: fmt.Sprintf("Mina spoke sentence %d.", n),
+			})
+		}
+		if bytes.Contains(body, []byte("Also draw portraits")) {
+			cand.Portraits = append(cand.Portraits, candIllustration{
+				Key: "p1", Chapter: 1, CharacterRef: "char1", Caption: "Mina, drawn",
+				SVG: illustrationTestSVG, Quote: "Mina spoke sentence 1.",
+			})
+		}
+		return mustJSONIllustrations(t, cand)
+	}}
+	h := newHarness(t, ft)
+	_, analysisID, session := h.book(t, "alice", []byte(src.String()))
+	ctx := t.Context()
+	if _, err := h.svc.Run(ctx, "alice", analysisID, session); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.svc.RunIllustrations(ctx, "alice", analysisID, session, IllustrationsRequest{})
+	if err != nil {
+		t.Fatalf("chapter 2 cost the rest of the book: %v", err)
+	}
+	if len(res.Scenes) != 11 || !slices.Equal(res.SkippedChapters, []int{2}) {
+		t.Fatalf("result = %d scenes, skipped %v, want 11 scenes and [2]", len(res.Scenes), res.SkippedChapters)
+	}
+	for _, sc := range res.Scenes {
+		if sc.Chapter == 2 {
+			t.Fatalf("chapter 2 was drawn: %+v", sc)
+		}
+	}
+	if res.Scenes[len(res.Scenes)-1].Chapter != 12 {
+		t.Fatalf("last scene = chapter %d, want the final batch still drawn", res.Scenes[len(res.Scenes)-1].Chapter)
 	}
 }
 
 // A first reply that skips portraits triggers exactly one portraits-only
 // retry; its portrait is recorded and the scenes are untouched.
 func TestIllustrationsPortraitRetry(t *testing.T) {
-	const oneChapter = "Chapter 1. One\n\nMina spoke first.\n"
+	oneChapter := "Chapter 1. One\n\nMina spoke first. " +
+		strings.Repeat("The ferry office was quiet and the bell book lay open. ", 5) + "\n"
 	ft := &fakeTransport{handler: func(_ int, body []byte) string {
 		if !bytes.Contains(body, []byte("Draw from the supplied source only")) {
 			return mustJSON(t, twoChapterOverview())
@@ -525,7 +836,8 @@ func TestIllustrationsSchemaCompiles(t *testing.T) {
 func TestIllustrationsBatchesAndReplays(t *testing.T) {
 	var src strings.Builder
 	for n := 1; n <= 12; n++ {
-		fmt.Fprintf(&src, "Chapter %d. Part\n\nMina spoke sentence %d.\n\n", n, n)
+		fmt.Fprintf(&src, "Chapter %d. Part\n\nMina spoke sentence %d. %s\n\n", n, n,
+			strings.Repeat("The bell book waited on the desk. ", 5))
 	}
 	ov := candidate{
 		Characters: []candCharacter{{

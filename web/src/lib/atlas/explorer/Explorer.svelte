@@ -493,6 +493,14 @@
         </section>
       {/if}
 
+      {#if illustrations && illustrations.skipped_chapters.length > 0}
+        <!-- One honest whole-book note; never a marker per chapter. -->
+        <p class="muted skipped-note">
+          {illustrations.skipped_chapters.length}
+          {illustrations.skipped_chapters.length === 1 ? 'chapter' : 'chapters'} could not be drawn.
+        </p>
+      {/if}
+
       {#if !hideStoryline}
       <Storyline
         data={scopedData}
@@ -649,6 +657,10 @@
     border: 1px solid var(--line);
     border-radius: 12px;
     background: var(--ground);
+  }
+  .skipped-note {
+    margin: 0 0 14px;
+    font-size: 13px;
   }
   .stages h3 {
     font-size: 15px;

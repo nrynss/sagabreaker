@@ -158,6 +158,7 @@ func (s *Store) ReindexWork(ctx context.Context, owner, workID string) (*ingest.
 			`DELETE FROM scenes WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
 			`DELETE FROM continuity_findings WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
 			`DELETE FROM illustrations WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
+			`DELETE FROM illustration_skips WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
 			`DELETE FROM beats WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
 			`DELETE FROM threads WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,
 			`DELETE FROM characters WHERE through_chapter=1 AND analysis_id IN (SELECT id FROM analyses WHERE work_id=?)`,

@@ -33,12 +33,19 @@ export interface AtlasIllustration {
 
 export interface IllustrationsData {
   through_chapter: number
+  /**
+   * Chapters deliberately left undrawn (too short to draw, or still missing
+   * after their one retry). The other scenes are still shown; this list is
+   * only for an honest note, never per-chapter clutter.
+   */
+  skipped_chapters: number[]
   scenes: AtlasIllustration[]
   portraits: AtlasIllustration[]
 }
 
 export const EMPTY_ILLUSTRATIONS: IllustrationsData = {
   through_chapter: 0,
+  skipped_chapters: [],
   scenes: [],
   portraits: [],
 }
@@ -75,12 +82,19 @@ function normalizeOne(raw: Partial<AtlasIllustration>, kind: 'scene' | 'portrait
 
 /** Drop malformed entries; empty is the honest picture for a hidden layer. */
 export function normalizeIllustrations(
-  raw: { through_chapter?: unknown; scenes?: unknown; portraits?: unknown } | null | undefined,
+  raw:
+    | { through_chapter?: unknown; skipped_chapters?: unknown; scenes?: unknown; portraits?: unknown }
+    | null
+    | undefined,
 ): IllustrationsData {
   const list = (items: unknown, kind: 'scene' | 'portrait'): AtlasIllustration[] =>
     (Array.isArray(items) ? items : []).filter(usable).map((item) => normalizeOne(item, kind))
+  const skipped = (Array.isArray(raw?.skipped_chapters) ? raw.skipped_chapters : [])
+    .filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0)
+    .sort((a, b) => a - b)
   return {
     through_chapter: typeof raw?.through_chapter === 'number' ? raw.through_chapter : 0,
+    skipped_chapters: [...new Set(skipped)],
     scenes: list(raw?.scenes, 'scene'),
     portraits: list(raw?.portraits, 'portrait'),
   }
@@ -107,7 +121,9 @@ export async function fetchIllustrations(
         : undefined
     throw new AtlasApiError(message ?? 'Illustrations unavailable.', response.status)
   }
-  return normalizeIllustrations(data as { scenes?: unknown; portraits?: unknown; through_chapter?: unknown })
+  return normalizeIllustrations(
+    data as { scenes?: unknown; portraits?: unknown; through_chapter?: unknown; skipped_chapters?: unknown },
+  )
 }
 
 /** UTF-8-safe base64 data URL. The SVG is rendered by <img>, never injected. */

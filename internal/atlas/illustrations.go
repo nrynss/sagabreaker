@@ -6,6 +6,8 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -56,6 +58,11 @@ const (
 	// of shapes.
 	illustrationBatchUnits = 5
 	maxIllustrationCaption = 512
+	// illustrationMinUnitBytes is the shortest unit text worth a drawing
+	// call: a chapter (or part) whose excerpt is smaller than this cannot
+	// hold a scene, so it is recorded as skipped instead of dispatched and
+	// retried. A table-of-contents entry is the typical case.
+	illustrationMinUnitBytes = 200
 
 	// IllustrationsReasoningEffort is the provider reasoning effort for
 	// this stage only. Drawing a layered scene is more deliberate than
@@ -130,24 +137,30 @@ type IllustrationView struct {
 // Under any limit it is empty: a whole-book drawing may show what the
 // reader has not reached.
 type IllustrationsView struct {
-	Through   int                `json:"through_chapter"`
-	Complete  bool               `json:"complete"`
-	Scenes    []IllustrationView `json:"scenes"`
-	Portraits []IllustrationView `json:"portraits"`
+	Through  int  `json:"through_chapter"`
+	Complete bool `json:"complete"`
+	// SkippedChapters lists the chapters of units that were deliberately
+	// left undrawn (too short to draw, or still missing after their one
+	// retry). It is sorted, and a book with skips still shows its other
+	// drawings.
+	SkippedChapters []int              `json:"skipped_chapters"`
+	Scenes          []IllustrationView `json:"scenes"`
+	Portraits       []IllustrationView `json:"portraits"`
 }
 
 // IllustrationsResult is one run: every batch's published illustrations
 // plus receipts. CacheHit is true only when no batch dispatched a provider
 // attempt.
 type IllustrationsResult struct {
-	Scenes         []IllustrationView `json:"scenes"`
-	Portraits      []IllustrationView `json:"portraits"`
-	JobID          string             `json:"job_id"`
-	ChargeRef      string             `json:"charge_ref,omitempty"`
-	Revision       int64              `json:"revision"`
-	CacheHit       bool               `json:"cache_hit"`
-	ProviderUsage  *savant.Usage      `json:"provider_usage,omitempty"`
-	EvidenceCounts evidence.Counts    `json:"evidence_counts"`
+	Scenes          []IllustrationView `json:"scenes"`
+	Portraits       []IllustrationView `json:"portraits"`
+	SkippedChapters []int              `json:"skipped_chapters"`
+	JobID           string             `json:"job_id"`
+	ChargeRef       string             `json:"charge_ref,omitempty"`
+	Revision        int64              `json:"revision"`
+	CacheHit        bool               `json:"cache_hit"`
+	ProviderUsage   *savant.Usage      `json:"provider_usage,omitempty"`
+	EvidenceCounts  evidence.Counts    `json:"evidence_counts"`
 }
 
 // --- Units and batching ---
@@ -414,6 +427,36 @@ type parsedIllustrations struct {
 	portraits []parsedIllustration
 	lo, hi    int
 	required  []illustrationUnit
+	// skipped lists the chapters of required units this reply left out
+	// after the retry: sorted, unique, and expanded over a volume unit.
+	skipped []int
+}
+
+// unitChapters expands a unit to every chapter it covers, so a skipped
+// part reports each of its chapters (the note counts chapters, not units).
+func unitChapters(u illustrationUnit) []int {
+	out := make([]int, 0, u.Hi-u.Lo+1)
+	for ch := u.Lo; ch <= u.Hi; ch++ {
+		out = append(out, ch)
+	}
+	return out
+}
+
+// sortedUniqueInts normalizes a chapter list to the stored shape.
+func sortedUniqueInts(in []int) []int {
+	if len(in) == 0 {
+		return []int{}
+	}
+	out := append([]int{}, in...)
+	sort.Ints(out)
+	n := 1
+	for i := 1; i < len(out); i++ {
+		if out[i] != out[n-1] {
+			out[n] = out[i]
+			n++
+		}
+	}
+	return out[:n]
 }
 
 func illustrationIDFor(analysisID, kind, anchorToken string, passage *evidence.Passage, anchorOffset, ordinal int) (string, error) {
@@ -458,10 +501,12 @@ func illustrationsErr(format string, args ...any) error {
 
 // parseIllustrationsCandidate validates one raw or rebased candidate. It
 // filters per illustration (a bad drawing or an unresolvable quote drops
-// that illustration), keeps at most one scene per unit, and requires a
-// scene for every unit in `required` (a retry batch) with a fatal error
-// naming the missing units. A malformed candidate or a missing array is
-// always fatal. It runs identically on maker, cache-hit and recovery paths.
+// that illustration), keeps at most one scene per unit, and for every unit
+// in `required` (a retry batch) that still has no scene records the unit's
+// chapters as skipped: one undrawable unit is carried in the result, not
+// raised as an error. A required unit outside the batch range is fatal, as
+// are a malformed candidate and a missing array. It runs identically on
+// maker, cache-hit and recovery paths.
 func parseIllustrationsCandidate(analysisID string, reg illustrationRegistry, doc *ingest.Document, through, lo, hi int, portraits bool, required []illustrationUnit, raw []byte) (parsedIllustrations, candIllustrations, evidence.Counts, error) {
 	var empty parsedIllustrations
 	var emptyCand candIllustrations
@@ -571,22 +616,20 @@ func parseIllustrationsCandidate(analysisID string, reg illustrationRegistry, do
 	for i := range cand.Portraits {
 		add(&cand.Portraits[i], store.IllustrationPortrait)
 	}
-	if len(required) > 0 {
-		var missing []string
-		for _, u := range required {
-			found := false
-			for i, du := range units {
-				if du.Lo == u.Lo && du.Hi == u.Hi && seenUnit[i] {
-					found = true
-					break
-				}
-			}
-			if !found {
-				missing = append(missing, unitLabel(u))
+	var skipped []int
+	for _, u := range required {
+		idx := -1
+		for i, du := range units {
+			if du.Lo == u.Lo && du.Hi == u.Hi {
+				idx = i
+				break
 			}
 		}
-		if len(missing) > 0 {
-			return empty, emptyCand, counts, illustrationsErr("missing scene for %s", strings.Join(missing, ", "))
+		if idx < 0 {
+			return empty, emptyCand, counts, illustrationsErr("required unit outside the batch range: %s", unitLabel(u))
+		}
+		if !seenUnit[idx] {
+			skipped = append(skipped, unitChapters(u)...)
 		}
 	}
 
@@ -620,7 +663,8 @@ func parseIllustrationsCandidate(analysisID string, reg illustrationRegistry, do
 	}
 	scenes = assignIllustrationIDs(analysisID, scenes)
 	portraitList = assignIllustrationIDs(analysisID, portraitList)
-	return parsedIllustrations{scenes: scenes, portraits: portraitList, lo: lo, hi: hi, required: required}, cand, counts, nil
+	return parsedIllustrations{scenes: scenes, portraits: portraitList, lo: lo, hi: hi, required: required,
+		skipped: sortedUniqueInts(skipped)}, cand, counts, nil
 }
 
 func portraitCharIndex(reg illustrationRegistry, p parsedIllustration) int {
@@ -698,13 +742,17 @@ type PublishedUnit struct {
 }
 
 // PublishedIllustrations is the projection committed for one batch.
+// SkippedChapters is the sorted expansion of the required units this reply
+// left undrawn: a retry that still omits a chapter commits an honest skip
+// instead of failing the whole stage.
 type PublishedIllustrations struct {
-	Through       int                     `json:"through_chapter"`
-	RangeLo       int                     `json:"range_lo"`
-	RangeHi       int                     `json:"range_hi"`
-	RequiredUnits []PublishedUnit         `json:"required_units"`
-	Scenes        []PublishedIllustration `json:"scenes"`
-	Portraits     []PublishedIllustration `json:"portraits"`
+	Through         int                     `json:"through_chapter"`
+	RangeLo         int                     `json:"range_lo"`
+	RangeHi         int                     `json:"range_hi"`
+	RequiredUnits   []PublishedUnit         `json:"required_units"`
+	SkippedChapters []int                   `json:"skipped_chapters"`
+	Scenes          []PublishedIllustration `json:"scenes"`
+	Portraits       []PublishedIllustration `json:"portraits"`
 }
 
 func publishedUnits(units []illustrationUnit) []PublishedUnit {
@@ -726,8 +774,8 @@ func unitsFromPublished(in []PublishedUnit) []illustrationUnit {
 func buildPublishedIllustrations(parsed parsedIllustrations, effectiveThrough int) PublishedIllustrations {
 	pub := PublishedIllustrations{
 		Through: effectiveThrough, RangeLo: parsed.lo, RangeHi: parsed.hi,
-		RequiredUnits: publishedUnits(parsed.required),
-		Scenes:        []PublishedIllustration{}, Portraits: []PublishedIllustration{},
+		RequiredUnits: publishedUnits(parsed.required), SkippedChapters: sortedUniqueInts(parsed.skipped),
+		Scenes: []PublishedIllustration{}, Portraits: []PublishedIllustration{},
 	}
 	one := func(p parsedIllustration) PublishedIllustration {
 		out := PublishedIllustration{
@@ -862,6 +910,9 @@ func parsePublishedIllustrations(analysisID string, reg illustrationRegistry, do
 			return empty, emptyCand, counts, illustrationsErr("published illustrations required unit mismatch")
 		}
 	}
+	if !slices.Equal(parsed.skipped, pub.SkippedChapters) {
+		return empty, emptyCand, counts, illustrationsErr("published illustrations skipped chapter mismatch")
+	}
 	compare := func(got []parsedIllustration, want []PublishedIllustration) error {
 		for i := range want {
 			g := got[i]
@@ -937,7 +988,8 @@ func transformIllustrations(analysisID string, reg illustrationRegistry, doc *in
 
 // recordFromParsedIllustrations builds the store record for one batch.
 func recordFromParsedIllustrations(parsed parsedIllustrations, stageRevision int64) store.IllustrationsRecord {
-	rec := store.IllustrationsRecord{StageRevision: stageRevision, Illustrations: []store.IllustrationRecord{}}
+	rec := store.IllustrationsRecord{StageRevision: stageRevision,
+		Illustrations: []store.IllustrationRecord{}, SkippedChapters: sortedUniqueInts(parsed.skipped)}
 	add := func(p parsedIllustration) {
 		il := store.IllustrationRecord{
 			StableID: p.id, LocalKey: p.cand.Key, Ordinal: p.ordinal, Kind: p.kind,
@@ -985,7 +1037,8 @@ func validStoredIllustrations(ov Overview, stored store.StoredIllustrations) sto
 	for _, c := range ov.Characters {
 		charIDs[c.ID] = true
 	}
-	out := store.StoredIllustrations{Through: stored.Through, Illustrations: []store.StoredIllustration{}}
+	out := store.StoredIllustrations{Through: stored.Through, Illustrations: []store.StoredIllustration{},
+		SkippedChapters: stored.SkippedChapters}
 	for _, il := range stored.Illustrations {
 		if !store.ValidIllustrationKind(il.Kind) || il.Passage == nil ||
 			il.Caption == "" || il.SVG == "" || len(il.SVG) > store.MaxIllustrationSVGBytes || !basicSVGSafeLocal(il.SVG) {
@@ -1082,21 +1135,49 @@ func (s *Service) loadIllustrationsAt(ctx context.Context, owner, analysisID str
 	}
 	valid.Illustrations = kept
 	complete := len(units) > 0
-	for _, c := range seen {
+	var missing []int
+	for i, c := range seen {
 		if !c {
 			complete = false
-			break
+			missing = append(missing, i)
 		}
 	}
+	// A skip explains a missing unit only when every chapter of that unit
+	// was recorded as skipped. With an unexplained gap the layer keeps the
+	// old rule (hidden, never shown as if it were the whole book); with
+	// every gap explained the rest of the book is shown beside an honest
+	// skip count.
+	skipSet := make(map[int]bool, len(valid.SkippedChapters))
+	for _, ch := range valid.SkippedChapters {
+		skipSet[ch] = true
+	}
+	var explained []int
+	if !complete {
+		all := true
+		for _, ui := range missing {
+			for ch := units[ui].Lo; ch <= units[ui].Hi; ch++ {
+				if skipSet[ch] {
+					explained = append(explained, ch)
+				} else {
+					all = false
+				}
+			}
+		}
+		if !all {
+			explained = nil
+		}
+	}
+	valid.SkippedChapters = sortedUniqueInts(explained)
 	return ov, valid, complete, nil
 }
 
 // ListIllustrations returns the recorded whole-book illustrations at the
 // caller's limit. Under any limit both lists are empty (never an error):
 // the layer is whole-book only until a limit-safe version exists. An
-// incomplete scene layer (a unit without a drawing after retries) is also
-// hidden and reported with complete=false: a partial set is never shown as
-// if it were the book.
+// incomplete scene layer whose gaps are all recorded skips is shown with
+// skipped_chapters and complete=false; an incomplete layer with an
+// unexplained gap is hidden, so a partial set is never shown as if it were
+// the book.
 func (s *Service) ListIllustrations(ctx context.Context, owner, analysisID string, through int) (IllustrationsView, error) {
 	if s == nil || s.db == nil {
 		return IllustrationsView{}, store.ErrInvalid
@@ -1106,7 +1187,12 @@ func (s *Service) ListIllustrations(ctx context.Context, owner, analysisID strin
 		return IllustrationsView{}, err
 	}
 	names := charNames(ov)
-	view := IllustrationsView{Through: stored.Through, Complete: complete, Scenes: []IllustrationView{}, Portraits: []IllustrationView{}}
+	skipped := stored.SkippedChapters
+	if skipped == nil {
+		skipped = []int{}
+	}
+	view := IllustrationsView{Through: stored.Through, Complete: complete, SkippedChapters: skipped,
+		Scenes: []IllustrationView{}, Portraits: []IllustrationView{}}
 	for _, il := range stored.Illustrations {
 		v := illustrationViewFromStored(il, names)
 		if il.Kind == store.IllustrationPortrait {
@@ -1120,7 +1206,7 @@ func (s *Service) ListIllustrations(ctx context.Context, owner, analysisID strin
 			view.Scenes = append(view.Scenes, v)
 		}
 	}
-	if !complete {
+	if !complete && len(skipped) == 0 {
 		view.Scenes = []IllustrationView{}
 	}
 	return view, nil
@@ -1199,17 +1285,59 @@ func (s *Service) RunIllustrations(ctx context.Context, owner, analysisID, sessi
 		}
 		units = selected
 	}
+	// Units too short to hold a scene are never dispatched (and never
+	// retried): they are recorded as skipped so the rest of the book still
+	// runs and the read path can say what is missing.
+	var short []int
+	drawable := make([]illustrationUnit, 0, len(units))
+	for _, u := range units {
+		if illustrationUnitTooShort(doc, u) {
+			short = append(short, unitChapters(u)...)
+			continue
+		}
+		drawable = append(drawable, u)
+	}
+	units = drawable
 	batches := illustrationBatches(units, illustrationBatchUnits)
+
+	res := IllustrationsResult{CacheHit: true, SkippedChapters: []int{}}
+	skipped := append([]int{}, short...)
+	// persistSkips records every chapter this run could not draw: short units
+	// never reach a stage row, and a retry that errored never commits its skip
+	// projection. Without this the result would name skips the read path never
+	// sees, hiding the drawings that did succeed. It is idempotent, and a
+	// chapter drawn by another batch keeps its drawing (the store ignores a
+	// skip for an already drawn chapter).
+	persistSkips := func(list []int) error {
+		all := sortedUniqueInts(list)
+		if len(all) == 0 {
+			return nil
+		}
+		rec := store.IllustrationsRecord{StageRevision: res.Revision, SkippedChapters: all}
+		_, err := s.db.UpsertIllustrations(ctx, owner, analysisID, effective, throughResolved, rec)
+		return err
+	}
 	if len(batches) == 0 {
+		shortSkips := sortedUniqueInts(short)
+		if err := persistSkips(shortSkips); err != nil {
+			return res, err
+		}
 		view, lerr := s.ListIllustrations(ctx, owner, analysisID, scope.Through)
 		if lerr != nil {
 			return IllustrationsResult{}, lerr
 		}
-		return IllustrationsResult{Scenes: view.Scenes, Portraits: view.Portraits, CacheHit: true}, nil
+		res.Scenes, res.Portraits, res.SkippedChapters = view.Scenes, view.Portraits, view.SkippedChapters
+		if len(shortSkips) > 0 {
+			slog.Warn("illustrations: chapters could not be drawn",
+				"analysis_id", analysisID, "skipped", len(shortSkips), "chapters", shortSkips)
+		}
+		if len(view.Scenes) == 0 && len(view.Portraits) == 0 && len(res.SkippedChapters) > 0 {
+			return res, fmt.Errorf("illustrations: nothing could be drawn (%d chapters skipped)", len(res.SkippedChapters))
+		}
+		return res, nil
 	}
 
 	schema := IllustrationsSchema()
-	res := IllustrationsResult{CacheHit: true}
 	var usage savant.Usage
 	usageAny := false
 
@@ -1320,33 +1448,67 @@ func (s *Service) RunIllustrations(ctx context.Context, owner, analysisID, sessi
 				_, _ = runBatch(retry, true, bi, len(batches))
 			}
 		}
-		// One bounded missing-unit retry per undrawn unit: the reply for
-		// the retry is required to contain that unit, so a persistent
-		// shortfall fails here, honestly, naming the units.
-		var failed []string
+		// One bounded missing-unit retry per undrawn unit. The retry is
+		// still asked to contain that unit, but a reply that omits it
+		// again commits an honest skip (its projection carries
+		// skipped_chapters) instead of failing the whole stage: one
+		// undrawable chapter must not cost the rest of the book. A retry
+		// that errors outright is skipped the same way.
 		for _, u := range missingUnits(batch.Units, parsed.scenes) {
 			retry := illustrationBatch{
 				RangeLo: u.Lo, RangeHi: u.Hi, Units: []illustrationUnit{u},
 				Required:  []illustrationUnit{u},
 				KeyMarker: fmt.Sprintf("missing-unit:%d-%d", u.Lo, u.Hi),
 			}
-			if _, err := runBatch(retry, false, bi, len(batches)); err != nil {
-				failed = append(failed, unitLabel(u))
+			retried, rerr := runBatch(retry, false, bi, len(batches))
+			if rerr != nil {
+				slog.Warn("illustrations: leaving a unit undrawn after its retry",
+					"analysis_id", analysisID, "unit", unitLabel(u), "error", rerr)
+				skipped = append(skipped, unitChapters(u)...)
+				continue
 			}
-		}
-		if len(failed) > 0 {
-			return res, fmt.Errorf("illustrations: still missing %s after retry", strings.Join(failed, ", "))
+			if len(retried.skipped) > 0 {
+				slog.Warn("illustrations: unit still undrawn after its retry",
+					"analysis_id", analysisID, "unit", unitLabel(u), "chapters", retried.skipped)
+				skipped = append(skipped, retried.skipped...)
+			}
 		}
 	}
 	if usageAny {
 		res.ProviderUsage = &usage
 	}
+	if err := persistSkips(skipped); err != nil {
+		return res, err
+	}
 	view, err := s.ListIllustrations(ctx, owner, analysisID, scope.Through)
 	if err != nil {
 		return res, err
 	}
-	res.Scenes, res.Portraits = view.Scenes, view.Portraits
+	// The stored state is the truth: a chapter a batch actually drew is not
+	// skipped, even when its unit was filtered as short before dispatch.
+	res.Scenes, res.Portraits, res.SkippedChapters = view.Scenes, view.Portraits, view.SkippedChapters
+	if len(res.SkippedChapters) > 0 {
+		slog.Warn("illustrations: chapters could not be drawn",
+			"analysis_id", analysisID, "skipped", len(res.SkippedChapters), "chapters", res.SkippedChapters)
+	}
+	if len(res.Scenes) == 0 && len(res.Portraits) == 0 {
+		return res, fmt.Errorf("illustrations: nothing could be drawn (%d chapters could not be drawn)", len(res.SkippedChapters))
+	}
 	return res, nil
+}
+
+// illustrationUnitTooShort reports whether a unit's text is too short to
+// hold a scene: a contents entry, a bare heading, a one-line chapter. An
+// unreadable range is not skipped, so the model still gets its chance.
+func illustrationUnitTooShort(doc *ingest.Document, u illustrationUnit) bool {
+	if doc == nil || u.Lo < 1 || u.Hi < u.Lo || u.Hi > len(doc.Chapters) {
+		return false
+	}
+	text, err := doc.Excerpt(ingest.Range{Start: doc.Chapters[u.Lo-1].Start, End: doc.Chapters[u.Hi-1].End})
+	if err != nil {
+		return false
+	}
+	return len(strings.TrimSpace(text)) < illustrationMinUnitBytes
 }
 
 // measureIllustrations resolves the durable stage row for spec exactly as

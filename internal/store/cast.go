@@ -590,6 +590,7 @@ func (s *Store) UpsertCast(ctx context.Context, owner, analysisID string, throug
 					`DELETE FROM scenes WHERE analysis_id=? AND through_chapter=?`,
 					`DELETE FROM continuity_findings WHERE analysis_id=? AND through_chapter=?`,
 					`DELETE FROM illustrations WHERE analysis_id=? AND through_chapter=?`,
+					`DELETE FROM illustration_skips WHERE analysis_id=? AND through_chapter=?`,
 				} {
 					if _, err := tx.ExecContext(ctx, q, analysisID, through); err != nil {
 						return StoredCast{}, err

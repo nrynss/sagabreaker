@@ -49,7 +49,13 @@ function portrait(overrides: Partial<AtlasIllustration> = {}): AtlasIllustration
 }
 
 function data(overrides: Partial<IllustrationsData> = {}): IllustrationsData {
-  return { through_chapter: 0, scenes: [scene()], portraits: [portrait()], ...overrides }
+  return {
+    through_chapter: 0,
+    skipped_chapters: [],
+    scenes: [scene()],
+    portraits: [portrait()],
+    ...overrides,
+  }
 }
 
 function decodeDataUrl(url: string): string {
@@ -99,6 +105,7 @@ it('renders portraits beside names with the selected one marked', () => {
 it('normalises the wire payload and drops malformed entries', () => {
   const out = normalizeIllustrations({
     through_chapter: 0,
+    skipped_chapters: [5, 2, 2, -1, 0, 1.5, '3'],
     scenes: [
       scene(),
       { id: 'bad', svg: '<svg/>', caption: '' },
@@ -109,6 +116,13 @@ it('normalises the wire payload and drops malformed entries', () => {
   expect(out.scenes).toHaveLength(1)
   expect(out.portraits).toHaveLength(1)
   expect(out.portraits[0].character_name).toBe('Mina')
+  // Sorted, deduplicated, positive integers only.
+  expect(out.skipped_chapters).toEqual([2, 5])
+})
+
+it('defaults the skipped list when the server omits it', () => {
+  expect(normalizeIllustrations({ scenes: [], portraits: [] }).skipped_chapters).toEqual([])
+  expect(normalizeIllustrations(null).skipped_chapters).toEqual([])
 })
 
 it('selects a scene by chapter and a portrait by character, and never maps outside the work', () => {

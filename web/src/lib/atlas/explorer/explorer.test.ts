@@ -422,6 +422,14 @@ it('names the illustrations stage', async () => {
   expect(await screen.findByText('Illustrations stage: running')).toBeTruthy()
 })
 
+it('notes skipped chapters once instead of hiding the rest of the drawings', async () => {
+  render(Explorer, {
+    ...wholeProps(),
+    illustrations: { through_chapter: 0, skipped_chapters: [2, 5], scenes: [], portraits: [] },
+  })
+  expect(await screen.findByText('2 chapters could not be drawn.')).toBeTruthy()
+})
+
 it('missing stages are shown clearly and detail is requested only on the explicit click', async () => {
   const user = userEvent.setup()
   const onRequestDetail = vi.fn(async () => {})
