@@ -13,7 +13,8 @@ import (
 
 // chapters_pinned.json holds every manifest edition's body, volumes (range and
 // title) and chapters: first captured before the Bible rule (T9.13), refreshed
-// for the five editions T9.19 re-split. Any other change is a regression.
+// for the five editions T9.19 re-split and for the three contents-headed
+// editions T9.31 (#148) corrected. Any other change is a regression.
 func TestEditionsSegmentationPinned(t *testing.T) {
 	books, err := corpus.Load(os.DirFS("../.."))
 	check(t, err)

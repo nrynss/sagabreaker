@@ -7,8 +7,9 @@ import (
 )
 
 // Accept numbered headings on a line of their own, with optional subtitles.
-// A line of prose merely mentioning a chapter is not a heading.
-var heading = regexp.MustCompile(`(?i)^(chapter|part|volume|book)[ \t]+([0-9]+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b(?:[.:—–-].*|[ \t]+[-–—].*)?$`)
+// A line of prose merely mentioning a chapter is not a heading. "Chapter the
+// Last" is the closing chapter of some books (Huckleberry Finn).
+var heading = regexp.MustCompile(`(?i)^(chapter|part|volume|book)[ \t]+([0-9]+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|the[ \t]+last)\b(?:[.:—–-].*|[ \t]+[-–—].*)?$`)
 
 // Some editions number their sections without the word "chapter": a stave
 // (A Christmas Carol), an act or scene (Hamlet), "THE FIRST BOOK"
@@ -135,13 +136,13 @@ func (d *Document) headings(bookTitle string) []headingLine {
 	}
 	if listStart >= 0 && listEnd == 0 {
 		d.stripNumberedList(listStart, result)
-		return result
+		return d.numeralChapters(d.dropContentsRun(result))
 	}
 	halfway := len(result) / 2
 	if halfway >= 2 && len(result)%2 == 0 && listEnd >= halfway {
 		for i := 0; i < halfway; i++ {
 			if result[i].key != result[i+halfway].key {
-				return result
+				return d.numeralChapters(d.dropContentsRun(result))
 			}
 		}
 		// Retain any prologue or other narrative between the list and
@@ -161,7 +162,202 @@ func (d *Document) headings(bookTitle string) []headingLine {
 			break
 		}
 	}
-	return result
+	return d.numeralChapters(d.dropContentsRun(result))
+}
+
+// minContentsRun is the shortest run of headings treated as a table of
+// contents. Two or three repeated headings are too easily a real structure
+// (a part and its first chapters), while a contents list names many.
+const minContentsRun = 4
+
+// maxContentsGap bounds the lines between two headings of a contents run.
+// A real chapter's gap is prose and breaks the run after a few lines.
+const maxContentsGap = 40
+
+// maxContentsPlain bounds the lines in a gap that are neither blank nor a
+// recognised contents entry. Huckleberry Finn writes one or two wrapped
+// subtitle lines after each contents heading; Faraday as a Discoverer up to
+// three; Treasure Island writes one part title.
+const maxContentsPlain = 3
+
+// maxContentsPlainLine bounds each of those lines. A contents entry is a
+// title, not a paragraph.
+const maxContentsPlainLine = 100
+
+// contentsEntry recognises the lines of a table of contents that are not
+// themselves headings: a numbered chapter entry ("I.  THE OLD SEA-DOG ...")
+// and a dotted leader ending in a page number ("... . . . .  11"). They do not
+// count against maxContentsPlain, so a long dotted list still reads as one
+// contents block.
+var contentsEntry = regexp.MustCompile(`^(?:[ivxlcdm]+|[0-9]+)\.[ \t]+\S|(?:\.[ \t]*){3,}[0-9]+[ \t]*$`)
+
+// dropContentsRun removes a leading table of contents that the CONTENTS
+// label rules did not catch, because the list sits after a title page,
+// dedication or preface. A run is accepted only when all of the following
+// hold, so ordinary books are untouched:
+//
+//   - at least minContentsRun headings are joined by contents-like gaps: each
+//     gap has at most maxContentsPlain short lines that are not contents
+//     entries, and at most maxContentsGap lines in all;
+//   - the same heading sequence (by label, not subtitle) repeats later in the
+//     document, which is what distinguishes a list from a real opening run;
+//   - the dropped prefix is exactly as long as that repeat, so the body copy
+//     is kept whole.
+//
+// The longest matching run is dropped, and the drop repeats while another
+// copy follows, so a list printed twice still leaves the body. The length
+// check also covers a list that runs straight into the first body heading
+// (Treasure Island repeats the part headings with only the book title
+// between them): the repeat starts at the first body heading, so dropping
+// the prefix there leaves the body copy.
+//
+// The retained body copy's start is recorded in contentsPrefix, so segment
+// does not distrust the chapters because the consumed CONTENTS label is
+// still inside the body range.
+func (d *Document) dropContentsRun(headings []headingLine) []headingLine {
+	for len(headings) > 0 {
+		run := 1
+		for run < len(headings) && d.contentsGap(Range{headings[run-1].start, headings[run].start}) {
+			run++
+		}
+		match := 0
+		for n := min(run, len(headings)/2); n >= minContentsRun; n-- {
+			same := true
+			for i := 0; i < n && same; i++ {
+				same = headings[i].key == headings[n+i].key
+			}
+			if same {
+				match = n
+				break
+			}
+		}
+		if match == 0 {
+			return headings
+		}
+		d.contentsPrefix = headings[match].start
+		headings = headings[match:]
+	}
+	return headings
+}
+
+// contentsGap reports whether the text between two headings looks like the
+// inside of a contents list rather than a chapter.
+func (d *Document) contentsGap(r Range) bool {
+	plain, total := 0, 0
+	for l := range lines(d.source, r) {
+		if l.start == r.Start {
+			continue // the heading itself
+		}
+		text := strings.TrimSpace(l.text)
+		if text == "" {
+			continue
+		}
+		total++
+		if total > maxContentsGap {
+			return false
+		}
+		if contentsEntry.MatchString(strings.ToLower(text)) {
+			continue
+		}
+		plain++
+		if plain > maxContentsPlain || len(text) > maxContentsPlainLine {
+			return false
+		}
+	}
+	return true
+}
+
+// numeralChapters adds bare Roman numeral chapter headings inside volumes to
+// a document that has volume headings but no chapter headings, as Treasure
+// Island writes "PART ONE--The Old Buccaneer" and then "I" over the chapter
+// title. sectionHeadings does this when no other heading exists; here the
+// part headings already matched the general grammar, so the numerals are
+// merged in.
+//
+// The numeral must be a line of its own between blank lines, followed by one
+// short title line and a blank (see maxNumeralTitle). At least four are
+// required. They must start at 1 and rise, with at most one break: Treasure
+// Island prints XXVII where XVII belongs, and one misprint must not discard
+// every chapter.
+func (d *Document) numeralChapters(headings []headingLine) []headingLine {
+	hasChapter, hasVolume := false, false
+	for _, h := range headings {
+		if h.chapter {
+			hasChapter = true
+		} else {
+			hasVolume = true
+		}
+	}
+	if hasChapter || !hasVolume {
+		return headings
+	}
+	type candidate struct {
+		start int
+		title string
+		value int
+	}
+	var found []candidate
+	for i := range headings {
+		end := d.Body.End
+		if i+1 < len(headings) {
+			end = headings[i+1].start
+		}
+		var all []string
+		var starts []int
+		for l := range lines(d.source, Range{headings[i].start, end}) {
+			all = append(all, strings.TrimSpace(l.text))
+			starts = append(starts, l.start)
+		}
+		for j, text := range all {
+			if !bareNumeral.MatchString(text) {
+				continue
+			}
+			value, ok := numeralValue(text)
+			if !ok {
+				continue
+			}
+			title := text
+			next := j + 1
+			switch {
+			case next >= len(all) || all[next] == "":
+			case len(all[next]) <= maxNumeralTitle && next+1 < len(all) && all[next+1] == "":
+				if !strings.HasSuffix(title, ".") {
+					title += "."
+				}
+				title += " " + all[next]
+			default:
+				continue
+			}
+			found = append(found, candidate{starts[j], title, value})
+		}
+	}
+	if len(found) < 4 || found[0].value != 1 {
+		return headings
+	}
+	breaks := 0
+	for i := 1; i < len(found); i++ {
+		if found[i].value <= found[i-1].value {
+			breaks++
+		}
+	}
+	if breaks > 1 {
+		return headings
+	}
+	out := make([]headingLine, 0, len(headings)+len(found))
+	next := 0
+	for _, h := range headings {
+		for next < len(found) && found[next].start < h.start {
+			c := found[next]
+			out = append(out, headingLine{start: c.start, title: c.title, chapter: true, key: "numeral " + strconv.Itoa(c.value)})
+			next++
+		}
+		out = append(out, h)
+	}
+	for ; next < len(found); next++ {
+		c := found[next]
+		out = append(out, headingLine{start: c.start, title: c.title, chapter: true, key: "numeral " + strconv.Itoa(c.value)})
+	}
+	return out
 }
 
 func (d *Document) segment(bookTitle string) {
@@ -183,8 +379,14 @@ func (d *Document) segment(bookTitle string) {
 	}
 	// A remaining contents section may name later chapters even inside the
 	// first visible prefix. Keep whole-work access, but distrust chapter limits.
+	// A contents prefix the splitter already dropped and proved is consumed:
+	// its label stays in the body range only because a preface or front matter
+	// before the first real heading is kept for whole-book reading.
 	uncertain := false
 	for l := range lines(d.source, d.Body) {
+		if l.start < d.contentsPrefix {
+			continue
+		}
 		if contentsLabel.MatchString(strings.TrimSpace(l.text)) {
 			uncertain = true
 			break

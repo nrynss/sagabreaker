@@ -50,6 +50,20 @@ The resulting counts are *A Christmas Carol* 5, *Hamlet* 20 chapters in 5 volume
 
 Token figures shown for editions are estimates (3.0 bytes per token for Latin-script text, 1 byte per token for other scripts and ASCII digits), not counts. The library shelf only knows byte sizes and assumes Latin text with no digits: the Bible, 4,336,576 bytes, is shown as about 1.45M tokens (36% of the window) and *The Count of Monte Cristo* as about 0.90M (23%). Once a book is opened the server returns `estimated_tokens` from the text itself, which counts the Bible's verse numbers densely: about 1.51M (38%), and Monte Cristo about 0.90M. The Bible's real count is an extrapolation from the measured books (about 1.0M to 1.2M) and has not been measured.
 
+## Contents lists that repeat the body (T9.31, #148)
+
+Three editions kept their table of contents because it followed a title page, dedication or preface, so the `CONTENTS` label rules never saw it: *Huckleberry Finn* (41 extra chapters), *Faraday as a Discoverer* (16 extra) and *Treasure Island* (the six part headings twice). `dropContentsRun` in `internal/ingest/headings.go` now drops a leading heading run when all of the following hold, so ordinary books are untouched:
+
+- the gaps between the headings are contents-like: at most 40 non-blank lines, and at most 3 of those are neither a numbered entry (`I.  THE OLD SEA-DOG`) nor a dotted leader ending in a page number (`. . . .  11`); each such line is at most 100 characters;
+- at least 4 headings are in the run;
+- the same heading labels repeat later in order, and the dropped prefix is exactly as long as that repeat, so the body copy is kept whole. The longest matching run is dropped, and the drop repeats if the list is printed twice.
+
+A gap with real prose breaks the run after a few lines. The rule only drops a prefix, never a partial list.
+
+*Treasure Island* also writes its chapters as a bare `I`, `II`, … line over a title line inside each `PART`. `numeralChapters` merges those in when the document has part headings but no chapter headings. The source misprints `XXVII` for `XVII`, so one break in the 1..N order is accepted. *Huckleberry Finn*'s closing `CHAPTER THE LAST` is now a heading too.
+
+The counts are *Huckleberry Finn* 43, *Faraday as a Discoverer* 16 (its contents lists a Preface and Chapters 1 to 16) and *Treasure Island* 34 chapters in 6 parts. The body ranges are unchanged: Faraday's authorial Preface stays readable in volume 1's preamble before chapter 1, and the reader attaches a volume preamble to the chapter that follows it. A proven contents prefix no longer marks the chapters uncertain, so a spoiler limit can step through them. The manifest's `part_starts` for *Treasure Island* now records the six body part starts; the local text repeats them in the contents list.
+
 ## The Mahabharata (T9.16)
 
 [Local text](../testdata/stories/mahabharata.txt), joined from the four Project Gutenberg volumes #15474 to #15477 of Kisari Mohan Ganguli's prose translation (1883 to 1896), listed as public domain in the United States; check local rights elsewhere. The manifest records each volume's address and checksum. At 14,110,471 bytes it is the longest edition here, and Savant counted 3,627,709 tokens for a request holding all of it.

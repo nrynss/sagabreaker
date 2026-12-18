@@ -3339,6 +3339,27 @@ ordinals. They need the deliberate path:
    and the spoiler limit should step through them. Roll back to the previous
    image only with the pre-run database backup, as in the Bible note.
 
+### Re-splitting the three contents-headed editions (T9.31, #148)
+
+#148 corrected the split of *Huckleberry Finn* (84 stored chapters, 41 of them
+contents lines, to 43), *Faraday as a Discoverer* (32 to 16) and *Treasure
+Island* (12 one-line parts to 6 parts and 34 chapters). The stored indexes are
+old and must be replaced with the documented reindex path, as for T9.19:
+
+```sh
+go run ./scripts/corpus -root . -data-dir "$SAGABREAKER_DATA_DIR" \
+  -owner corpus-publisher \
+  -edition huckleberry-finn -edition faraday-as-a-discoverer \
+  -edition treasure-island \
+  -execute -reindex
+```
+
+Then rebuild the three works' atlas stages and drawings; the old analyses name
+the wrong chapter ordinals and are not deleted by `-reindex`. Check that the
+public shelf shows 43, 16 and 34 chapters, that no chapter is a contents line,
+and that a spoiler limit at chapter 2 is accepted (the chapters are no longer
+uncertain). The rule is described in [corpus.md](corpus.md).
+
 ### Long extraction cutoff (T9.14, #98)
 
 Deployed on 2026-12-14. Every public book, including the three that used to

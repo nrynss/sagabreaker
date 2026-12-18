@@ -41,6 +41,10 @@ type Document struct {
 	Volumes     []Volume
 	Chapters    []Chapter
 	source      string
+	// contentsPrefix is the end of a proven table-of-contents prefix: a
+	// CONTENTS label before it has already been consumed by the splitter and
+	// is not a sign that later chapters may be missing.
+	contentsPrefix int
 	// normalized keeps each chapter's normalized text for this Document's
 	// lifetime (one request or job), so checking many quotes reads a long book
 	// once instead of once per quote.

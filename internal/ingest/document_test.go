@@ -41,28 +41,28 @@ func TestOfflineEditions(t *testing.T) {
 			if d.EditionHash != edition.SHA256 || !reflect.DeepEqual(d, pasted) {
 				t.Fatal("identity or segmentation changed")
 			}
-			// Editions that still carry uncertain chapters: their
-			// contents lists name sections the general grammar does
-			// not segment one-to-one, so the certainty assertion is
-			// waived for them (hash/deep-equal/ordinal/containment
-			// still apply). T9.19's five editions are not among them:
-			// their own heading styles now split them into certain
-			// chapters. Manifest chapter_starts records CHAPTER-word
-			// offsets only, so editions without such lines (the
-			// Bible, the five T9.19 editions) have none and the starts
-			// equality is checked only where the manifest has them.
-			coarse := map[string]bool{
-				"huckleberry-finn": true, "treasure-island": true,
-				"faraday-as-a-discoverer": true, "bhagavad-gita": true,
+			// Editions that still carry uncertain chapters: the
+			// certainty assertion is waived for them (hash/deep-equal/
+			// ordinal/containment still apply). Bhagavad Gita's contents
+			// list names sections the general grammar does not segment
+			// one-to-one. T9.19's five editions and the three T9.31
+			// contents-headed editions (#148) are not among them: after
+			// #148 their chapters are certain.
+			uncertainOK := edition.ID == "bhagavad-gita"
+			// Manifest chapter_starts records every CHAPTER-word offset,
+			// including a contents copy, so the parsed starts are not
+			// compared for these editions.
+			rawStarts := map[string]bool{
+				"huckleberry-finn": true, "faraday-as-a-discoverer": true,
 			}[edition.ID]
 			var starts []int
 			for i, c := range d.Chapters {
-				if c.Ordinal != i+1 || (!coarse && c.Uncertain) || c.Start < d.Volumes[c.Volume-1].Start || c.End > d.Volumes[c.Volume-1].End {
+				if c.Ordinal != i+1 || (!uncertainOK && c.Uncertain) || c.Start < d.Volumes[c.Volume-1].Start || c.End > d.Volumes[c.Volume-1].End {
 					t.Fatal(c)
 				}
 				starts = append(starts, c.Start)
 			}
-			if !coarse && len(edition.ChapterStarts) > 0 && !slices.Equal(starts, edition.ChapterStarts) {
+			if !rawStarts && len(edition.ChapterStarts) > 0 && !slices.Equal(starts, edition.ChapterStarts) {
 				t.Fatalf("chapter starts %v", starts)
 			}
 			if len(edition.PartStarts) > 0 {

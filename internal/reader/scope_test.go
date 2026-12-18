@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nrynss/sagabreaker/corpus"
 	"github.com/nrynss/sagabreaker/internal/evidence"
 	"github.com/nrynss/sagabreaker/internal/ingest"
 	"github.com/nrynss/sagabreaker/internal/reader"
@@ -248,6 +250,41 @@ func TestDurableScopeAndCompetingChanges(t *testing.T) {
 	check(t, err)
 	if len(snap.History) != 1 || snap.History[0].Body != "persisted" {
 		t.Fatal(snap.History)
+	}
+}
+
+// TestContentsEditionsAcceptLimits is #148's product check: the three
+// contents-headed editions now have certain chapters, so a spoiler limit at
+// chapter 2 is accepted by the reader scope and by evidence resolution.
+func TestContentsEditionsAcceptLimits(t *testing.T) {
+	books, err := corpus.Load(os.DirFS("../.."))
+	check(t, err)
+	ctx := t.Context()
+	for _, id := range []string{"huckleberry-finn", "faraday-as-a-discoverer", "treasure-island"} {
+		t.Run(id, func(t *testing.T) {
+			db := library(t, t.TempDir())
+			r := reader.New(db)
+			d, err := ingest.Parse(books[id])
+			check(t, err)
+			w, err := db.CreatePublicEdition(ctx, "publisher", id, books[id])
+			check(t, err)
+			_, err = db.IndexWork(ctx, "publisher", w.ID)
+			check(t, err)
+			key, err := db.CreateSession(ctx, owner, w.ID)
+			check(t, err)
+			if _, err := r.SetLimit(ctx, owner, key, 1, 2); err != nil {
+				t.Fatalf("limit at chapter 2 refused: %v", err)
+			}
+			view := open(t, r, key)
+			if view.Through() != 2 {
+				t.Fatalf("view through %d", view.Through())
+			}
+			got, err := evidence.Resolve(d, 2, evidence.Candidate{Quote: "zzzz nothing matches zzzz"})
+			check(t, err)
+			if got.Status != evidence.Rejected {
+				t.Fatalf("resolution through chapter 2 = %+v", got)
+			}
+		})
 	}
 }
 

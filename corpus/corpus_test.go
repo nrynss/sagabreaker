@@ -51,6 +51,12 @@ func TestEditions(t *testing.T) {
 			for _, m := range regexp.MustCompile(pattern).FindAllIndex(data, -1) {
 				got = append(got, m[0])
 			}
+			// Treasure Island's local text keeps its contents list, which
+			// repeats the six part headings. The manifest records the body
+			// copy, so compare the last len(want) heading positions.
+			if e.ID == "treasure-island" && len(want) > 0 && len(got) == 2*len(want) {
+				got = got[len(want):]
+			}
 			if !slices.Equal(got, want) {
 				t.Errorf("%s %s: got %v, want %v", e.ID, pattern, got, want)
 			}
