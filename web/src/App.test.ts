@@ -821,6 +821,115 @@ it('polls the storyline while extraction runs and stops at the committed stage',
   }
 }, 60000)
 
+// A whole-book chain runs illustrations, scenes, beats, continuity. Scenes
+// was missing from the poll condition, so a fresh reader stayed on
+// "Scenes stage: running" while the server had committed every stage.
+it('keeps polling while only the scenes stage runs, then through the rest of the chain', async () => {
+  window.history.replaceState({}, '', '/')
+  const user = userEvent.setup()
+  const workPayload = {
+    id: 'w-chain',
+    title: 'Chained tale',
+    session: 's-chain',
+    revision: 1,
+    through: 0,
+    ready: true,
+    chapters: [{ ordinal: 1, title: 'Chapter 1', start: 0, end: 20, uncertain: false }],
+  }
+  let atlasGets = 0
+  let relationReads = 0
+  const originalFetch = globalThis.fetch
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/analyses')) {
+      return Response.json({
+        analysis_id: 'ana-chain',
+        work_id: 'w-chain',
+        session_id: 's-chain',
+        created: true,
+        extraction: 'started',
+      })
+    }
+    if (url.includes('/relations')) {
+      relationReads++
+      return Response.json({ transitions: [] })
+    }
+    if (url.includes('/continuity')) return Response.json({ findings: [] })
+    if (url.includes('/illustrations'))
+      return Response.json({ through_chapter: 0, scenes: [], portraits: [] })
+    if (url.includes('/atlas')) {
+      atlasGets++
+      // Overview and drawings are committed; the chain then moves
+      // scenes -> beats -> continuity, one running stage at a time.
+      const step = atlasGets <= 2 ? 0 : atlasGets === 3 ? 1 : atlasGets === 4 ? 2 : 3
+      const chain = ['scenes', 'beats', 'continuity']
+      const stages = [
+        { stage: 'overview', status: 'committed', through_chapter: 0 },
+        { stage: 'illustrations', status: 'committed', through_chapter: 0 },
+        ...chain
+          .slice(0, step + 1)
+          .map((stage, i) => ({ stage, status: i < step ? 'committed' : 'running', through_chapter: 0 })),
+      ]
+      return Response.json({
+        work_id: 'w-chain',
+        analysis_id: 'ana-chain',
+        session_id: 's-chain',
+        scope_revision: 1,
+        through_chapter: 0,
+        through_resolved_chapter: 1,
+        revision: 1,
+        partial: false,
+        overview: {
+          through_chapter: 0,
+          characters: [{ id: 'mina-chain', name: 'Chained Mina', aliases: [] }],
+          beats: [],
+          threads: [],
+        },
+        detail_beats: [],
+        scenes: [],
+        stages,
+      })
+    }
+    if (url.includes('/recap')) return Response.json({ error: { message: 'not found' } }, { status: 404 })
+    if (url.includes('/source')) return Response.json({ before: 'Stored text.', highlight: '', after: '' })
+    if (url.startsWith('/works') && init?.method === 'POST') return Response.json(workPayload)
+    return Response.json({ error: { message: 'not found' } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    render(App)
+    await openBundledDemo(user)
+    document.querySelectorAll('dialog').forEach((d) => {
+      d.showModal = () => {
+        d.open = true
+      }
+      d.close = () => {
+        d.open = false
+      }
+    })
+    await user.click(screen.getByRole('button', { name: 'Open book' }))
+    await user.type(screen.getByLabelText('Title'), 'Chained tale')
+    await user.type(screen.getByLabelText(/Book text/), 'Stored text.')
+    await user.click(screen.getByRole('button', { name: 'Start reading' }))
+    await showAtlasPanel(user)
+    expect(
+      await screen.findByText('Continuity stage: committed', undefined, { timeout: 20000 }),
+    ).toBeTruthy()
+    expect(screen.getByText('Scenes stage: committed')).toBeTruthy()
+    expect(screen.getByText('Beats stage: committed')).toBeTruthy()
+    // One read when the cast lands and one when scenes commit, not one
+    // per poll.
+    expect(relationReads).toBe(2)
+    // Terminal stage stops polling: the GET count stays stable
+    // across another backoff interval.
+    const settled = atlasGets
+    await new Promise((resolve) => setTimeout(resolve, 5500))
+    expect(atlasGets).toBe(settled)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}, 60000)
+
 // #139 makes the illustrations stage part of the normal whole-book chain,
 // so a fresh reader's first drawings GET runs while that stage is still
 // running and returns nothing. The stage status from the storyline load is
