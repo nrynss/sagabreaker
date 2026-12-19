@@ -1108,7 +1108,10 @@
         const stageStatus = loaded.stages.find((s) => s.stage === 'overview')?.status ?? ''
         const extraRunning = loaded.stages.some(
           (s) =>
-            (s.stage === 'beats' || s.stage === 'continuity' || s.stage === 'illustrations') &&
+            (s.stage === 'illustrations' ||
+              s.stage === 'scenes' ||
+              s.stage === 'beats' ||
+              s.stage === 'continuity') &&
             (s.status === 'running' || s.status === 'validated'),
         )
         const terminal =
@@ -1135,11 +1138,21 @@
   // an empty fold (scenes stage not run for this edition) stays
   // honestly empty — the sequence+scope guard mirrors the
   // storyline load so a stale scope can never resurrect its edges.
+  // Both inputs are derived values, so a poll that changes neither
+  // leaves the drawn relationships alone; the scenes stage moving
+  // (running -> committed) refetches them.
+  let hasRemoteCast = $derived(!!storylineData?.characters?.length)
+  let scenesStageStatus = $derived(
+    remote && storylineData
+      ? (storylineData.stages.find((s) => s.stage === 'scenes')?.status ?? '')
+      : '',
+  )
   let relationsSeq = 0
   $effect(() => {
     const work = remote
     const analysisId = remoteAnalysisId
-    const hasCast = !!storylineData?.characters?.length
+    const hasCast = hasRemoteCast
+    void scenesStageStatus
     remoteTransitions = []
     relationsLoading = false
     if (!work || !analysisId || !hasCast) return
