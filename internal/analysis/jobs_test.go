@@ -1004,6 +1004,50 @@ func TestCacheExpiryMakerRecovery(t *testing.T) {
 	}
 }
 
+// A public book's saved result must still serve a new reader long after
+// it was made. A new reader has a new analysis with no committed row, so
+// an expired entry would mean a provider call.
+func TestAgedPublicEntryServesNewReader(t *testing.T) {
+	ctx := t.Context()
+	h := newHarness(t, &fakeTransport{})
+	scope, analysisID, workID := h.publicBook(t, "publisher", "alice")
+	first, err := h.st.Run(ctx, specFor(scope, analysisID, "FULLSOURCE aged"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	aged := time.Now().Add(-400 * 24 * time.Hour).UnixNano()
+	res, err := h.db.DB().Writer().ExecContext(ctx, `UPDATE cache_entry SET created_at = ?`, aged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("aged %d entries (%v), want 1", n, err)
+	}
+
+	session, err := h.db.CreateSession(ctx, "bob", workID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobScope, err := h.db.Scope(ctx, "bob", session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobAnalysis, err := h.db.CreateAnalysis(ctx, "bob", workID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := h.st.Run(ctx, specFor(bobScope, bobAnalysis, "FULLSOURCE aged"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ft.count() != 1 {
+		t.Fatalf("provider calls = %d, want the aged entry replayed", h.ft.count())
+	}
+	if string(second.Projection) != string(first.Projection) {
+		t.Fatalf("replayed %s, want %s", second.Projection, first.Projection)
+	}
+}
+
 // M1 regression: with a shared key, a cache entry overwritten by a
 // second analysis must not change the first analysis's returned
 // revision/projection — the committed row is authoritative.

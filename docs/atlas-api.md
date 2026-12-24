@@ -633,10 +633,9 @@ stages report `failed` rather than fabricating data.
   background pipeline. This API serves committed results and reports
   every stage's status.
 - A fresh analysis for a stored public atlas re-derives its overview
-  from the shared whole-work stage cache (Keel cache entries live
-  seven days by default). Zero inference therefore holds while that
-  cache entry is live — the normal fresh-browser case right after
-  corpus precompute in the same deployment — but a cache-expired
-  entry re-derives through the provider on `start`, exactly as a
-  detail replay would. Reads of an already-committed analysis are
-  always zero-inference regardless.
+  from the shared whole-work stage cache. Entries do not expire by
+  age, so a saved result replays for every new reader with zero
+  inference. A stage goes back to the provider only when its key
+  changes (new source, prompt, schema, model or stage version), its
+  entry was erased, or it was never finished. Reads of an
+  already-committed analysis are always zero-inference regardless.

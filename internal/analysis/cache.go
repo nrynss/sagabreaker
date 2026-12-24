@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+	"time"
 
 	keelcache "github.com/nrynss/keel/cache"
 	cachesql "github.com/nrynss/keel/cache/sqlitestore"
@@ -90,15 +91,21 @@ func SourceHashOf(source string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// stageCacheMaxAge keeps validated stage results for good. The key covers
+// everything that can change an output, and erasure invalidates entries
+// explicitly, so age alone never makes one stale. Keel's default of seven
+// days would send the next new reader of a public book back to the
+// provider: the maker only reloads a committed row of its own analysis,
+// and every new reader has a new analysis.
+const stageCacheMaxAge = 100 * 365 * 24 * time.Hour
+
 // OpenCache builds the durable Keel cache over the store's database.
-// Entries expire by Keel's default age, but expiry is harmless: the
-// maker reloads the committed stage row and returns its projection
-// without a provider call. The durable stage rows, not the cache, are
-// the source of truth after a restart.
+// Entries do not expire by age in practice (stageCacheMaxAge). Refusals
+// keep Keel's default lifetime.
 func OpenCache(ctx context.Context, db *store.Store) (*keelcache.Cache, error) {
 	cs, err := cachesql.Open(ctx, cachesql.Config{DB: db.DB()})
 	if err != nil {
 		return nil, err
 	}
-	return keelcache.New(keelcache.Config{Store: cs})
+	return keelcache.New(keelcache.Config{Store: cs, MaxAge: stageCacheMaxAge})
 }
