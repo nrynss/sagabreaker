@@ -27,4 +27,4 @@ Use one service per data directory. At startup, interrupted queued and running q
 
 A full worker queue refuses new questions with HTTP 503. Retrying a previously accepted key with the original payload returns the same ID. Reusing it with different input returns HTTP 409.
 
-The server uses a single live slot, six paced starts per minute and the shared USD 1 daily public budget. No automatic retries run.
+The server uses a single live slot, six paced starts per minute and the shared USD 2 daily public budget. No automatic retries run.

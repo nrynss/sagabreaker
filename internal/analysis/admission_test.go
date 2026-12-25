@@ -71,7 +71,7 @@ func TestSettlement(t *testing.T) {
 	ctx := t.Context()
 	db := openStore(t, t.TempDir())
 	a := admission(t, db, config(t))
-	if a.limits.Public != cost.Dollar || a.pace.Name == "" {
+	if a.limits.Public != PublicDailyCap || a.pace.Name == "" {
 		t.Fatal("missing daily cap or shared pacer")
 	}
 	a.client = savant.NewFixture(os.DirFS("../../testdata/savant"))
@@ -169,8 +169,8 @@ func TestAtomicReservations(t *testing.T) {
 	}
 }
 
-// At Savant's list price the USD 1 daily cap allows two whole-Mahabharata
-// questions at once, and settling one to its real cost makes room again.
+// At Savant's list price the daily cap allows five uncached questions on the
+// whole Mahabharata, asked one after another, and refuses the sixth.
 func TestDailyCapAtListPrice(t *testing.T) {
 	db := openStore(t, t.TempDir())
 	ctx := t.Context()
@@ -178,28 +178,29 @@ func TestDailyCapAtListPrice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limits := store.Limits{Public: cost.Dollar}
+	limits := store.Limits{Public: PublicDailyCap}
 	bound := savant.Budget{InputUpperBound: 14_600_000, OutputLimit: 16_384}
-	reserve := func(ref string) error { return db.ReserveCharge(ctx, bill(ref), limits, rates, bound) }
-	for _, ref := range []string{"1", "2"} {
-		if err := reserve(ref); err != nil {
+	usage := savant.Usage{Input: 3_630_042, Output: 16_000, Total: 3_646_042}
+	for i := range 5 {
+		ref := fmt.Sprint(i)
+		if err := db.ReserveCharge(ctx, bill(ref), limits, rates, bound); err != nil {
+			t.Fatal(ref, err)
+		}
+		if err := db.ResolveCharge(ctx, ref, &usage); err != nil {
 			t.Fatal(ref, err)
 		}
 	}
-	if err := reserve("3"); !errors.Is(err, cost.ErrOverBudget) {
-		t.Fatalf("third question = %v, want over budget", err)
-	}
-	// A repeat question, almost all of it cached.
-	usage := savant.Usage{Input: 3_629_465, CachedInput: 3_629_312, Output: 10_000, Total: 3_639_465}
-	if err := db.ResolveCharge(ctx, "1", &usage); err != nil {
-		t.Fatal(err)
-	}
-	c, err := db.Charge(ctx, "1")
-	if err != nil || c.Actual == nil || *c.Actual != 153*100+3_629_312*10+10_000*500 {
+	c, err := db.Charge(ctx, "0")
+	if err != nil || c.Actual == nil || *c.Actual != 3_630_042*100+16_000*500 {
 		t.Fatalf("settled charge %+v %v", c, err)
 	}
-	if err := reserve("3"); err != nil {
-		t.Fatalf("after settling: %v", err)
+	if err := db.ReserveCharge(ctx, bill("sixth"), limits, rates, bound); !errors.Is(err, cost.ErrOverBudget) {
+		t.Fatalf("sixth question = %v, want over budget", err)
+	}
+	// A small book still fits in what is left.
+	small := savant.Budget{InputUpperBound: 200_000, OutputLimit: 16_384}
+	if err := db.ReserveCharge(ctx, bill("small"), limits, rates, small); err != nil {
+		t.Fatal("small book", err)
 	}
 }
 

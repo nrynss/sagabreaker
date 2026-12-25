@@ -47,6 +47,9 @@ type Admission struct {
 	again  int
 }
 
+// PublicDailyCap is what all readers together may spend on Savant per UTC day.
+const PublicDailyCap = 2 * cost.Dollar
+
 // NewAdmission is constructed once and shared by reader and background
 // workers. Every submission goes through the same gate and pacer, including
 // any retries explicitly scheduled with a fresh billing reference.
@@ -58,7 +61,7 @@ func NewAdmission(db *store.Store, c AdmissionConfig) (*Admission, error) {
 		return nil, store.ErrInvalid
 	}
 	if c.Limits.Public == 0 {
-		c.Limits.Public = cost.Dollar
+		c.Limits.Public = PublicDailyCap
 	}
 	reserved := 0
 	if c.Slots > 1 {
