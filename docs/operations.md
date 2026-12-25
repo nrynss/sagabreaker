@@ -118,7 +118,7 @@ committing: no `sk-…` keys or real passcodes in tracked files.
 
 There are **no budget-limit environment variables** (verified against
 `internal/app.LoadSettings` and `internal/analysis`): the public
-per-UTC-day cap defaults in code to USD 1 (`cost.Dollar` when
+per-UTC-day cap defaults in code to USD 2 (`analysis.PublicDailyCap` when
 `Limits.Public` is unset, which is how the app constructs admission),
 the administrator allowance is unset/0 (administrator-billed calls
 are disabled), and reader/work sub-limits are unset. Changing any
@@ -826,7 +826,7 @@ full:
 | `SAGABREAKER_LIVE_QUESTIONS` | `true` (**decision**, below) |
 | `SUBQ_API_KEY` | set (operator's SubQ Savant key) |
 | `SAGABREAKER_PASSCODE` | set (64 hex chars, generated on the host) |
-| `SAGABREAKER_RATES_NANOS` | `free` |
+| `SAGABREAKER_RATES_NANOS` | `100,10,500` since 2026-12-25 (`free` before), see [Savant prices](#savant-prices) |
 
 Compose-only `SAGABREAKER_BIND` is intentionally **absent** from
 the production file: it is not read by the binary, and the
@@ -860,7 +860,7 @@ Consequences to understand before T8.5/T8.6:
   (`store.NewFreeRates` for the configured Savant model). Rates
   without live-on are ignored; a key alone never enables dispatch.
 - With free rates the local price estimate for every reservation
-  is 0, so the hardcoded USD 1/day public cap (below) never binds:
+  is 0, so the hardcoded daily public cap (below) never binds:
   pacing (6/minute, 4 admission slots) is the only local brake.
   Watch provider-side billing/usage during T8.6.
 - **Disable immediately** if the model stops being free or live
@@ -873,12 +873,54 @@ Consequences to understand before T8.5/T8.6:
 
 **Budgets (no env vars exist).** `internal/app` constructs
 admission without limits, so `analysis.NewAdmission` defaults the
-public pool to USD 1 per UTC day (`cost.Dollar`); reader/work
+public pool to USD 2 per UTC day (`PublicDailyCap`); reader/work
 sub-limits are unset and the administrator allowance is 0, which
 `store.ReserveCharge` treats as “admin-billed calls disabled”.
 There is no `.env` knob for any of these — changing them is a code
 change plus rebuild. Corpus precompute spend is governed per run
 by the operator's `-budget-nanos` flag, not by this file.
+
+### Savant prices
+
+SubQ charges for Savant 1.4: USD 0.10 per 1M input tokens, 0.01 for cached
+input and 0.50 for output. In nanodollars per token that is
+
+```
+SAGABREAKER_RATES_NANOS=100,10,500
+```
+
+Under `free` every call counts as 0, so the USD 2 daily cap stops nothing and
+only the SubQ credit balance limits spending. With these prices the cap works.
+
+What to expect:
+
+- Each call reserves its worst case first and is corrected when it finishes. A
+  question on the Mahabharata reserves about USD 0.41. A second one asked at
+  the same time waits its turn, and is refused only if too little of the day's
+  cap is left by then.
+- An uncached question on the Mahabharata really costs about USD 0.37, so
+  about five use up a day. Repeat questions reuse SubQ's cache and cost a few cents.
+- Past the cap, Ask, recaps, chapter detail and new atlases stop until 00:00
+  UTC. Stored books and atlases keep working.
+- A call with an unknown outcome keeps its reservation for the rest of the day.
+- Rows already recorded keep the prices they were made with.
+
+To switch, on the host as root: set the line in `/srv/sagabreaker/.env`, then
+from `/srv/sagabreaker` recreate the container while no Savant call is running:
+
+```sh
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.prod.yml \
+  up -d --force-recreate sagabreaker
+```
+
+No new image is needed. To check, ask one question and confirm its
+`inference_charges` row has a non-zero `actual`. To stop spending, set
+`SAGABREAKER_LIVE_QUESTIONS=false` and recreate again. Do not go back to `free`
+while SubQ charges: the cap would stop working. When the model or its price
+changes, update this line too.
+
+Calls made under `free` earlier the same UTC day stay at 0, so on the day of a
+switch real spending can pass the cap by that much.
 
 **Wiring into Compose (T8.5).** Compose resolves the service
 `env_file: .env` against `deploy/` (the project directory when
@@ -2114,11 +2156,11 @@ FAIL confined to the 03:15 backup window with a PASS five
 minutes later needs no action. The ntfy alert for such a
 transient, if it fires, is expected noise of the same kind.
 
-Free-rate reality (important): production runs
-`SAGABREAKER_RATES_NANOS=free`, so every settled `actual` is 0
-and the hardcoded USD 1/day code caps never bind (T8.3/T8.6).
-The nanos check therefore cannot fire today and is kept for a
-future priced configuration; **the operative budget signals are
+Free-rate reality (until 2026-12-25; see [Savant prices](#savant-prices)):
+production ran `SAGABREAKER_RATES_NANOS=free`, so every settled `actual` was 0
+and the hardcoded daily cap never bound (T8.3/T8.6).
+With real prices the nanos check can fire once `BUDGET_NANOS_ALERT`
+is set; until then **the operative budget signals are
 the daily count and stale-pending** — a runaway loop shows up
 as count, an unconfirmed provider outcome as stale pending
 (reconcile per “Provider outage and budget exhaustion” above;

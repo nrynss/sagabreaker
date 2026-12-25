@@ -22,10 +22,9 @@
 #              FAIL if a pending charge is stale (see below), or
 #              today's count exceeds BUDGET_COUNT_ALERT, or (only
 #              when BUDGET_NANOS_ALERT is set) today's actual
-#              nanos exceed it. Under the production `free` rate
-#              card actual is always 0, so the count and pending
-#              signals are the real budget alerts; the nanos
-#              check is for a future priced configuration.
+#              nanos exceed it. Under a `free` rate card
+#              actual is always 0, so only the count and pending
+#              signals can fire; the nanos check needs real prices.
 #   health     docker inspect Health.Status == healthy.
 #   forced     FAIL only when SAGABREAKER_FORCE_FAIL=1 (test-only
 #              alert-path exercise; documented in operations.md).
