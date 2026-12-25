@@ -914,8 +914,13 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.prod.yml \
 ```
 
 No new image is needed. To check, ask one question and confirm its
-`inference_charges` row has a non-zero `actual`. To undo, set `free` and
-recreate again. When the model or its price changes, update this line too.
+`inference_charges` row has a non-zero `actual`. To stop spending, set
+`SAGABREAKER_LIVE_QUESTIONS=false` and recreate again. Do not go back to `free`
+while SubQ charges: the cap would stop working. When the model or its price
+changes, update this line too.
+
+Calls made under `free` earlier the same UTC day stay at 0, so on the day of a
+switch real spending can pass the cap by that much.
 
 **Wiring into Compose (T8.5).** Compose resolves the service
 `env_file: .env` against `deploy/` (the project directory when
