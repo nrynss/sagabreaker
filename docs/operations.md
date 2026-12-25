@@ -826,7 +826,7 @@ full:
 | `SAGABREAKER_LIVE_QUESTIONS` | `true` (**decision**, below) |
 | `SUBQ_API_KEY` | set (operator's SubQ Savant key) |
 | `SAGABREAKER_PASSCODE` | set (64 hex chars, generated on the host) |
-| `SAGABREAKER_RATES_NANOS` | `free` |
+| `SAGABREAKER_RATES_NANOS` | `free` at first; `100,10,500` once switched, see [Savant prices](#savant-prices) |
 
 Compose-only `SAGABREAKER_BIND` is intentionally **absent** from
 the production file: it is not read by the binary, and the
@@ -879,6 +879,42 @@ sub-limits are unset and the administrator allowance is 0, which
 There is no `.env` knob for any of these — changing them is a code
 change plus rebuild. Corpus precompute spend is governed per run
 by the operator's `-budget-nanos` flag, not by this file.
+
+### Savant prices
+
+SubQ charges for Savant 1.4: USD 0.10 per 1M input tokens, 0.01 for cached
+input and 0.50 for output. In nanodollars per token that is
+
+```
+SAGABREAKER_RATES_NANOS=100,10,500
+```
+
+Under `free` every call counts as 0, so the USD 1 daily cap stops nothing and
+only the SubQ credit balance limits spending. With these prices the cap works.
+
+What to expect:
+
+- Each call reserves its worst case first and is corrected when it finishes. A
+  question on the Mahabharata reserves about USD 0.41, so two can run at once
+  and a third is refused until one finishes.
+- An uncached question on the Mahabharata really costs about USD 0.37, so two
+  use most of a day. Repeat questions reuse SubQ's cache and cost a few cents.
+- Past the cap, Ask, recaps, chapter detail and new atlases stop until 00:00
+  UTC. Stored books and atlases keep working.
+- A call with an unknown outcome keeps its reservation for the rest of the day.
+- Rows already recorded keep the prices they were made with.
+
+To switch, on the host as root: set the line in `/srv/sagabreaker/.env`, then
+from `/srv/sagabreaker` recreate the container while no Savant call is running:
+
+```sh
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.prod.yml \
+  up -d --force-recreate sagabreaker
+```
+
+No new image is needed. To check, ask one question and confirm its
+`inference_charges` row has a non-zero `actual`. To undo, set `free` and
+recreate again. When the model or its price changes, update this line too.
 
 **Wiring into Compose (T8.5).** Compose resolves the service
 `env_file: .env` against `deploy/` (the project directory when
@@ -2114,8 +2150,9 @@ FAIL confined to the 03:15 backup window with a PASS five
 minutes later needs no action. The ntfy alert for such a
 transient, if it fires, is expected noise of the same kind.
 
-Free-rate reality (important): production runs
-`SAGABREAKER_RATES_NANOS=free`, so every settled `actual` is 0
+Free-rate reality (important): while production runs
+`SAGABREAKER_RATES_NANOS=free` (see [Savant prices](#savant-prices) for
+switching), every settled `actual` is 0
 and the hardcoded USD 1/day code caps never bind (T8.3/T8.6).
 The nanos check therefore cannot fire today and is kept for a
 future priced configuration; **the operative budget signals are

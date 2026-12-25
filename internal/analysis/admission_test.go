@@ -169,6 +169,40 @@ func TestAtomicReservations(t *testing.T) {
 	}
 }
 
+// At Savant's list price the USD 1 daily cap allows two whole-Mahabharata
+// questions at once, and settling one to its real cost makes room again.
+func TestDailyCapAtListPrice(t *testing.T) {
+	db := openStore(t, t.TempDir())
+	ctx := t.Context()
+	rates, err := store.NewRates(savant.Model, 100, 10, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := store.Limits{Public: cost.Dollar}
+	bound := savant.Budget{InputUpperBound: 14_600_000, OutputLimit: 16_384}
+	reserve := func(ref string) error { return db.ReserveCharge(ctx, bill(ref), limits, rates, bound) }
+	for _, ref := range []string{"1", "2"} {
+		if err := reserve(ref); err != nil {
+			t.Fatal(ref, err)
+		}
+	}
+	if err := reserve("3"); !errors.Is(err, cost.ErrOverBudget) {
+		t.Fatalf("third question = %v, want over budget", err)
+	}
+	// A repeat question, almost all of it cached.
+	usage := savant.Usage{Input: 3_629_465, CachedInput: 3_629_312, Output: 10_000, Total: 3_639_465}
+	if err := db.ResolveCharge(ctx, "1", &usage); err != nil {
+		t.Fatal(err)
+	}
+	c, err := db.Charge(ctx, "1")
+	if err != nil || c.Actual == nil || *c.Actual != 153*100+3_629_312*10+10_000*500 {
+		t.Fatalf("settled charge %+v %v", c, err)
+	}
+	if err := reserve("3"); err != nil {
+		t.Fatalf("after settling: %v", err)
+	}
+}
+
 func TestSubLimitsAndUnpriced(t *testing.T) {
 	db := openStore(t, t.TempDir())
 	c := config(t)
