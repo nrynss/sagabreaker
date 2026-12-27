@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { FetchLike } from '../atlas/storyline/api'
   import { startEmailSignIn, verifyEmailSignIn, signOut } from './api'
+  import { track } from '../posthog'
 
   /**
    * Header sign-in control (T9.1): hidden unless the server reports
@@ -34,6 +35,7 @@
     error = ''
     try {
       await startEmailSignIn(email.trim(), fetchFn)
+      track('sign_in_code_requested')
       stage = 'code'
     } catch {
       error = 'Could not send a code. Check the address and try again.'

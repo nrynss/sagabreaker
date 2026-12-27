@@ -2,6 +2,7 @@
   import { onDestroy, onMount, type Snippet } from 'svelte'
   import { BookOpen, Library, Play } from '@lucide/svelte'
   import Voices from '../voices/Voices.svelte'
+  import { analyticsEnabled } from '../posthog'
   import {
     OVERSIZE_TOKEN_ESTIMATE,
     estimateTokens,
@@ -403,6 +404,13 @@
         Stored atlases browse free, and public books are free to ask. Sign-in syncs your library
         across devices; a passcode unlock may still appear for private books you don&rsquo;t own.
       </p>
+      {#if analyticsEnabled}
+        <p>
+          We use PostHog to count visits, which features are used and errors. It keeps a random id
+          in your browser. It is not sent your email address, or the text of your books, questions
+          or answers. To opt out, turn on Global Privacy Control or Do Not Track in your browser.
+        </p>
+      {/if}
     </footer>
   </div>
 </main>

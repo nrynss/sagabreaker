@@ -18,6 +18,7 @@
     "@nrynss/chaaya": "0.7.0",
     "d3": "^7.9.0",
     "mermaid": "^12.4.1",
+    "posthog-js": "^1.467.13",
     "svelte": "^5.50.0"
   },
   "devDependencies": {

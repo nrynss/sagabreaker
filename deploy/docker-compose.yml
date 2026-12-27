@@ -27,6 +27,11 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+      # Read from deploy/.env when the image is built, not when it starts:
+      # changing them needs `up -d --build`.
+      args:
+        VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: "${VITE_PUBLIC_POSTHOG_PROJECT_TOKEN:-}"
+        VITE_PUBLIC_POSTHOG_HOST: "${VITE_PUBLIC_POSTHOG_HOST:-}"
     image: sagabreaker:local
     restart: unless-stopped
     # Secrets and paid-feature gates live in .env (git-ignored;

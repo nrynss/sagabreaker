@@ -37,5 +37,11 @@ export default defineConfig({
   define: { __BOOKS__: JSON.stringify(['the-bell-book'].map(loadBook)) },
   resolve: { conditions: process.env.VITEST ? ['browser'] : undefined },
   // The whole-app tests take over 5 s each on a busy CI runner.
-  test: { environment: 'jsdom', setupFiles: ['./src/setup.ts'], testTimeout: 60_000 },
+  test: {
+    environment: 'jsdom',
+    setupFiles: ['./src/setup.ts'],
+    testTimeout: 60_000,
+    // A token in web/.env must not make the tests send real events.
+    env: { VITE_PUBLIC_POSTHOG_PROJECT_TOKEN: '' },
+  },
 })
