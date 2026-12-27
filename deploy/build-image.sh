@@ -20,11 +20,15 @@ case "${1:-}" in
   -*|*[!A-Za-z0-9_.-]*) fail "not a plain tag name: $1" ;;
 esac
 
-if [ -z "${VITE_PUBLIC_POSTHOG_PROJECT_TOKEN:-}" ]; then
+if [ -n "${VITE_PUBLIC_POSTHOG_PROJECT_TOKEN:-}" ]; then
+  echo "build-image: using the token set in the shell, not the one on GitHub" >&2
+else
   VITE_PUBLIC_POSTHOG_PROJECT_TOKEN="$(gh variable get VITE_PUBLIC_POSTHOG_PROJECT_TOKEN)" \
     || fail "no token: sign in with 'gh auth login', or set VITE_PUBLIC_POSTHOG_PROJECT_TOKEN"
 fi
-if [ -z "${VITE_PUBLIC_POSTHOG_HOST:-}" ]; then
+if [ -n "${VITE_PUBLIC_POSTHOG_HOST:-}" ]; then
+  echo "build-image: using the host set in the shell, not the one on GitHub" >&2
+else
   VITE_PUBLIC_POSTHOG_HOST="$(gh variable get VITE_PUBLIC_POSTHOG_HOST)" \
     || fail "no host: sign in with 'gh auth login', or set VITE_PUBLIC_POSTHOG_HOST"
 fi

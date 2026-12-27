@@ -1,7 +1,10 @@
 # Production override (T8.4). Layer over docker-compose.yml:
 #
 #   docker compose -f deploy/docker-compose.yml \
-#     -f deploy/docker-compose.prod.yml up -d --build
+#     -f deploy/docker-compose.prod.yml up -d --no-build --force-recreate
+#
+# Build the image first with deploy/build-image.sh: `--build` here would
+# leave out the PostHog token unless deploy/.env has it.
 #
 # Mirrors the verified sibling shape on foleyflow (docs/operations.md
 # "Production audit (T8.1)"): Traefik discovers the router from labels,
