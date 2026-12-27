@@ -48,19 +48,22 @@ sources under `/opt/corpus-root/` for in-container precompute
 and `SAGABREAKER_DATA_DIR=/data`; the healthcheck assumes that
 port — override both together if you change it.
 
-**Usage events (PostHog)** are built into the page, so the token must be
-there when the image is built; the server's `.env` cannot add it later. The
-command above builds without it, which sends nothing. To include it, set both
-variables in the shell and name them (Docker takes the values from the shell):
+**For a release, use the script instead**, so the image includes usage
+events (PostHog):
 
 ```sh
-export VITE_PUBLIC_POSTHOG_PROJECT_TOKEN=phc_...   # the public project token
-export VITE_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
-docker build --build-arg VITE_PUBLIC_POSTHOG_PROJECT_TOKEN \
-  --build-arg VITE_PUBLIC_POSTHOG_HOST -t sagabreaker:local .
+deploy/build-image.sh t9-next   # tags sagabreaker:t9-next and sagabreaker:local
 ```
 
-`docker compose … up -d --build` reads them from `deploy/.env` instead. To
+The project token is built into the page; the server's `.env` cannot add it
+later, and the plain command above builds without it, which sends nothing. The
+script reads the token and host from the repository's GitHub variables
+(`VITE_PUBLIC_POSTHOG_PROJECT_TOKEN`, `VITE_PUBLIC_POSTHOG_HOST`), so it needs
+a signed-in `gh`. Values set in the shell win, and it says so. It stops if the token is missing, and checks that it is in
+the image before tagging it. The token is public, so it is a variable and not a
+secret. To change it: `gh variable set VITE_PUBLIC_POSTHOG_PROJECT_TOKEN`.
+
+`docker compose … up -d --build` reads both from `deploy/.env` instead. To
 check a release, open the landing page: its footer mentions PostHog only when
 the token is in the build.
 
@@ -497,7 +500,11 @@ would the data itself.
 ## Upgrade
 
 1. Back up (above).
-2. `docker compose up -d --build` (or rebuild the bare binary).
+2. Production: build with `deploy/build-image.sh <tag>`, copy the image
+   over (`docker save` / `docker load`), tag it `sagabreaker:local` there,
+   and run `docker compose up -d --no-build --force-recreate` with both
+   Compose files. Elsewhere: `docker compose up -d --build`, which takes the
+   PostHog token from `deploy/.env`, or rebuild the bare binary.
 3. Migrations run automatically at startup
    (`sqlite.Migrate` in `store.Open`); check `/readyz`.
 

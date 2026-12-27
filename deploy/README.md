@@ -11,6 +11,8 @@ curl http://127.0.0.1:8080/healthz
 - `docker-compose.yml` — single service, loopback bind by default,
   persistent `sagabreaker-data` volume at `/data`, read-only rootfs,
   healthcheck. Traefik labels are included (commented) in the file.
+- `build-image.sh` — builds a release image with the PostHog token from
+  the repository's GitHub variables; stops if it is missing.
 - `backup.sh` / `restore.sh` — stop-copy-start backup and restore of
   the whole data volume (SQLite + WAL + originals + corpus ledger).
 - `smoke.sh` — no-web-directory binary smoke test (health, embedded
