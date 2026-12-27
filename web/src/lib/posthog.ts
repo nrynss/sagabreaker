@@ -33,10 +33,13 @@ function withoutMessages(properties: Record<string, unknown> | undefined): void 
     ...(Array.isArray(error?.stacktrace?.frames) && {
       stacktrace: {
         ...error.stacktrace,
-        frames: error.stacktrace.frames.map((frame: Record<string, unknown>) => ({
-          ...frame,
-          ...(typeof frame.filename === 'string' && { filename: path(frame.filename) }),
-        })),
+        // A message with a line break can be misread as a frame, so only
+        // frames that name a real address are kept.
+        frames: error.stacktrace.frames.flatMap((frame: Record<string, unknown>) =>
+          typeof frame.filename === 'string' && /^https?:\/\//.test(frame.filename)
+            ? [{ ...frame, filename: path(frame.filename) }]
+            : [],
+        ),
       },
     }),
   }))

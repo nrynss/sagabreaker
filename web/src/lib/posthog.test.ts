@@ -85,7 +85,10 @@ describe('usage events', () => {
             value: 'Unexpected token, "Alice went" is not valid JSON',
             stacktrace: {
               type: 'raw',
-              frames: [{ filename: 'https://x.dev/?work=secret', lineno: 3 }],
+              frames: [
+                { filename: 'noo" is not valid JSON' },
+                { filename: 'https://x.dev/?work=secret', lineno: 3 },
+              ],
             },
           },
           { type: 'Error', value: 'secret' },
