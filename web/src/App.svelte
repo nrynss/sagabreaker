@@ -108,6 +108,7 @@
   } from './lib/ingest/client'
   import Account from './lib/auth/Account.svelte'
   import { fetchSession } from './lib/auth/api'
+  import { identifyAccount, log, resetAccount, track } from './lib/posthog'
   import Ferry from './lib/Ferry.svelte'
   import {
     books,
@@ -221,6 +222,7 @@
     imported = opened
     importedEpub = false
     view = 'reader'
+    track('book_opened', { source: 'shelf', chapter_count: opened.chapters.length })
     await tick()
     switchWork(books.length)
     finishRemoteOpen(opened)
@@ -228,6 +230,7 @@
   }
   async function openBundled() {
     view = 'reader'
+    track('book_opened', { source: 'demo' })
     await tick()
     switchWork(0)
     focusReadingHeading()
@@ -236,6 +239,8 @@
     imported = work
     importedEpub = format === 'epub'
     view = 'reader'
+    track('book_opened', { source: format, chapter_count: work.chapters.length })
+    log('info', 'book opened', { source: format, chapter_count: work.chapters.length })
     await tick()
     switchWork(books.length)
     finishRemoteOpen(work)
@@ -299,7 +304,10 @@
           if (!controller.signal.aborted && answer.choice === 'looking') questions?.focus()
         })
       } else if (mobile) tab = answer.choice === 'whole' ? 2 : 0
-      if (!remembered) saveOpening(work.id, { choice: answer.choice, through })
+      if (!remembered) {
+        saveOpening(work.id, { choice: answer.choice, through })
+        track('reading_limit_chosen', { choice: answer.choice, through })
+      }
     } catch (error) {
       if (controller.signal.aborted) return
       openingError = error instanceof Error ? error.message : 'Could not set the reading limit.'
@@ -334,6 +342,7 @@
       const next = await changeLimit(work, through, controller.signal)
       if (remote?.id !== work.id || remote?.session !== work.session) return
       imported = next
+      track('reading_limit_changed', { from_through: work.through, to_through: through })
       // A whole-book limit makes the separate peek unnecessary: the
       // reader's own atlas now shows the whole book. The limit itself
       // is the reader's explicit choice (never changed by a peek).
@@ -466,6 +475,7 @@
 
   function confirmPeek() {
     peekConfirmOpen = false
+    track('whole_book_atlas_peek_started', { reading_through: remote?.through })
     void startPeek()
   }
 
@@ -805,14 +815,20 @@
       .then((session) => {
         accountOperator = session.operator
         accountEmail = session.account?.email ?? email
+        identifyAccount(session.account ?? { email })
+        track('account_signed_in', { operator: session.operator })
       })
       .catch(() => {
         accountOperator = false
+        identifyAccount({ email })
+        track('account_signed_in')
       })
   }
   function onAccountSignedOut() {
     accountEmail = null
     accountOperator = false
+    track('account_signed_out')
+    resetAccount()
   }
   function needsPasscode(error: unknown): boolean {
     return (
@@ -865,7 +881,13 @@
       passcodeRejected = false
       unlockRetry = null
       storylineReload++
+      track('atlas_extraction_started', { is_public: work.public === true })
+      log('info', 'atlas extraction started', { is_public: work.public === true })
     } catch (error) {
+      log(needsPasscode(error) ? 'warn' : 'error', 'atlas extraction failed to start', {
+        passcode_needed: needsPasscode(error),
+        error_type: error instanceof Error ? error.name : 'unknown',
+      })
       if (needsPasscode(error)) {
         needUnlock(() => {
           void startExtraction().catch(() => {})
@@ -922,6 +944,7 @@
     }
     passcodeNeeded = false
     passcodeRejected = false
+    track('chapter_detail_requested', { chapter: request.chapter })
     if (!current()) return
     const terminalError = (status: string, failureCode?: string) =>
       status === 'uncertain'
@@ -1336,6 +1359,7 @@
         )
         if (recapRequestCurrent(token)) {
           recapData = generated
+          track('recap_generated', { reading_through: work.through })
           // A gated POST just accepted the entered passcode, so
           // the unlock prompt has done its job. Clear it here
           // because the provision effect early-returns in
@@ -1618,6 +1642,8 @@
           passcodeNeeded = false
           passcodeRejected = false
         }
+        // Already signed in on page load: restore the identity.
+        if (session.account) identifyAccount(session.account)
       })
       .catch(() => {
         emailEnabled = false

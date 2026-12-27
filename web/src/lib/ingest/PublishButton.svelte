@@ -1,5 +1,6 @@
 <script lang="ts">
   import { publishWork, type PublishReceipt } from './client'
+  import { track } from '../posthog'
 
   /**
    * Operator publish affordance (T9.2) for the header work switcher.
@@ -44,6 +45,7 @@
       const run = publishFn ?? ((id: string) => publishWork(id))
       await run(workId)
       published = true
+      track('work_published', { work_id: workId })
     } catch (e) {
       error = e instanceof Error && e.message ? e.message : 'Publish unavailable.'
     } finally {

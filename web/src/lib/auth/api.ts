@@ -22,7 +22,7 @@ export interface AccountSession {
    * endpoint re-checks server-side.
    */
   operator: boolean
-  account: { email: string; operator: boolean } | null
+  account: { id?: string; email: string; operator: boolean } | null
 }
 
 export class AuthApiError extends Error {
@@ -74,6 +74,11 @@ export async function fetchSession(fetchFn?: FetchLike): Promise<AccountSession>
   const account =
     session.account && typeof session.account.email === 'string'
       ? {
+          // Stable account id when the server exposes one; the session
+          // payload currently carries only the email.
+          ...(typeof session.account.id === 'string' && session.account.id
+            ? { id: session.account.id }
+            : {}),
           email: session.account.email,
           operator: session.account.operator === true || session.operator === true,
         }

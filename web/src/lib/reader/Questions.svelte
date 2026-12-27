@@ -21,6 +21,7 @@
     type Answer,
   } from '../api/questions'
   import AnswerMentions from '../atlas/explorer/AnswerMentions.svelte'
+  import { track } from '../posthog'
   import type { ResolvedMention } from '../atlas/explorer/api'
   import type { ExplorerStore } from '../atlas/explorer/store.svelte'
 
@@ -71,6 +72,7 @@
   }
 
   function openCitation(p: { chapter: number; original: NonNullable<Match['range']>; highlight: string }) {
+    track('citation_opened', { chapter: p.chapter })
     explorer?.highlightPassage({
       chapter: p.chapter,
       quote: p.highlight,
@@ -188,6 +190,7 @@
     announcement = ''
     const request = literal ? undefined : submission(work, chapter, question)
     turns.push({ question, request, through: request ? work.through : undefined })
+    if (request) track('question_asked', { reading_through: work.through, chapter })
     run(turns[turns.length - 1])
   }
 
@@ -201,6 +204,11 @@
       turn.total = found.total
       turn.beyond = found.beyond
       const listed = found.matches.length
+      track('phrase_searched', {
+        match_count: found.total,
+        matches_beyond_limit: found.beyond ?? 0,
+        reading_through: work.through,
+      })
       if (!turn.match && !listed && !turn.beyond)
         turn.error = 'No exact match. Try a longer passage or check the spelling.'
       // A no-match is already an alert; only announce a result here.
@@ -267,6 +275,16 @@
             active = undefined
             turn.error = undefined
             turn.stopped = stopping && answer.state === 'failed'
+            track('answer_received', {
+              state: answer.state,
+              stopped: turn.stopped,
+              failure_reason: answer.state === 'failed' ? answer.reason : undefined,
+              citation_count: answer.citations?.length ?? 0,
+              verified_citation_count:
+                answer.citations?.filter((c) => c.status === 'exact').length ?? 0,
+              duration_seconds: Math.max(0, Math.round((Date.now() - startedAt) / 1000)),
+              reading_through: work.through,
+            })
             stopping = false
             // Terminal only: intermediate 'text'/'citations' updates must
             // not churn the live region with streaming tokens.
