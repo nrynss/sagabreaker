@@ -51,7 +51,9 @@ describe('usage events', () => {
         disable_session_recording: true,
         disable_surveys: true,
         advanced_disable_flags: true,
+        disable_external_dependency_loading: true,
         respect_dnt: true,
+        opt_out_persistence_by_default: true,
       }),
     )
   })
@@ -62,6 +64,44 @@ describe('usage events', () => {
     events.track('account_signed_in')
     expect(sdk.register).toHaveBeenCalledWith({ operator: false })
     expect(sdk.identify).not.toHaveBeenCalled()
+  })
+
+  it('starts new ids on sign-out, the device one included', async () => {
+    const events = await load('phc_test')
+    events.forgetVisitor()
+    expect(sdk.reset).toHaveBeenCalledWith(true)
+  })
+
+  it('sends errors without their message or the page query', async () => {
+    const { scrub } = await load('phc_test')
+    const sent = scrub({
+      uuid: 'u',
+      event: '$exception',
+      properties: {
+        $exception_steps: ['secret'],
+        $exception_list: [
+          {
+            type: 'SyntaxError',
+            value: 'Unexpected token, "Alice went" is not valid JSON',
+            stacktrace: {
+              type: 'raw',
+              frames: [{ filename: 'https://x.dev/?work=secret', lineno: 3 }],
+            },
+          },
+          { type: 'Error', value: 'secret' },
+        ],
+      },
+    } as never)
+    expect(sent?.properties).toEqual({
+      $exception_list: [
+        {
+          type: 'SyntaxError',
+          value: '',
+          stacktrace: { type: 'raw', frames: [{ filename: 'https://x.dev/', lineno: 3 }] },
+        },
+        { type: 'Error', value: '' },
+      ],
+    })
   })
 
   it('cuts the query and hash from every address', async () => {

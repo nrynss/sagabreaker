@@ -408,7 +408,7 @@
         <p>
           We use PostHog to count visits, which features are used and errors. It keeps a random id
           in your browser. It is not sent your email address, or the text of your books, questions
-          or answers. To opt out, turn on &ldquo;Do Not Track&rdquo; in your browser.
+          or answers. To opt out, turn on Global Privacy Control or Do Not Track in your browser.
         </p>
       {/if}
     </footer>

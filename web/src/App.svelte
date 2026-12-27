@@ -819,6 +819,7 @@
       })
       .catch(() => {
         accountOperator = false
+        markOperator(false)
         track('account_signed_in')
       })
   }
@@ -1639,7 +1640,7 @@
           passcodeNeeded = false
           passcodeRejected = false
         }
-        if (session.account) markOperator(session.operator)
+        markOperator(session.operator)
       })
       .catch(() => {
         emailEnabled = false

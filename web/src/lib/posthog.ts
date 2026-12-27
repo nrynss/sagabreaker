@@ -8,17 +8,44 @@ const host = import.meta.env.VITE_PUBLIC_POSTHOG_HOST
 export const analyticsEnabled = Boolean(token)
 
 /** Addresses can hold a book or analysis id (`?work=…`): keep only the path. */
+function path(address: string): string {
+  return address.replace(/[?#].*$/, '')
+}
+
 function withoutQuery(properties: Record<string, unknown> | undefined): void {
   if (!properties) return
   for (const [key, value] of Object.entries(properties)) {
     if (/(url|referrer)$/.test(key) && typeof value === 'string')
-      properties[key] = value.replace(/[?#].*$/, '')
+      properties[key] = path(value)
   }
+}
+
+/**
+ * Keep an error's type and where in our code it happened. Its message can quote
+ * what was being read: a JSON error repeats the start of the response.
+ */
+function withoutMessages(properties: Record<string, unknown> | undefined): void {
+  if (!properties || !Array.isArray(properties.$exception_list)) return
+  delete properties.$exception_steps
+  properties.$exception_list = properties.$exception_list.map((error) => ({
+    ...error,
+    value: '',
+    ...(Array.isArray(error?.stacktrace?.frames) && {
+      stacktrace: {
+        ...error.stacktrace,
+        frames: error.stacktrace.frames.map((frame: Record<string, unknown>) => ({
+          ...frame,
+          ...(typeof frame.filename === 'string' && { filename: path(frame.filename) }),
+        })),
+      },
+    }),
+  }))
 }
 
 export function scrub(event: CaptureResult | null): CaptureResult | null {
   if (!event) return event
   withoutQuery(event.properties)
+  withoutMessages(event.properties)
   withoutQuery(event.$set)
   withoutQuery(event.$set_once)
   return event
@@ -40,7 +67,11 @@ if (token) {
     disable_session_recording: true,
     disable_surveys: true,
     advanced_disable_flags: true,
+    // No code from PostHog's servers, its toolbar included.
+    disable_external_dependency_loading: true,
+    // Do Not Track and Global Privacy Control: send and store nothing.
     respect_dnt: true,
+    opt_out_persistence_by_default: true,
     before_send: scrub,
     capture_exceptions: true,
   })
@@ -69,8 +100,8 @@ export function track(event: string, properties?: Record<string, unknown>): void
   posthog.capture(event, properties)
 }
 
-/** Start a new random id on sign-out, so the next visitor starts clean. */
+/** Start new random ids on sign-out (`true`: the device's too), so the next visitor starts clean. */
 export function forgetVisitor(): void {
   if (!token || !posthog.__loaded) return
-  posthog.reset()
+  posthog.reset(true)
 }

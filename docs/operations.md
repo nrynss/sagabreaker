@@ -48,6 +48,22 @@ sources under `/opt/corpus-root/` for in-container precompute
 and `SAGABREAKER_DATA_DIR=/data`; the healthcheck assumes that
 port — override both together if you change it.
 
+**Usage events (PostHog)** are built into the page, so the token must be
+there when the image is built; the server's `.env` cannot add it later. The
+command above builds without it, which sends nothing. To include it, set both
+variables in the shell and name them (Docker takes the values from the shell):
+
+```sh
+export VITE_PUBLIC_POSTHOG_PROJECT_TOKEN=phc_...   # the public project token
+export VITE_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
+docker build --build-arg VITE_PUBLIC_POSTHOG_PROJECT_TOKEN \
+  --build-arg VITE_PUBLIC_POSTHOG_HOST -t sagabreaker:local .
+```
+
+`docker compose … up -d --build` reads them from `deploy/.env` instead. To
+check a release, open the landing page: its footer mentions PostHog only when
+the token is in the build.
+
 CI builds this image on every push/PR without pushing
 (`.github/workflows/ci.yml`, docker job). Publication still
 requires explicit owner approval; nothing here publishes.

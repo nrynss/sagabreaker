@@ -145,4 +145,4 @@ throughout.
   they must never hold anything worth erasing. `web/src/lib/posthog.ts` keeps
   session replay, click capture, heatmaps and surveys off, cuts the query from
   page addresses, and sends no email address and no book, question or answer
-  text. Events do hold counts, chapter numbers and, for a published book, its id.
+  text. Errors go without their message, which can quote what was being read. Events do hold counts, chapter numbers and, for a published book, its id.
