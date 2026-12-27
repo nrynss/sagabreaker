@@ -13,7 +13,14 @@ COPY testdata/tokens ./testdata/tokens
 # `npm run build` = svelte-check + vite build -> web/dist. vite.config.ts
 # reads ../corpus/manifest.json and ../testdata/stories/*.txt (verified
 # SHA-256), so those directories must sit beside web/ as they do in the repo.
-RUN cd web && npm run build
+# Optional: usage events (PostHog). Both values are public and end up in the
+# page; without a token the build sends nothing.
+ARG VITE_PUBLIC_POSTHOG_PROJECT_TOKEN=
+ARG VITE_PUBLIC_POSTHOG_HOST=
+RUN cd web && \
+    VITE_PUBLIC_POSTHOG_PROJECT_TOKEN="$VITE_PUBLIC_POSTHOG_PROJECT_TOKEN" \
+    VITE_PUBLIC_POSTHOG_HOST="$VITE_PUBLIC_POSTHOG_HOST" \
+    npm run build
 
 FROM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 WORKDIR /src

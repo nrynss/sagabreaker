@@ -1,75 +1,76 @@
 import posthog from 'posthog-js'
+import type { CaptureResult } from 'posthog-js'
 
 const token = import.meta.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN
 const host = import.meta.env.VITE_PUBLIC_POSTHOG_HOST
 
-// A missing token must never break a build or production boot: production
-// stays a no-op, development fails loudly.
+/** Whether this build sends usage events. The page says so when it does. */
+export const analyticsEnabled = Boolean(token)
+
+/** Addresses can hold a book or analysis id (`?work=…`): keep only the path. */
+function withoutQuery(properties: Record<string, unknown> | undefined): void {
+  if (!properties) return
+  for (const [key, value] of Object.entries(properties)) {
+    if (/(url|referrer)$/.test(key) && typeof value === 'string')
+      properties[key] = value.replace(/[?#].*$/, '')
+  }
+}
+
+export function scrub(event: CaptureResult | null): CaptureResult | null {
+  if (!event) return event
+  withoutQuery(event.properties)
+  withoutQuery(event.$set)
+  withoutQuery(event.$set_once)
+  return event
+}
+
+// Readers open private books here, and erasing a book must erase every copy
+// (docs/privacy-erase.md). So nothing that reads the page itself may be on:
+// only the named events, page views and uncaught errors are sent. The PostHog
+// project could switch some of these on from its own settings, so the page does
+// not fetch those settings (`advanced_disable_flags`).
 if (token) {
   posthog.init(token, {
     api_host: host || undefined,
     defaults: '2026-08-30',
-    // Hooks window.onerror and window.onunhandledrejection so uncaught
-    // errors are sent as $exception events.
+    autocapture: false,
+    rageclick: false,
+    capture_dead_clicks: false,
+    capture_heatmaps: false,
+    disable_session_recording: true,
+    disable_surveys: true,
+    advanced_disable_flags: true,
+    respect_dnt: true,
+    before_send: scrub,
     capture_exceptions: true,
-    // Structured log export. Only lines sent through `log()` below reach
-    // PostHog; console capture is deliberately left off.
-    logs: {
-      serviceName: 'sagabreaker-web',
-      environment: import.meta.env.MODE,
-    },
   })
 } else if (import.meta.env.DEV && !import.meta.env.VITEST) {
-  throw new Error(
-    'VITE_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once VITE_PUBLIC_POSTHOG_PROJECT_TOKEN is configured',
-  )
+  console.warn('Usage events are off: VITE_PUBLIC_POSTHOG_PROJECT_TOKEN is not set.')
 }
 
 /**
- * Tie the current browser to a signed-in account. The distinct id is the
- * account's stable id when the session exposes one; the session payload
- * currently carries only the email, so that is the fallback. Email and
- * operator flag go on the person, never on events. Safe to call again for
- * the same account (a page reload): it is skipped once already identified.
+ * Mark this browser's events as the operator's own, so they can be filtered
+ * out. Readers are never identified: PostHog knows a browser only by the
+ * random id it makes itself. Do not send the email address or the account id,
+ * which is a hash of the address.
  */
-export function identifyAccount(account: { id?: string; email: string; operator?: boolean }): void {
+export function markOperator(operator: boolean): void {
   if (!token || !posthog.__loaded) return
-  const distinctId = account.id || account.email
-  if (!distinctId || posthog.get_distinct_id() === distinctId) return
-  posthog.identify(distinctId, { email: account.email, operator: account.operator === true })
+  posthog.register({ operator })
 }
 
 /**
  * Capture a custom event. A no-op until PostHog is initialised (no token, or
- * tests), so call sites never need their own guard. Never pass PII in props.
+ * tests), so call sites never need their own guard. Never pass an email
+ * address, or book, question or answer text.
  */
 export function track(event: string, properties?: Record<string, unknown>): void {
   if (!token || !posthog.__loaded) return
   posthog.capture(event, properties)
 }
 
-/**
- * Send a purpose-written structured log line to PostHog Logs. A no-op until
- * PostHog is initialised. Never pass secrets, request bodies, book or question
- * text, or user data in attributes.
- */
-export function log(
-  level: 'info' | 'warn' | 'error',
-  message: string,
-  attributes?: Record<string, string | number | boolean>,
-): void {
-  if (!token || !posthog.__loaded) return
-  try {
-    posthog.logger[level](message, attributes)
-  } catch {
-    // Logging must never disturb the app.
-  }
-}
-
-/** Forget the identified account on sign-out so the next visitor starts clean. */
-export function resetAccount(): void {
+/** Start a new random id on sign-out, so the next visitor starts clean. */
+export function forgetVisitor(): void {
   if (!token || !posthog.__loaded) return
   posthog.reset()
 }
-
-export default posthog

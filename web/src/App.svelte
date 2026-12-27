@@ -108,7 +108,7 @@
   } from './lib/ingest/client'
   import Account from './lib/auth/Account.svelte'
   import { fetchSession } from './lib/auth/api'
-  import { identifyAccount, log, resetAccount, track } from './lib/posthog'
+  import { forgetVisitor, markOperator, track } from './lib/posthog'
   import Ferry from './lib/Ferry.svelte'
   import {
     books,
@@ -240,7 +240,6 @@
     importedEpub = format === 'epub'
     view = 'reader'
     track('book_opened', { source: format, chapter_count: work.chapters.length })
-    log('info', 'book opened', { source: format, chapter_count: work.chapters.length })
     await tick()
     switchWork(books.length)
     finishRemoteOpen(work)
@@ -815,12 +814,11 @@
       .then((session) => {
         accountOperator = session.operator
         accountEmail = session.account?.email ?? email
-        identifyAccount(session.account ?? { email })
-        track('account_signed_in', { operator: session.operator })
+        markOperator(session.operator)
+        track('account_signed_in')
       })
       .catch(() => {
         accountOperator = false
-        identifyAccount({ email })
         track('account_signed_in')
       })
   }
@@ -828,7 +826,7 @@
     accountEmail = null
     accountOperator = false
     track('account_signed_out')
-    resetAccount()
+    forgetVisitor()
   }
   function needsPasscode(error: unknown): boolean {
     return (
@@ -882,9 +880,8 @@
       unlockRetry = null
       storylineReload++
       track('atlas_extraction_started', { is_public: work.public === true })
-      log('info', 'atlas extraction started', { is_public: work.public === true })
     } catch (error) {
-      log(needsPasscode(error) ? 'warn' : 'error', 'atlas extraction failed to start', {
+      track('atlas_extraction_failed', {
         passcode_needed: needsPasscode(error),
         error_type: error instanceof Error ? error.name : 'unknown',
       })
@@ -1642,8 +1639,7 @@
           passcodeNeeded = false
           passcodeRejected = false
         }
-        // Already signed in on page load: restore the identity.
-        if (session.account) identifyAccount(session.account)
+        if (session.account) markOperator(session.operator)
       })
       .catch(() => {
         emailEnabled = false
